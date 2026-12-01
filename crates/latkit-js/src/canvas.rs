@@ -14,7 +14,7 @@ pub struct Handle(pub(crate) PageView);
 /// values per view.
 pub(crate) fn layout(views: Vec<Handle>, at: &[f32]) -> Result<Vec<Panel>, Error> {
     if at.len() != views.len() * 4 {
-        return Err(latkit::Error::invalid("expected four fractions per view").at("layout").into());
+        return Err(latkit::Error::invalid("expected four fractions per view").at("region").into());
     }
     let (ats, _) = at.as_chunks::<4>();
     Ok(views.into_iter().zip(ats).map(|(view, at)| Panel { view: view.0, at: *at }).collect())
@@ -44,5 +44,11 @@ impl Canvas {
     #[wasm_bindgen(getter, js_name = cssSize)]
     pub fn css_size(&self) -> Vec<f32> {
         self.0.css_size().to_vec()
+    }
+
+    /// The canvas's pixels per CSS pixel.
+    #[wasm_bindgen(getter, js_name = pixelRatio)]
+    pub fn pixel_ratio(&self) -> f32 {
+        self.0.pixel_ratio()
     }
 }

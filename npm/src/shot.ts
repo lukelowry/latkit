@@ -68,19 +68,22 @@ export class Shot {
 
   /**
    * Returns a shot of exactly what the canvas showing `view` shows: its views in their regions, at
-   * the canvas's CSS size times `options.scale` in pixels. Throws an `invalid` error for a view on
-   * no canvas. Give such a shot a size with the constructor.
+   * the canvas's CSS size times `options.scale` in pixels. Without a scale it is the canvas's own,
+   * so the picture is as sharp as the screen: twice the CSS size on a display of two pixels per
+   * CSS pixel. Throws an `invalid` error for a view on no canvas. Give such a shot a size with the
+   * constructor.
    */
   static of(view: View, options: ShotOptions = {}): Shot {
     const canvas = canvasOf(view);
     if (!canvas)
       throw thrown({
         code: 'invalid',
-        message: 'the view is on no canvas: create a Shot of a size',
+        steps: ['view'],
+        reason: 'it is on no canvas: create a Shot of a size',
       });
-    const scale = options.scale ?? 1;
+    const scale = options.scale ?? canvas.pixelRatio;
     const [width, height] = canvas.cssSize.map((side) => Math.max(1, Math.round(side * scale)));
-    return new Shot([width!, height!], { ...options, views: canvas.views });
+    return new Shot([width!, height!], { ...options, scale, views: canvas.views });
   }
 
   /**
@@ -242,7 +245,7 @@ export class Video {
     if (this.#state !== 'open') return Promise.reject(this.#ended());
     if (this.#operation)
       return Promise.reject(
-        thrown({ code: 'invalid', message: 'a Video draws one frame at a time' }),
+        thrown({ code: 'invalid', steps: [], reason: 'a Video draws one frame at a time' }),
       );
     return this.#run(async () => {
       const bytes = await this.#await(this.#open().frame());
@@ -354,7 +357,7 @@ export class Video {
   #ended(): LatkitError {
     return this.#aborted
       ? thrown({ code: 'cancelled', message: 'this Video was aborted', cause: this.#reason })
-      : thrown({ code: 'invalid', message: 'a Video draws no frames after finish()' });
+      : thrown({ code: 'invalid', steps: [], reason: 'a Video draws no frames after finish()' });
   }
 
   #release(): void {

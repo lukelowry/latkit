@@ -415,7 +415,8 @@ pub struct Waiting {
     pub labels: bool,
     /// A fit due or being measured.
     pub fit: bool,
-    /// Segment counts being read back, or a transition beginning.
+    /// Segment counts being read back, a transition beginning, or a plot's traces still drawing
+    /// within the frame's draw budget.
     pub marks: bool,
 }
 

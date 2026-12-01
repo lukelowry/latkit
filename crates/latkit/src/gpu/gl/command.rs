@@ -167,8 +167,8 @@ impl Command {
         let gl = &state.gl;
         match self {
             Self::BufferCopy(from, start, to, end, size) => {
-                gl.bind_buffer(Gl::COPY_READ_BUFFER, Some(&from.0.raw));
-                gl.bind_buffer(Gl::COPY_WRITE_BUFFER, Some(&to.0.raw));
+                gl.bind_buffer(Gl::COPY_READ_BUFFER, from.0.raw.as_ref());
+                gl.bind_buffer(Gl::COPY_WRITE_BUFFER, to.0.raw.as_ref());
                 to.renew(Gl::COPY_WRITE_BUFFER);
                 gl.copy_buffer_sub_data_with_f64_and_f64_and_f64(
                     Gl::COPY_READ_BUFFER,
@@ -180,7 +180,8 @@ impl Command {
             }
             Self::Clear(buffer, offset, size) => buffer.write(*offset, &vec![0; *size as usize]),
             Self::TextureCopy(from, to, size) => {
-                let read = gl.create_framebuffer().unwrap();
+                // A lost context makes no framebuffer, and copies nothing.
+                let Some(read) = gl.create_framebuffer() else { return };
                 gl.bind_framebuffer(Gl::READ_FRAMEBUFFER, Some(&read));
                 gl.read_buffer(if from.texture.0.format.depth { Gl::NONE } else { Gl::COLOR_ATTACHMENT0 });
                 gl.bind_texture(to.texture.0.target, to.texture.0.raw.as_ref());
@@ -219,10 +220,10 @@ impl Command {
                 gl.delete_framebuffer(Some(&read));
             }
             Self::Read(from, to, layout, size) => {
-                let fbo = gl.create_framebuffer().unwrap();
+                let Some(fbo) = gl.create_framebuffer() else { return };
                 gl.bind_framebuffer(Gl::READ_FRAMEBUFFER, Some(&fbo));
                 gl.read_buffer(Gl::COLOR_ATTACHMENT0);
-                gl.bind_buffer(Gl::PIXEL_PACK_BUFFER, Some(&to.0.raw));
+                gl.bind_buffer(Gl::PIXEL_PACK_BUFFER, to.0.raw.as_ref());
                 to.renew(Gl::PIXEL_PACK_BUFFER);
                 let format = from.texture.0.format;
                 gl.pixel_storei(Gl::PACK_ALIGNMENT, 1);
@@ -306,7 +307,10 @@ fn blend_op(o: wgpu::BlendOperation) -> u32 {
 impl Pipeline {
     fn bind(&self, gl: &Gl) {
         let program = self.program.as_ref().expect("valid pipeline");
-        program.finish().expect("pipeline linking failed");
+        // A lost context answers nothing about a link, and draws nothing with it.
+        if let Err(error) = program.finish() {
+            assert!(gl.is_context_lost(), "pipeline linking failed: {error}");
+        }
         gl.use_program(Some(&program.raw));
         if let Some(depth) = &self.depth {
             gl.enable(Gl::DEPTH_TEST);
@@ -378,7 +382,7 @@ impl super::pipeline::Program {
             gl.bind_buffer_range_with_f64_and_f64(
                 Gl::UNIFORM_BUFFER,
                 *unit,
-                Some(&buffer.0.raw),
+                buffer.0.raw.as_ref(),
                 (*offset + u64::from(dynamic)) as f64,
                 *size as f64,
             );
@@ -387,9 +391,9 @@ impl super::pipeline::Program {
             let (Binding::Texture(view), _) = find(*slot) else { panic!("texture binding") };
             gl.active_texture(Gl::TEXTURE0 + *unit);
             gl.bind_texture(view.texture.0.target, view.texture.0.raw.as_ref());
-            let sampler = sampler.map(|s| {
+            let sampler = sampler.and_then(|s| {
                 let (Binding::Sampler(s), _) = find(s) else { panic!("sampler binding") };
-                &s.0.raw
+                s.0.raw.as_ref()
             });
             gl.bind_sampler(*unit, sampler);
         }
@@ -412,7 +416,8 @@ struct Kept {
 impl Framebuffers {
     /// Binds as the draw framebuffer the one holding `attached`, each an attachment point and the
     /// view attached there, drawing to its color attachments. Releases those whose textures went.
-    fn bind(&self, gl: &Gl, attached: &[(u32, &View)]) -> web_sys::WebGlFramebuffer {
+    /// `None` on a lost context, which makes no framebuffer and draws nothing.
+    fn bind(&self, gl: &Gl, attached: &[(u32, &View)]) -> Option<web_sys::WebGlFramebuffer> {
         let mut kept = self.0.borrow_mut();
         kept.retain(|k| {
             let live = k.attached.iter().all(|(_, texture, ..)| texture.upgrade().is_some_and(|t| !t.destroyed.get()));
@@ -432,9 +437,9 @@ impl Framebuffers {
         };
         if let Some(found) = kept.iter().find(same) {
             gl.bind_framebuffer(Gl::DRAW_FRAMEBUFFER, Some(&found.fbo));
-            return found.fbo.clone();
+            return Some(found.fbo.clone());
         }
-        let fbo = gl.create_framebuffer().unwrap();
+        let fbo = gl.create_framebuffer()?;
         gl.bind_framebuffer(Gl::DRAW_FRAMEBUFFER, Some(&fbo));
         let colors = attached.iter().filter(|(at, _)| *at != Gl::DEPTH_ATTACHMENT).map(|(at, _)| *at).max();
         let buffers = js_sys::Array::new();
@@ -452,12 +457,12 @@ impl Framebuffers {
         let attached =
             attached.iter().map(|(at, view)| (*at, Rc::downgrade(&view.texture.0), view.level, view.layer)).collect();
         kept.push(Kept { fbo: fbo.clone(), attached });
-        fbo
+        Some(fbo)
     }
 }
 
 impl Render {
-    fn attach(&self, state: &State) -> (web_sys::WebGlFramebuffer, i32, i32) {
+    fn attach(&self, state: &State) -> Option<(web_sys::WebGlFramebuffer, i32, i32)> {
         let gl = &state.gl;
         let mut attached: Vec<(u32, &View)> = (self.colors.iter().enumerate())
             .filter_map(|(index, color)| {
@@ -467,7 +472,7 @@ impl Render {
         if let Some(depth) = &self.depth {
             attached.push((Gl::DEPTH_ATTACHMENT, &depth.view));
         }
-        let fbo = state.framebuffers.bind(gl, &attached);
+        let fbo = state.framebuffers.bind(gl, &attached)?;
         let view = self
             .colors
             .iter()
@@ -509,12 +514,12 @@ impl Render {
         gl.enable(Gl::SCISSOR_TEST);
         gl.scissor(0, 0, width, height);
 
-        (fbo, width, height)
+        Some((fbo, width, height))
     }
 
     fn run(&self, state: &State) {
         let gl = &state.gl;
-        let (fbo, width, height) = self.attach(state);
+        let Some((fbo, width, height)) = self.attach(state) else { return };
         let mut pipeline: Option<&Pipeline> = None;
         let mut inputs = super::vertex::Inputs::new(gl);
         let mut groups: [Option<(&Group, &[u32])>; 4] = [None; 4];

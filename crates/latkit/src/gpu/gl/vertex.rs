@@ -49,7 +49,8 @@ impl<'a> Inputs<'a> {
 
     pub(super) fn bind(&mut self, layouts: &[Layout], first_instance: u32) {
         if self.vao.is_none() && (!layouts.is_empty() || self.index.is_some()) {
-            self.vao = Some(self.gl.create_vertex_array().expect("WebGL2 vertex array allocation"));
+            // A lost context makes none, and binds and draws nothing.
+            self.vao = self.gl.create_vertex_array();
             self.gl.bind_vertex_array(self.vao.as_ref());
         }
         let mut enabled = 0;
@@ -58,7 +59,7 @@ impl<'a> Inputs<'a> {
                 continue;
             }
             let input = self.vertices[slot].as_ref().expect("vertex buffer is bound");
-            self.gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&input.buffer.0.raw));
+            self.gl.bind_buffer(Gl::ARRAY_BUFFER, input.buffer.0.raw.as_ref());
             let instanced = layout.step == wgpu::VertexStepMode::Instance;
             let first = if instanced { u64::from(first_instance) * layout.stride } else { 0 };
             for attribute in &layout.attributes {
@@ -100,7 +101,7 @@ impl<'a> Inputs<'a> {
         }
         self.enabled = enabled;
         if let Some((index, _)) = &self.index {
-            self.gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&index.buffer.0.raw));
+            self.gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, index.buffer.0.raw.as_ref());
         }
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::mark::{Context, Drawing};
 use crate::expr::compile::{Compiler, Fields, Program};
+use crate::gpu::shaders::STATE_WORDS;
 use crate::{Error, Kind, Mark, Name, Result, Snapshot, Table};
 
 /// A mark compiled against the schemas of its dataset and the datasets its options join, with the
@@ -23,7 +24,8 @@ pub(crate) struct Compiled {
 /// Compiles `mark` against the schemas in `all`. Returns `None` while the mark's dataset or table
 /// is missing. A view keeps such a mark pending, and validation reports the missing table before
 /// calling this. Errors when the mark itself does not fit the data, such as its ends or geometry,
-/// or when it compiles to more than 32 channels.
+/// when it compiles to more than 32 channels, or when its options keep more values for each row than
+/// a row of state holds.
 pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Result<Option<Compiled>> {
     let style = mark.style();
     let Some(data) = all.iter().find(|d| *d.name() == style.data) else { return Ok(None) };
@@ -35,7 +37,15 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
     // existing offsets; only trailing padding changes. Geometry then reads whole
     // vectors instead of fetching the same texel once for each scalar word.
     let stride = mark.kind().stride();
-    drawing.extras = (stride + drawing.extras).next_multiple_of(4) - stride;
+    let width = (stride + drawing.extras).next_multiple_of(4);
+    // A row's words fill at most one row of state, the widest a kernel is written for.
+    if width > STATE_WORDS {
+        return Err(Error::invalid(format!(
+            "its options keep {width} values for each row, and a row holds {STATE_WORDS}: give fewer of its \
+             marker's and shade's inputs and its label's options a value for each row"
+        )));
+    }
+    drawing.extras = width - stride;
     let failures = std::mem::take(&mut compiler.failures);
     let program = compiler.finish();
     if program.channels.len() > 32 {
@@ -49,7 +59,6 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
             schemas.push((name, schema));
         }
     }
-    let width = mark.kind().stride() + drawing.extras;
     Ok(Some(Compiled {
         #[cfg(feature = "gpu")]
         kernel: crate::gpu::kernel::source(&program, width),

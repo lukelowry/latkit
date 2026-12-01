@@ -21,7 +21,13 @@ fn trace_cursor(row: u32) -> vec3u {
 // missing. The record and its entries are read whatever the point, and a point past the plan or
 // without a value selects missing (see `lib/read.wesl`).
 fn trace_read(base: vec3u, point: u32) -> vec3u {
-    let slot = (mark.trace_head + point) & (mark.trace_capacity - 1u);
+    return trace_at(base, point, mark.trace_head);
+}
+
+// As `trace_read`, from a ring of records that starts at `head`: another traced field's, planned
+// as the mark's trace is.
+fn trace_at(base: vec3u, point: u32, head: u32) -> vec3u {
+    let slot = (head + point) & (mark.trace_capacity - 1u);
     let cursor = word_quad(program_words, base.x + 4u * slot);
     let per = cursor.w & TRACE_ROWS;
     let count = clamp((cursor.w >> TRACE_COUNT) & 0xFFu, 1u, TRACE_MOST);

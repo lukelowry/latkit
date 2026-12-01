@@ -198,6 +198,7 @@ fn theme_slots(scene: &Scene, projected: &Projected) -> [[u32; 4]; 4] {
     slots[wgsl::THEME_CORNER as usize] = px(theme.vertex.corner, scene, projected).to_bits();
     slots[wgsl::THEME_EDGE_HALO as usize] = px(theme.edge.halo, scene, projected).max(0.0).to_bits();
     slots[wgsl::THEME_LINE_HALO as usize] = px(theme.line.halo, scene, projected).max(0.0).to_bits();
+    slots[wgsl::THEME_LINE_FILL as usize] = theme.line.fill.clamp(0.0, 1.0).to_bits();
     std::array::from_fn(|i| std::array::from_fn(|j| slots[i * 4 + j]))
 }
 
@@ -251,6 +252,18 @@ fn ease(mark: &mut wgsl::Mark, shown: &Shown, clock: &super::clock::Clock) {
     }
 }
 
+/// Sets what `mark`, a line on a plot, fills to: the records of the field `drawing` names, where
+/// they are laid out as its trace's, or its value at the trace's scale.
+fn fill(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
+    let field = shown.tables.fill_layout(shown.offsets.columns).filter(|_| drawing.fill != wgsl::NONE);
+    if let Some([records, head]) = field {
+        (mark.fill, mark.fill_head) = (records, head);
+    }
+    if let Some(value) = drawing.fill_value {
+        mark.fill_value = (value * drawing.scale[0] + drawing.scale[1]) as f32;
+    }
+}
+
 /// The uniform of mark `index`, with its label slots from `labels`, its easing progress from
 /// `clock`, and its lengths in CSS pixels at `projected`'s zoom.
 pub(crate) fn mark(
@@ -289,6 +302,7 @@ pub(crate) fn mark(
     mark.focused = shown.lit.at;
     mark.pieces = shown.lit.pieces;
     mark.trace = wgsl::NONE;
+    (mark.fill, mark.fill_value) = (wgsl::NONE, f32::NAN);
     mark.per_row = 1;
     mark.list = shown.segments.list.map_or(wgsl::NONE, |list| list.header);
     mark.height_order = shown.height_order.list.map_or(wgsl::NONE, |list| list.header);
@@ -311,6 +325,11 @@ pub(crate) fn mark(
         mark.reductions = program.domains.len() as u32;
         mark.units = program.units;
         mark.flags = drawing.flags;
+        if let Some(glow) = shown.mark.active_glow() {
+            mark.glow_radius = glow.radius;
+            mark.glow_opacity = drawing.glow_opacity;
+            mark.glow_color = glow.color.map_or(0, Color::packed);
+        }
         if let Some([records, points, rows, capacity, head]) = shown.tables.trace_layout(shown.offsets.columns) {
             mark.trace = records;
             mark.trace_points = points;
@@ -318,6 +337,7 @@ pub(crate) fn mark(
             mark.trace_capacity = capacity;
             mark.trace_head = head;
         }
+        fill(&mut mark, shown, drawing);
         mark.markers = described(&drawing.stroke_markers);
         [mark.blend_from, mark.blend_to] = drawing.blend;
         drawn_as(&mut mark, &drawing.markers, scene, projected);
@@ -330,6 +350,10 @@ pub(crate) fn mark(
             mark.frozen_geometry = shown.tables.frozen().unwrap_or(wgsl::NONE);
         }
         [mark.size_min, mark.size_max] = drawing.size_px;
+        // A strip of a slate draws the segments within a stroke's reach of it.
+        if shown.slate.is_some() {
+            mark.size_max = mark.size_max.min(super::slate::WIDEST);
+        }
         if let Some(labeling) = &drawing.label {
             mark.label = labeling.extra;
             mark.label_size = px(labeling.size, scene, projected);

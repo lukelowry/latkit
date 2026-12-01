@@ -263,6 +263,12 @@ A plot: x is the data's axis, y the values.
 **`y`**`?:` [`Axis`](#axis) [¶](#plot-y){.headerlink}
 : The vertical axis.
 
+{#plot-ahead .member}
+**`ahead`**`?: boolean` [¶](#plot-ahead){.headerlink}
+: Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
+  `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
+  left.
+
 (axis)=
 
 ### `Axis`
@@ -694,6 +700,14 @@ it for the tiles they fetched.
   decoded from them. Tiles a view draws always stay. Past this, the tiles no view draws are
   dropped, least recently drawn first, and fetched again if drawn again. Defaults to 256 MiB.
 
+{#budget-drawperframe .member}
+**`drawPerFrame`**`?: number` [¶](#budget-drawperframe){.headerlink}
+: The most trace segments a frame draws on plots. A plot draws only the columns that changed, so
+  this bounds the frames that draw every column again: after a zoom, a new value range, a resize,
+  or a restyle. Past it, a plot shows the traces it has, stretched to the new range, and draws the
+  newest columns first over the next frames. A frame drawn for a picture or a video always draws
+  them whole. Defaults to 250,000.
+
 ## Themes
 
 How a scene looks: a group of options for each kind of thing it draws, and the lengths those options take.
@@ -944,6 +958,11 @@ Defaults for lines.
 **`halo`**`?:` [`Length`](#length) [¶](#linetheme-halo){.headerlink}
 : The width of a band of the background's color beside each line, as an edge's `halo`. Defaults to
   0, which draws none.
+
+{#linetheme-fill .member}
+**`fill`**`?: number` [¶](#linetheme-fill){.headerlink}
+: The opacity of the area a line on a plot fills (see [`lines.fill`](#lines-fill)), of its row's color. Defaults
+  to 0.25.
 
 (areatheme)=
 
@@ -1217,6 +1236,10 @@ Rows drawn as markers: points of a map, nodes of a graph.
 **`vertices`**`: string |` [`TableInput`](#tableinput) [¶](#vertices-vertices){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
 
+{#vertices-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#vertices-glow){.headerlink}
+: Soft light outside the row's outline.
+
 {#vertices-position .member}
 **`position`**`?: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] | null` [¶](#vertices-position){.headerlink}
 : Each row's x and y. Rows without a position are placed by the point field `geometry` names. The
@@ -1270,6 +1293,10 @@ row can instead stand as a pole on its own vertex, or join many vertices as a ne
 {#edges-edges .member}
 **`edges`**`: string |` [`TableInput`](#tableinput) [¶](#edges-edges){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
+
+{#edges-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#edges-glow){.headerlink}
+: Soft light outside the row's outline.
 
 {#edges-ends .member}
 **`ends`**`?: [from: string, to: string] | null` [¶](#edges-ends){.headerlink}
@@ -1345,6 +1372,10 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 **`lines`**`: string |` [`TableInput`](#tableinput) [¶](#lines-lines){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
 
+{#lines-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#lines-glow){.headerlink}
+: Soft light outside the row's outline.
+
 {#lines-geometry .member}
 **`geometry`**`?: string | null` [¶](#lines-geometry){.headerlink}
 : The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
@@ -1360,6 +1391,13 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
 : How each row runs between its samples on a plot. Defaults to `linear`.
+
+{#lines-fill .member}
+**`fill`**`?: string | number` [¶](#lines-fill){.headerlink}
+: What each row fills to on a plot, from its trace: another sampled field's name, or a value. The
+  area between takes the row's color at the theme's `line.fill` opacity, and draws under the
+  mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed only on a
+  plot.
 
 {#lines-markers .member}
 **`markers`**`?:` [`StrokeMarker`](#strokemarker)`[]` [¶](#lines-markers){.headerlink}
@@ -1382,6 +1420,15 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 
 A sampled field's name, with or without `$`, or an expression that multiplies the field by a
 number and adds one.
+
+(fill)=
+
+### `Fill`
+
+{.signature}
+`type Fill = number | string`
+
+What a line on a plot fills to, from its trace: another sampled field of its table, or a value.
 
 (areas)=
 
@@ -1532,6 +1579,31 @@ A marker's outline.
 {#shape-diamond .member}
 **`'diamond'`** [¶](#shape-diamond){.headerlink}
 : A diamond.
+
+(glow)=
+
+### `Glow`
+
+{.signature}
+`interface Glow`
+
+Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
+block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
+draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
+mark with a shade or with another marker.
+
+{#glow-radius .member}
+**`radius`**`: number` [¶](#glow-radius){.headerlink}
+: Extent beyond the outline in CSS pixels, from 0 to 64.
+
+{#glow-opacity .member}
+**`opacity`**`?:` [`ExprInput`](#exprinput) [¶](#glow-opacity){.headerlink}
+: Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.
+  Defaults to 0.25.
+
+{#glow-color .member}
+**`color`**`?:` [`Color`](#color) `| null` [¶](#glow-color){.headerlink}
+: Tint. When omitted, inherits the row's rendered color.
 
 (shade)=
 
@@ -2172,7 +2244,7 @@ report.
 ### `Camera`
 
 {.signature}
-`type Camera = { … } | { x: [number, number]; y?: [number, number] | null }`
+`type Camera = { … } | { … }`
 
 Where a view looks.
 
@@ -2199,7 +2271,8 @@ and its rotation.
 **`bearing`**`: number` [¶](#camera-bearing){.headerlink}
 : Degrees clockwise from north, or from up on a plane.
 
-A plot camera: the x range shown, and the value range, or `null` to fit the values in view.
+A plot camera: the x range shown, the value range, or `null` to fit the values in view, and how
+the x range follows the view's axis coordinate.
 
 {#camera-x .member}
 **`x`**`: [number, number]` [¶](#camera-x){.headerlink}
@@ -2208,6 +2281,37 @@ A plot camera: the x range shown, and the value range, or `null` to fit the valu
 {#camera-y .member}
 **`y`**`?: [number, number] | null` [¶](#camera-y){.headerlink}
 : The value range shown, or `null` to fit the values in view.
+
+{#camera-follow .member}
+**`follow`**`?:` [`Follow`](#follow) `| null` [¶](#camera-follow){.headerlink}
+: How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
+  range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+
+(follow)=
+
+### `Follow`
+
+{.signature}
+`type Follow = 'trail' | 'grow' | 'page' | 'center'`
+
+How a plot's x range follows the view's axis coordinate.
+
+{#follow-trail .member}
+**`'trail'`** [¶](#follow-trail){.headerlink}
+: The range keeps its width and ends at the coordinate: the last of a recording, as it grows.
+
+{#follow-grow .member}
+**`'grow'`** [¶](#follow-grow){.headerlink}
+: The range keeps its start and ends at the coordinate, so it holds ever more.
+
+{#follow-page .member}
+**`'page'`** [¶](#follow-page){.headerlink}
+: The range keeps its width and moves a whole width at a time, to the page that holds the
+  coordinate.
+
+{#follow-center .member}
+**`'center'`** [¶](#follow-center){.headerlink}
+: The range keeps its width, centered on the coordinate.
 
 (fit)=
 
@@ -2568,11 +2672,20 @@ A failure as JSON, in the same form as the npm package's [`LatkitError`](#latkit
 
 {#failure-message .member}
 **`message`**`: string` [¶](#failure-message){.headerlink}
-: A description of what failed.
+: A description of what failed, starting with the path of an invalid input.
+
+{#failure-reason .member}
+**`reason`**`: string` [¶](#failure-reason){.headerlink}
+: Why it failed, without the path or the kind of failure: what to show beside the input at `path`.
 
 {#failure-path .member}
 **`path`**`?: string` [¶](#failure-path){.headerlink}
 : For `invalid` failures, the path of the invalid input, such as `marks[2].color`.
+
+{#failure-steps .member}
+**`steps`**`?: (string | number)[]` [¶](#failure-steps){.headerlink}
+: For `invalid` failures, the path as its steps, each a name or an index into a list, such as
+  `["marks", 2, "color"]`.
 
 (phase)=
 

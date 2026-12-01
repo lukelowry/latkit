@@ -52,6 +52,14 @@ export class Canvas extends Handle {
     return [width, height];
   }
 
+  /**
+   * The canvas's pixels per CSS pixel: the device's for a `<canvas>` element, and the one an
+   * `OffscreenCanvas` was given.
+   */
+  get pixelRatio(): number {
+    return inner<bindings.Canvas>(this).pixelRatio;
+  }
+
   /** Shows `view` over the others. */
   add(view: View): void {
     this.#views.push(view);

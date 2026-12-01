@@ -372,6 +372,9 @@ const TURNS: u32 = 4096u;
 const STROKE_BLENDED: u32 = 262144u;
 const BLEND_FROM_ROW: u32 = 524288u;
 const BLEND_TO_ROW: u32 = 1048576u;
+// A mark's glow: a row word holds each row's opacity, and the glow has a tint of its own.
+const GLOW_OPACITY_ROW: u32 = 2097152u;
+const GLOW_TINT: u32 = 4194304u;
 // A label word holds each row's place. Otherwise the four bits from `LABEL_PLACE_SHIFT` hold the
 // place of every row, as a number from 1 to 8 in `Place`'s order, or 0 for none.
 const LABEL_PLACED_BY_ROW: u32 = 8192u;
@@ -518,6 +521,8 @@ const THEME_CORNER: u32 = 10u;
 // The width of the background-colored band beside edges, and beside lines, in CSS pixels.
 const THEME_EDGE_HALO: u32 = 11u;
 const THEME_LINE_HALO: u32 = 12u;
+// The opacity of the area a line fills.
+const THEME_LINE_FILL: u32 = 13u;
 const THEME_SLOTS: u32 = 16u;
 
 // The unit of comet spacing and length: CSS pixels or position units.
@@ -707,7 +712,7 @@ struct Mark {
     // header of its digit counts, then the instance at each position. NONE when they draw in the
     // order they are numbered.
     height_order: u32,
-    // First paint record or, for traces, the first projected sample texel (NONE for direct reads).
+    // The mark's first paint record. NONE for a mark whose draws place their own instances.
     screen_first: u32,
     // Where the mark's remap words start, while `gather` freezes its transition.
     remap: u32,
@@ -744,8 +749,27 @@ struct Mark {
     // the change starts and ends, or the row words that hold each row's.
     blend_from: u32,
     blend_to: u32,
+    // The mark's glow (see `lib/glow.wesl`): how far it reaches in CSS pixels, its opacity or the
+    // row word that holds each row's (`GLOW_OPACITY_ROW`), and its tint (`GLOW_TINT`).
+    glow_radius: f32,
+    glow_opacity: u32,
+    glow_color: u32,
+    // How far along the axis a trace's dashes start, in CSS pixels: the page a slate's draw draws
+    // into starts that far along (see `view/slate.rs`). 0 for any other draw.
+    phase: f32,
+    // What a line on a plot fills to (see `draw/fills.wesl`): the records of the sampled field it
+    // fills to, laid out as the trace's, and where their ring starts, or NONE and the value it
+    // fills to, at the trace's scale. NaN for a line that fills nothing.
+    fill: u32,
+    fill_head: u32,
+    fill_value: f32,
+    // How far along x a slate's page lies from where the view shows it, in target pixels: what a
+    // pixel's place in the page adds to give its place in the view, as a shade reads it. 0 for any
+    // other draw.
+    shift: f32,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
-    // `lib/along.wesl`). The copy a marker's draw binds describes that marker first.
+    // `lib/along.wesl`). The copy a marker's draw binds describes that marker first, and the copy
+    // that shows a slate places it in the first two (see `draw/slate.wesl`).
     markers: array<vec4u, 8>,
 }
 

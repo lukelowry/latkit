@@ -1,25 +1,18 @@
 /**
  * A page's timeline: the recorded span of a dataset with an axis, played live, paused, or
- * replayed, with playback controls under the canvas. When live, it follows the end of the data and
- * forgets frames older than the span it keeps.
+ * replayed, with playback controls under the canvas. It moves a playhead that every view of the
+ * page follows. Live, the playhead plays along the end of the data at the pace the data arrives,
+ * and the timeline forgets frames older than the span it keeps.
  */
-import type { Data } from 'latkit';
+import { Playhead } from 'latkit';
 import { h } from './dom.js';
-import type { Timeline as Shown } from './page.js';
-
-export interface TimelineOptions {
-  data: Data;
-  keep?: number;
-  replay?: { seconds: number; rate: number };
-  show?(at: number): void;
-  change?(live: boolean): void;
-}
+import type { Timeline as Shown, TimelineOptions } from './page.js';
 
 export class Timeline implements Shown {
   mode: 'live' | 'playing' | 'paused' = 'live';
-  #at = 0;
+  /** The playhead the page's views follow. */
+  readonly playhead = new Playhead();
   #span: readonly [number, number] = [0, 0];
-  #rate = 1;
   readonly #toggle = h('button', { type: 'button', class: 'primary' });
   readonly #slider = h('input', {
     type: 'range',
@@ -34,12 +27,10 @@ export class Timeline implements Shown {
     private readonly options: TimelineOptions,
     footer: HTMLElement,
     key: (key: string, run: () => void) => void,
-    /** Moves every view of the page to coordinate `at`. */
-    private readonly move: (at: number) => void,
     signal: AbortSignal,
   ) {
     const transport = h('div', { class: 'transport' }, this.#toggle);
-    const flip = () => (this.mode === 'paused' ? this.play() : this.#set('paused'));
+    const flip = () => (this.mode === 'paused' ? this.play() : this.#pause());
     this.#toggle.addEventListener('click', flip, { signal });
     key('k', flip);
     this.#slider.addEventListener('input', () => this.#seek(this.#slider.valueAsNumber), {
@@ -53,57 +44,59 @@ export class Timeline implements Shown {
     }
     transport.append(this.#time);
     footer.append(transport, this.#slider);
-    document.addEventListener('visibilitychange', () => document.hidden && this.#set('paused'), {
+    document.addEventListener('visibilitychange', () => document.hidden && this.#pause(), {
       signal,
     });
+    this.playhead.on('at', (at) => this.#show(at));
+    this.playhead.live = true;
+    signal.addEventListener('abort', () => this.playhead.destroy());
     this.#label();
   }
 
   get at(): number {
-    return this.#at;
+    return this.playhead.at;
   }
 
   /** Goes live: shows the end of the data as it records. */
   play(): void {
-    this.#rate = 1;
     this.#set('live');
-    this.#show(this.#span[1]);
+    this.playhead.live = true;
   }
 
   /** Plays the last `replay.seconds` at `replay.rate`, then goes live. */
   replay(): void {
     const { replay } = this.options;
     if (!replay) return;
-    this.#rate = replay.rate;
     this.#set('playing');
-    this.#show(Math.max(this.#span[0], this.#span[1] - replay.seconds));
+    this.playhead.at = Math.max(this.#span[0], this.#span[1] - replay.seconds);
+    this.playhead.play(replay.rate);
   }
 
-  /** Advances by `dt` seconds of display time. Live, it takes the data's newest span. */
-  tick(dt: number): void {
-    if (this.mode === 'live') {
-      const span = this.options.data.describe().span;
-      if (!span || span[1] === this.#span[1]) return;
+  /**
+   * Runs every animation frame: gives the playhead the data's newest span, forgetting what a live
+   * recording no longer keeps, and goes live once a replay reaches the end.
+   */
+  tick(): void {
+    const span = this.options.data.describe().span;
+    if (span && span[1] !== this.#span[1]) {
       const { keep } = this.options;
       if (keep !== undefined && span[1] - span[0] > keep) this.options.data.forget(span[1] - keep);
-      this.#extent([Math.max(span[0], span[1] - (keep ?? Infinity)), span[1]]);
-      this.#show(span[1]);
-    } else if (this.mode === 'playing') {
-      const next = this.#at + dt * this.#rate;
-      if (next < this.#span[1]) this.#show(next);
-      else this.play();
+      this.#span = [Math.max(span[0], span[1] - (keep ?? Infinity)), span[1]];
+      this.#slider.min = String(this.#span[0]);
+      this.#slider.max = String(Math.max(this.#span[1], this.#span[0] + 1e-3));
+      this.playhead.span = this.#span;
     }
+    if (this.mode === 'playing' && !this.playhead.playing) this.play();
   }
 
-  #extent(span: readonly [number, number]): void {
-    this.#span = span;
-    this.#slider.min = String(span[0]);
-    this.#slider.max = String(Math.max(span[1], span[0] + 1e-3));
+  #pause(): void {
+    this.#set('paused');
+    this.playhead.pause();
   }
 
   #seek(at: number): void {
     this.#set('paused');
-    this.#show(at);
+    this.playhead.at = at;
   }
 
   #set(mode: Timeline['mode']): void {
@@ -118,11 +111,10 @@ export class Timeline implements Shown {
     this.#toggle.append(h('kbd', {}, 'K'));
   }
 
+  /** Shows where the playhead is, whenever it moves. */
   #show(at: number): void {
-    this.#at = at;
     this.#slider.value = String(at);
     this.#time.value = `${at.toFixed(2)} s`;
-    this.move(at);
     this.options.show?.(at);
   }
 }

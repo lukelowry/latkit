@@ -463,6 +463,16 @@ pub(crate) struct Samples {
     blocks: Arc<[Vec<Log<FramePage>>]>,
     /// The buckets appends are filling, shared between versions.
     filling: Arc<Mutex<Filling>>,
+    /// Names the entries present: versions with the same lineage hold the same values at every
+    /// entry both hold. An append and a forget keep it. Anything else that writes or removes
+    /// entries takes a new one.
+    lineage: u64,
+}
+
+/// A lineage no samples have had yet.
+fn new_lineage() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The buckets appends are filling, one a level above frames: per row block, each row's least and
@@ -556,6 +566,11 @@ impl Samples {
     /// One past the last frame.
     pub(crate) fn end(&self) -> u64 {
         self.end
+    }
+
+    /// What names the entries present (see the field).
+    pub(crate) fn lineage(&self) -> u64 {
+        self.lineage
     }
 
     /// Sets the frames this version reads to `frames`. Decoding calls it after inserting the runs,
@@ -744,6 +759,9 @@ impl Samples {
             }
             last = Some(t);
         }
+        if self.start == self.end {
+            self.lineage = new_lineage();
+        }
         let blocks = rows.div_ceil(PAGE_ROWS);
         let mut logs = self.logs(blocks);
         let filling = self.filling.clone();
@@ -854,6 +872,7 @@ impl Samples {
             }
         }
         self.keep(logs);
+        self.lineage = new_lineage();
         if self.start == self.end {
             (self.start, self.end) = (frames.start, frames.end);
         } else {
@@ -874,6 +893,7 @@ impl Samples {
             }
         }
         self.keep(logs);
+        self.lineage = new_lineage();
     }
 
     /// Drops `run`'s level from its first entry on when `run` covers that level's last entry, so
@@ -894,6 +914,7 @@ impl Samples {
             }
         }
         self.keep(logs);
+        self.lineage = new_lineage();
     }
 
     /// Writes each missing bucket of `level` whose eight entries one level below are all present.

@@ -146,3 +146,11 @@ fn area_at(at: u32) -> Area {
     let a = word_quad(pages, at);
     return Area(a.x, a.y);
 }
+
+// `stored`, or where `from_row` says, the word of row `row` that it names.
+fn uniform_or_row_word(stored: u32, row: u32, from_row: bool) -> u32 {
+    if from_row {
+        return word(row_at(row) + stored);
+    }
+    return stored;
+}

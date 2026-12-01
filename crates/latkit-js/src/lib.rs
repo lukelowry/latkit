@@ -60,7 +60,8 @@ pub fn on_stop(callback: js_sys::Function) {
     STOPPED.with(|stopped| *stopped.borrow_mut() = Some(callback));
 }
 
-/// Deserializes `text` from latkit's JSON form. Error paths are prefixed with `what`.
+/// Deserializes `text` from latkit's JSON form. Error paths are prefixed with `what`, the argument
+/// the text is.
 fn json<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
     latkit::from_json(text).map_err(|e| e.at(what).into())
 }

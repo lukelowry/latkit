@@ -88,6 +88,15 @@ pub(crate) struct Plan {
     steps: u32,
 }
 
+/// What a trace draws: its plan, where each of the plan's points draws on the axis (NaN where it
+/// breaks the line), and the lineage of the samples it reads (see `Samples::lineage`).
+#[derive(Clone)]
+pub(crate) struct Course {
+    pub(crate) plan: Arc<Plan>,
+    pub(crate) across: Arc<[f64]>,
+    pub(crate) lineage: u64,
+}
+
 /// One run of a plan: its entries, its first point, and how the entries become points.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Drawn {
@@ -112,8 +121,8 @@ enum Shape {
 
 /// Where a point draws on the axis: at an entry (a frame's coordinate or a bucket's middle), or at
 /// a coordinate, given as its bits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum At {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum At {
     Entry(u64),
     Coordinate(u64),
 }
@@ -148,6 +157,14 @@ impl Plan {
     fn key(&self, point: u32) -> Option<(u32, At, u64, usize)> {
         let p = self.point(point)?;
         Some((self.runs[p.run].run.level, p.at, p.entries.start, p.side))
+    }
+
+    /// Everything that sets what point `point` draws but the values its entries hold: its level,
+    /// where it draws, the entries it reads, and its side. `None` where it breaks the line. Two
+    /// plans over samples of one lineage draw points that agree in this alike.
+    pub(crate) fn identity(&self, point: u32) -> Option<(u32, At, Range<u64>, usize)> {
+        let p = self.point(point)?;
+        Some((self.runs[p.run].run.level, p.at, p.entries, p.side))
     }
 
     /// What point `point` draws: the level it reads, the entries of that level, and whether it
@@ -307,6 +324,10 @@ struct ColumnTable {
     missing: Vec<(usize, PageKey, u32)>,
     /// What a traced column draws, shared with the probes that decode against it.
     plan: Option<Arc<Plan>>,
+    /// Where each point of a traced column's plan draws on the axis, NaN where it breaks the line,
+    /// and the lineage of the samples it reads (see `Samples::lineage`).
+    across: Arc<[f64]>,
+    lineage: u64,
     /// The least and greatest value a traced column draws, `NO_EXTENT` if it draws none.
     values: [f32; 2],
     /// The most points a geometry column's paths take.
@@ -976,6 +997,16 @@ impl Tables {
         self.current.iter().find_map(|t| t.plan.as_ref())
     }
 
+    /// What the traced column draws, and where.
+    pub(crate) fn course(&self) -> Option<Course> {
+        // Every traced column's samples: a line's own, and those of the field it fills to.
+        let read: Vec<u64> = self.current.iter().filter(|t| t.plan.is_some()).map(|t| t.lineage).collect();
+        self.current.iter().find_map(|t| {
+            let plan = t.plan.clone()?;
+            Some(Course { plan, across: t.across.clone(), lineage: stamp_of(&read) })
+        })
+    }
+
     /// Points the traced column draws.
     pub(crate) fn traced(&self) -> u32 {
         self.plan().map_or(0, |plan| plan.points)
@@ -984,7 +1015,28 @@ impl Tables {
     /// The least and greatest value the traced column draws (`NO_EXTENT` for none), or `None`
     /// before it is planned.
     pub(crate) fn traced_values(&self) -> Option<[f32; 2]> {
-        self.current.iter().find(|t| t.plan.is_some()).map(|t| t.values)
+        let traced = self.current.iter().filter(|t| t.plan.is_some());
+        traced.map(|t| t.values).reduce(crate::data::widen)
+    }
+
+    /// The records of the second traced column, the field a line fills to, and where their ring
+    /// starts. `None` unless it is planned as the first is, the mark's trace, and laid out alike,
+    /// so one point reads both.
+    pub(crate) fn fill_layout(&self, base: u32) -> Option<[u32; 2]> {
+        let mut at = base + (self.packed().count() * WORDS).next_multiple_of(4) as u32;
+        let mut first: Option<&ColumnTable> = None;
+        for table in self.packed() {
+            match (first, &table.plan) {
+                (None, Some(_)) => first = Some(table),
+                (Some(trace), Some(plan)) => {
+                    let alike = trace.plan.as_ref() == Some(plan) && trace.words[..3] == table.words[..3];
+                    return alike.then_some([at + 4, table.words[3]]);
+                }
+                _ => {}
+            }
+            at += table.words.len().next_multiple_of(4) as u32;
+        }
+        None
     }
 
     /// Absolute trace-record address, points per row, row-block count, capacity, and ring head.
@@ -1346,6 +1398,8 @@ struct Builder<'g> {
     asks: Vec<(usize, Ask)>,
     rewrites: Vec<Rewrite>,
     plan: Option<Arc<Plan>>,
+    across: Arc<[f64]>,
+    lineage: u64,
     values: [f32; 2],
     points: u32,
     /// The page each page of rows reads, while every row reads only its own page.
@@ -1368,6 +1422,8 @@ impl<'g> Builder<'g> {
             asks: Vec::new(),
             rewrites: Vec::new(),
             plan: None,
+            across: Arc::default(),
+            lineage: 0,
             values: crate::data::NO_EXTENT,
             points: 0,
             pages: Some(Vec::new()),
@@ -1379,8 +1435,22 @@ impl<'g> Builder<'g> {
     }
 
     fn finish(self, stamp: Stamp, held: u64, descriptor: [u32; WORDS]) -> ColumnTable {
-        let Builder { words, cursors, asks, rewrites, plan, values, points, pages, drawn: _, read, valued, gpu: _ } =
-            self;
+        let Builder {
+            words,
+            cursors,
+            asks,
+            rewrites,
+            plan,
+            across,
+            lineage,
+            values,
+            points,
+            pages,
+            drawn: _,
+            read,
+            valued,
+            gpu: _,
+        } = self;
         ColumnTable {
             stamp,
             generation: 0,
@@ -1393,6 +1463,8 @@ impl<'g> Builder<'g> {
             pins: Vec::new(),
             missing: Vec::new(),
             plan,
+            across,
+            lineage,
             values,
             points,
             pages,
@@ -1838,10 +1910,18 @@ impl<'g> Builder<'g> {
         self.words.extend([plan.points, blocks.len() as u32, capacity as u32, 0]);
         self.words.resize(4 + 4 * capacity * blocks.len(), wgsl::NONE);
         let mapped: Vec<_> = (0..plan.points).map(|p| plan.point(p)).collect();
+        let mut across = vec![f64::NAN; points];
         for (i, drawn) in plan.runs.iter().enumerate() {
             let run = &drawn.run;
             let middles = axis.drawn(run);
             let end = plan.runs.get(i + 1).map_or(points, |next| next.first as usize);
+            for (point, mapped) in mapped.iter().enumerate().take(end).skip(drawn.first as usize) {
+                across[point] = match mapped.as_ref().map(|p| p.at) {
+                    Some(At::Entry(entry)) => middles[(entry - run.entries.start) as usize],
+                    Some(At::Coordinate(bits)) => f64::from_bits(bits),
+                    None => f64::NAN,
+                };
+            }
             let stored = sides(run.level);
             for (b, (samples, block)) in blocks.iter().enumerate() {
                 for side in 0..stored {
@@ -1895,6 +1975,9 @@ impl<'g> Builder<'g> {
             })
         });
         self.plan = Some(Arc::new(plan));
+        self.across = across.into();
+        let read: Vec<u64> = blocks.iter().map(|(samples, _)| samples.lineage()).collect();
+        self.lineage = crate::derive::stamp_of((axis.lineage(), read));
     }
 
     /// A cursor for each of `pages` pages of rows, at `frame` and the frame after it. A page that

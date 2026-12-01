@@ -27,6 +27,8 @@ mark!(
 /// let percent = Lines::of("grid", "Bus").trace(field("vm") * 100.0);
 /// ```
 Lines("lines") + stroke {
+    /// Soft light outside the row's outline.
+    glow: Option<crate::Glow>,
     /// The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
     /// allowed on a plot.
     geometry: Option<Name>,
@@ -37,6 +39,11 @@ Lines("lines") + stroke {
     trace: Option<Trace> as "string | ExprInput",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
+    /// What each row fills to on a plot, from its trace: another sampled field's name, or a value.
+    /// The area between takes the row's color at the theme's `line.fill` opacity, and draws under
+    /// the mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed
+    /// only on a plot.
+    fill: Option<Fill> as "string | number",
 });
 
 impl Lines {
@@ -44,10 +51,12 @@ impl Lines {
     pub fn of(data: impl Into<Name>, table: impl Into<Name>) -> Lines {
         Lines {
             style: Style::new(data.into(), table.into()),
+            glow: None,
             stroke: Stroke::default(),
             geometry: None,
             trace: None,
             interpolation: Interpolation::Linear,
+            fill: None,
         }
     }
 
@@ -72,6 +81,15 @@ impl Lines {
     #[must_use]
     pub fn interpolation(mut self, interpolation: Interpolation) -> Lines {
         self.interpolation = interpolation;
+        self
+    }
+
+    /// Sets what each row fills to on a plot, from its trace: another sampled field, or a value,
+    /// as `Lines::of("grid", "Area").trace("greatest").fill("least")` fills the band between
+    /// two fields and `.fill(0.0)` the area down to zero. Plots only.
+    #[must_use]
+    pub fn fill(mut self, fill: impl Into<Fill>) -> Lines {
+        self.fill = Some(fill.into());
         self
     }
 
@@ -106,9 +124,20 @@ impl Lines {
                 Interpolation::StepBefore => wgsl::STEP_BEFORE,
                 Interpolation::StepAfter => wgsl::STEP_AFTER,
             };
+            match &self.fill {
+                // Like the trace, the field may have no frame yet.
+                Some(Fill::Field(field)) if c.kind(field).is_some() && drawing.trace != wgsl::NONE => {
+                    drawing.fill = c.fill(field).map_err(|e| e.at("fill"))?;
+                }
+                Some(Fill::Value(value)) => drawing.fill_value = Some(*value),
+                _ => {}
+            }
         } else {
             if self.trace.is_some() {
                 return Err(Error::invalid("outside a plot, use geometry instead of trace").at("trace"));
+            }
+            if self.fill.is_some() {
+                return Err(Error::invalid("only a line on a plot fills").at("fill"));
             }
             let field = self.geometry.clone().unwrap_or_else(|| GEOMETRY.into());
             match c.kind(&field) {
@@ -151,6 +180,34 @@ impl Lines {
 /// the antimeridian, with a point added every few degrees along long segments.
 pub(crate) fn path_of(field: &str) -> Name {
     format!("{field}.path").into()
+}
+
+/// What a line on a plot fills to, from its trace: another sampled field of its table, or a value.
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Fill {
+    /// A value, in the trace's field's units.
+    Value(f64),
+    /// A sampled field's name.
+    Field(Name),
+}
+
+impl From<f64> for Fill {
+    fn from(value: f64) -> Fill {
+        Fill::Value(value)
+    }
+}
+
+impl From<&str> for Fill {
+    fn from(field: &str) -> Fill {
+        Fill::Field(field.into())
+    }
+}
+
+impl From<Name> for Fill {
+    fn from(field: Name) -> Fill {
+        Fill::Field(field)
+    }
 }
 
 /// What a line traces across a plot's axis: a sampled field, or the field times a number plus a

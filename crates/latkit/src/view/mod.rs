@@ -24,6 +24,7 @@ mod program;
 mod query;
 mod resources;
 mod rig;
+mod slate;
 mod state;
 mod still;
 mod sync;
@@ -38,8 +39,8 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
-pub use camera::Camera;
 pub(crate) use camera::Projected;
+pub use camera::{Camera, Follow};
 pub use event::{Arrange, Cursor, End, Event, Fit, Hit, Phase, Sample, Stats, Trigger, Waiting};
 pub use input::{Button, Device, Input, Key, Modifiers};
 pub(crate) use resources::DEPTH;
@@ -62,7 +63,6 @@ use crate::gpu::pipelines::Urgency;
 
 use crate::derive::Derivations;
 use crate::expr::compile::Deps;
-use crate::scene::mark::Context;
 use crate::{Error, Gpu, Name, Patch, Pending, Result, Row, Rows, Scene, Snapshot, Source, Space};
 
 /// A frame to draw: the target texture view, its format and size, the pixel ratio, and the time.
@@ -173,6 +173,8 @@ pub struct View {
     comets_shown: f64,
     /// What the still holds, and whether this frame starts from it (see `View::choose_still`).
     still: still::Still,
+    /// Counts frames that planned slates, so each starts at another mark.
+    slate_turn: usize,
     events: Events,
     /// The signal that finished work wakes, and a waker for it. Readbacks, jobs, and fetches keep
     /// clones of the waker.
@@ -327,6 +329,7 @@ impl View {
             travel_written: 0.0,
             comets_shown: 1.0,
             still: still::Still::default(),
+            slate_turn: 0,
             events: Events::default(),
             waker: Waker::from(signal.clone()),
             compile_waker: signal.compilation(),
@@ -486,7 +489,7 @@ impl View {
         let context_changed = scene.theme != self.scene.theme
             || kind_changed
             || matches!(scene.layout, crate::Layout::None) != matches!(self.scene.layout, crate::Layout::None);
-        let context = Context { theme: &scene.theme, space: &scene.space, layout: &scene.layout };
+        let context = scene.mark_context();
         let mut fresh = Vec::with_capacity(scene.marks.len());
         for (i, mark) in scene.marks.iter().enumerate() {
             if scene.twin(i) {
@@ -830,7 +833,7 @@ impl View {
                 i
             }
         };
-        let context = Context { theme: &self.scene.theme, space: &self.scene.space, layout: &self.scene.layout };
+        let context = self.scene.mark_context();
         let mut compiled = false;
         for (i, shown) in self.marks.iter_mut().enumerate() {
             if shown.stale(&self.snapshots[at]) {
@@ -848,7 +851,7 @@ impl View {
         if let Some(incoming) = &mut self.incoming {
             let scene = &incoming.scene;
             let snapshots = scene_snapshots(&self.snapshots, &self.scene, scene);
-            let context = Context { theme: &scene.theme, space: &scene.space, layout: &scene.layout };
+            let context = scene.mark_context();
             for shown in incoming.fresh.iter_mut().flatten() {
                 if shown.stale(&self.snapshots[at]) {
                     compiled = true;
@@ -904,6 +907,8 @@ impl View {
             self.at = at;
             self.played = true;
             self.signal.ask();
+            // A plot's range that follows the coordinate moves with it, and that is no event.
+            self.place_camera(self.camera);
         }
     }
 
@@ -1382,6 +1387,8 @@ impl View {
             // Heights that changed sort in later frames, a few passes each.
             || self.marks.iter().any(|m| m.height_order.stale())
             || self.sorting()
+            // A slate drawing every column again over several frames shows more each frame.
+            || self.slates_building()
             || self.gpu.0.lock().arena.uploading()
             || self.room != frame::Room::Found
     }
@@ -1422,6 +1429,7 @@ impl View {
             || self.derived.tiles.pending()
             || self.marks.iter().any(|m| m.begin.is_some())
             || self.guides.retry
+            || self.slates_building()
     }
 
     fn wake(&mut self) {
@@ -1448,7 +1456,7 @@ impl View {
             derived: !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
-            marks: marks().any(|m| m.counting() || m.begin.is_some()),
+            marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.slates_building(),
         }
     }
 
@@ -1497,7 +1505,21 @@ impl View {
     pub(super) fn marks_show_at(&self, point: [f32; 2]) -> bool {
         let [x, y] = point.map(f64::from);
         self.drawn_area().is_none_or(|a| x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3])
+            && self.drawn_to().is_none_or(|across| x <= across)
             && !self.guides.covers([x, y])
+    }
+
+    /// How far across a plot that draws nothing ahead draws its marks, in CSS pixels from the left:
+    /// where the shown coordinate lies. `None` on any other plot, or while the view shows no
+    /// coordinate, and then marks draw wherever they lie.
+    pub(super) fn drawn_to(&self) -> Option<f64> {
+        let Space::Plot(plot) = &self.scene.space else { return None };
+        let Camera::Plot { x, .. } = self.camera else { return None };
+        if plot.ahead || !self.at.is_finite() {
+            return None;
+        }
+        let [left, _, right, _] = self.edges();
+        Some(left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
     }
 
     /// Where marks draw, in CSS pixels: the area on sides where guides take room, and the view's
@@ -1518,11 +1540,19 @@ impl View {
         ])
     }
 
-    /// The camera the frame draws through: a plot without a value range shows the fitted one.
+    /// The camera the frame draws through. A plot without a value range shows the fitted one, and
+    /// its range starts on a whole target pixel column of its slates (see `view/slate.rs`), so
+    /// its traces, its grid, and what the pointer finds line up.
     fn drawn_camera(&self) -> Camera {
-        match self.camera {
-            Camera::Plot { x, y: None } => Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])) },
-            camera => camera,
+        match (self.camera, self.look()) {
+            (Camera::Plot { x, follow, .. }, Some(look)) => match look.camera(look.first(x[0])) {
+                Camera::Plot { x, y, .. } => Camera::Plot { x, y, follow },
+                camera @ Camera::Map { .. } => camera,
+            },
+            (Camera::Plot { x, y: None, follow }, None) => {
+                Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])), follow }
+            }
+            (camera, _) => camera,
         }
     }
 
@@ -1544,7 +1574,9 @@ impl View {
     /// as the frame does.
     fn projected_with(&self, camera: &Camera) -> Projected {
         let camera = match *camera {
-            Camera::Plot { x, y: None } => Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])) },
+            Camera::Plot { x, y: None, follow } => {
+                Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])), follow }
+            }
             camera => camera,
         };
         let space = &self.scene.space;

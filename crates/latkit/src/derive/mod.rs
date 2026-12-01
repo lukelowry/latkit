@@ -236,7 +236,7 @@ impl<'a> Jobs<'a> {
         let pending = match self.host {
             Some(host) => host.spawn(job),
             #[cfg(not(target_arch = "wasm32"))]
-            None => Pending::ready(Ok(job.run())),
+            None => Pending::ready(job.run()),
             #[cfg(target_arch = "wasm32")]
             None => Pending::ready(Err(crate::Error::Unsupported("jobs need a host".into()))),
         };
@@ -582,7 +582,7 @@ pub(crate) mod testing {
         /// Runs the jobs it holds.
         pub(crate) fn finish(&self) {
             for (job, resolver) in self.0.lock().expect("jobs").drain(..) {
-                resolver.resolve(Ok(job.run()));
+                resolver.resolve(job.run());
             }
         }
     }

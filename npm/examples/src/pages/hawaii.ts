@@ -1,27 +1,25 @@
 /** Explore the drafted Hawaii40 case. Paths and labels share the CLI example's drawing coordinates. */
 import { Data, field, units, type Mark } from 'latkit';
 import drawing from '../../../../docs/gallery/hawaii/data.json?url';
+import { HIGH, INK, LOW, PAPER } from './oneline/symbols.js';
 import { page, toggle } from '../shell/page.js';
 
 export default page({
-  title: 'Hawaiʻi one-line',
   settings: {
     devices: toggle('Device symbols', { value: true }),
     labels: toggle('Bus numbers', { value: true }),
   },
-  async open({ view, detail, credit, signal }) {
+  async open({ view, detail, caption, signal }) {
     const data = await Data.read(drawing);
     if (signal.aborted) {
       data.destroy();
       return;
     }
     signal.addEventListener('abort', () => data.destroy(), { once: true });
-    const low = '#36424d';
-    const high = '#9b6a16';
     const conductor = field('voltageClass').colormap({
       kind: 'categorical',
       values: [0, 1],
-      colors: [low, high],
+      colors: [LOW, HIGH],
       categories: ['69 kV', '138 kV'],
     });
     const stroke = (name: string, color: string, width: number): Mark => ({
@@ -32,11 +30,7 @@ export default page({
     });
     await view((s) => ({
       space: { plane: { grid: 'off' } },
-      theme: {
-        base: 'light',
-        background: '#ffffff',
-        text: { color: '#171c20', font: 'sans-serif', halo: 0 },
-      },
+      theme: PAPER,
       marks: [
         {
           lines: data.table('Line'),
@@ -45,13 +39,13 @@ export default page({
           legend: 'Nominal voltage',
           pick: true,
         },
-        stroke('Winding69', low, 2),
-        stroke('Winding138', high, 2),
-        stroke('Bus69', low, 5),
-        stroke('Bus138', high, 6),
+        stroke('Winding69', LOW, 2),
+        stroke('Winding138', HIGH, 2),
+        stroke('Bus69', LOW, 5),
+        stroke('Bus138', HIGH, 6),
         ...(s.devices
           ? ['Generator', 'Load', 'Capacitor', 'OpenGenerator'].map((name) =>
-              stroke(name, name === 'OpenGenerator' ? '#586169' : '#22292e', 2),
+              stroke(name, name === 'OpenGenerator' ? '#586169' : INK, 2),
             )
           : []),
         {
@@ -64,6 +58,6 @@ export default page({
       ],
     }));
     detail('Hawaii40 (37 buses, 89 branches)');
-    credit('Synthetic Oʻahu case');
+    caption('Synthetic Oʻahu case');
   },
 });

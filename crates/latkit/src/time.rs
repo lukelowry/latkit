@@ -129,19 +129,34 @@ mod live {
     }
 }
 
-/// Waits until `after` has passed.
+/// Waits until `after` has passed, or until its task next wakes, if that is sooner.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn sleep(after: Duration) {
-    let mut armed = false;
-    std::future::poll_fn(|context| {
-        if armed {
+pub(crate) fn sleep(after: Duration) -> Sleep {
+    Sleep { after, armed: false }
+}
+
+/// A [`sleep`]. It ends at the first poll after the one that set its timer, whatever the clock
+/// reads then: a browser's timer can fire a moment before its clock says the time has passed, and
+/// a sleep that waited for the clock would then wait with no timer left to wake it. So a caller
+/// that must wait the whole time out measures it itself.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Sleep {
+    after: Duration,
+    armed: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Future for Sleep {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if self.armed {
             return Poll::Ready(());
         }
-        armed = true;
-        wake_after(after, context.waker().clone());
+        self.armed = true;
+        wake_after(self.after, context.waker().clone());
         Poll::Pending
-    })
-    .await;
+    }
 }
 
 /// Wakes a task waiting on views when their work arrives or their readbacks map. A wake sets a flag
@@ -172,6 +187,9 @@ impl Wake for Notify {
     }
 }
 
+/// How far before its end a [`Wait`] may end: more than a browser's clock and its timers disagree.
+const EARLY: Duration = Duration::from_millis(1);
+
 /// A wait on a [`Notify`], bounded in time.
 pub(crate) struct Wait {
     notify: Arc<Notify>,
@@ -188,8 +206,10 @@ impl Future for Wait {
         if self.notify.woken.swap(false, Ordering::AcqRel) {
             return Poll::Ready(());
         }
+        // A browser's timer can fire a moment before its clock says the time has passed. The wait
+        // ends within that moment of its end, or it would wait on with no timer left to wake it.
         let now = Instant::now();
-        if now >= self.until {
+        if now + EARLY >= self.until {
             return Poll::Ready(());
         }
         if !self.armed {

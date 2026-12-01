@@ -99,7 +99,10 @@ fn show(
     if noticed_loss(state) {
         return Ok(());
     }
-    blit(texture, [0, 0])?;
+    // A context lost as it blits made no framebuffer: that is the loss too, not an error.
+    if let Err(error) = blit(texture, [0, 0]) {
+        return if noticed_loss(state) { Ok(()) } else { Err(error) };
+    }
     waits::Waits::presented(state);
     let size = texture.0.size;
     sink.copy(canvas, [size.width, size.height])

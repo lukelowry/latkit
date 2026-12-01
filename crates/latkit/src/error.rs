@@ -61,6 +61,22 @@ impl Error {
         }
     }
 
+    /// Why it failed, without the path of an invalid input or the name of its kind: what its
+    /// message says after them. It reads well beside the input the path names.
+    ///
+    /// ```
+    /// let error = latkit::Error::invalid("not a number").at("color").at(2).at("marks");
+    /// assert_eq!(error.to_string(), "marks[2].color: not a number");
+    /// assert_eq!(error.reason(), "not a number");
+    /// ```
+    pub fn reason(&self) -> Cow<'_, str> {
+        match self {
+            Error::Invalid { reason, .. } => Cow::Borrowed(reason),
+            Error::Unsupported(message) | Error::Limit(message) | Error::Io(message) => Cow::Borrowed(message),
+            Error::Timeout | Error::DeviceLost | Error::Cancelled => Cow::Owned(self.to_string()),
+        }
+    }
+
     /// Prefixes the path of an [`Error::Invalid`] with `step`. Returns other errors unchanged.
     #[must_use]
     #[cold]
@@ -91,17 +107,87 @@ impl Error {
     }
 }
 
-/// Serializes as `{ code, message, path? }`, the shape of the npm package's `LatkitError`.
+/// An error as bytes, for one that crosses from where a job ran. It reads back as the same error.
+#[cfg(feature = "gpu")]
+impl Error {
+    /// Writes the error to `out`: its kind, as its place among the codes, then what the kind holds.
+    pub(crate) fn write(&self, out: &mut crate::wire::Out) {
+        let kind = Error::CODES.iter().position(|code| *code == self.code()).expect("every kind has a code");
+        out.u8(kind as u8);
+        match self {
+            Error::Invalid { path, reason } => {
+                out.len(path.0.len());
+                for step in &path.0 {
+                    match step {
+                        Step::Name(name) => {
+                            out.u8(0);
+                            out.str(name);
+                        }
+                        Step::Index(index) => {
+                            out.u8(1);
+                            out.u64(*index as u64);
+                        }
+                    }
+                }
+                out.str(reason);
+            }
+            Error::Unsupported(message) | Error::Limit(message) | Error::Io(message) => out.str(message),
+            Error::Timeout | Error::DeviceLost | Error::Cancelled => {}
+        }
+    }
+
+    /// Reads an error [`write`](Error::write) wrote. `None` if the bytes are not one.
+    pub(crate) fn read(input: &mut crate::wire::In<'_>) -> Option<Error> {
+        let message = |input: &mut crate::wire::In<'_>| Some(Cow::Owned(input.str()?.to_owned()));
+        Some(match *Error::CODES.get(usize::from(input.u8()?))? {
+            "invalid" => {
+                let steps = (0..input.u32()?).map(|_| match input.u8()? {
+                    0 => Some(Step::Name(input.str()?.into())),
+                    1 => Some(Step::Index(usize::try_from(input.u64()?).ok()?)),
+                    _ => None,
+                });
+                Error::Invalid { path: Path(steps.collect::<Option<_>>()?), reason: message(input)? }
+            }
+            "unsupported" => Error::Unsupported(message(input)?),
+            "limit" => Error::Limit(message(input)?),
+            "io" => Error::Io(message(input)?),
+            "device-lost" => Error::DeviceLost,
+            "cancelled" => Error::Cancelled,
+            _ => Error::Timeout,
+        })
+    }
+}
+
+/// Serializes as `{ code, message, reason, path?, steps? }`, the shape of the npm package's
+/// `LatkitError`. The command line, a view's failures, and a thrown error all report this one form.
 impl serde::Serialize for Error {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("code", self.code())?;
         map.serialize_entry("message", &self.to_string())?;
+        map.serialize_entry("reason", &self.reason())?;
         if let Error::Invalid { path, .. } = self {
             map.serialize_entry("path", &path.to_string())?;
+            map.serialize_entry("steps", path)?;
         }
         map.end()
+    }
+}
+
+/// Serializes as its steps, each a name or an index: `["marks", 2, "color"]`.
+impl serde::Serialize for Path {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(&self.0)
+    }
+}
+
+impl serde::Serialize for Step {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Step::Name(name) => serializer.serialize_str(name),
+            Step::Index(index) => serializer.serialize_u64(*index as u64),
+        }
     }
 }
 
@@ -120,13 +206,25 @@ impl schemars::JsonSchema for Error {
                     "description": "The kind of failure. See `LatkitError.code`.",
                     "enum": Error::CODES,
                 },
-                "message": { "description": "A description of what failed.", "type": "string" },
+                "message": {
+                    "description": "A description of what failed, starting with the path of an invalid input.",
+                    "type": "string",
+                },
+                "reason": {
+                    "description": "Why it failed, without the path or the kind of failure: what to show beside the input at `path`.",
+                    "type": "string",
+                },
                 "path": {
                     "description": "For `invalid` failures, the path of the invalid input, such as `marks[2].color`.",
                     "type": "string",
                 },
+                "steps": {
+                    "description": "For `invalid` failures, the path as its steps, each a name or an index into a list, such as `[\"marks\", 2, \"color\"]`.",
+                    "type": "array",
+                    "items": { "anyOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] },
+                },
             },
-            "required": ["code", "message"],
+            "required": ["code", "message", "reason"],
         })
     }
 }
@@ -195,6 +293,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_serializes_its_reason_and_the_steps_of_its_path() {
+        let error = Error::invalid("not a number").at("color").at(2).at("marks");
+        let json = serde_json::json!({
+            "code": "invalid",
+            "message": "marks[2].color: not a number",
+            "reason": "not a number",
+            "path": "marks[2].color",
+            "steps": ["marks", 2, "color"],
+        });
+        assert_eq!(serde_json::to_value(&error).unwrap(), json);
+        let io = serde_json::to_value(Error::Io("the file ended early".into())).unwrap();
+        let json = serde_json::json!({ "code": "io", "message": "io: the file ended early", "reason": "the file ended early" });
+        assert_eq!(io, json);
+        assert_eq!(Error::Timeout.reason(), "operation timed out");
+    }
+
+    #[test]
     fn only_invalid_errors_take_steps() {
         assert_eq!(Error::DeviceLost.at("marks"), Error::DeviceLost);
     }
@@ -211,5 +326,27 @@ mod tests {
             Error::Timeout,
         ];
         assert_eq!(every.map(|e| e.code()), Error::CODES);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn an_error_written_as_bytes_reads_back_the_same() {
+        let every = [
+            Error::invalid("not a number").at("color").at(2).at("marks"),
+            Error::invalid("not GeoJSON"),
+            Error::Unsupported("no such encoder".into()),
+            Error::Limit("too many rows".into()),
+            Error::Io("the file ended early".into()),
+            Error::DeviceLost,
+            Error::Cancelled,
+            Error::Timeout,
+        ];
+        for error in every {
+            let mut out = crate::wire::Out::default();
+            error.write(&mut out);
+            assert_eq!(Error::read(&mut crate::wire::In::new(&out.0)), Some(error));
+        }
+        assert_eq!(Error::read(&mut crate::wire::In::new(&[0, 9])), None, "bytes that end early");
+        assert_eq!(Error::read(&mut crate::wire::In::new(&[200])), None, "no such kind");
     }
 }

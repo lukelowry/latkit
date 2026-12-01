@@ -56,6 +56,9 @@ impl QueueInterface for Queue {
     fn submit(&self, command_buffers: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> u64 {
         Waits::issued(&self.state);
         let gl = &self.state.gl;
+        // A lost context ignores every command, and answers those that make an object or ask about
+        // one with nothing. So its commands are dropped unrun, and the loss is reported now.
+        let lost = super::noticed_loss(&self.state);
         let mut timing: Option<Rc<super::elapsed::Query>> = None;
         for buffer in command_buffers {
             for command in buffer.as_custom::<Commands>().unwrap().0.borrow_mut().drain(..) {
@@ -68,6 +71,7 @@ impl QueueInterface for Queue {
                         query.ended.set(true);
                         timing = None;
                     }
+                    _ if lost => {}
                     command => match &timing {
                         Some(query) => query.time(gl, || command.run(&self.state)),
                         None => command.run(&self.state),

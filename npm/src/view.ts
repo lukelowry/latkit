@@ -240,8 +240,8 @@ export class View extends Handle {
       if (names.has(name))
         throw thrown({
           code: 'invalid',
-          message: `two datasets are named '${name}'`,
-          path: 'sources',
+          steps: ['sources'],
+          reason: `two datasets are named '${name}'`,
         });
       names.add(name);
     }
@@ -617,19 +617,20 @@ function validIds(ids: RowIds): boolean {
 /** Owns the pending batch until the binding consumes it or a declaration fails. */
 function localTables(scene: Scene): bindings.TableBatch | undefined {
   if (scene.tables === undefined) return undefined;
-  const invalid = (path: string, message: string) =>
-    thrown({ code: 'invalid', path, message: `${path}: ${message}` });
-  if (!record(scene.tables)) throw invalid('scene.tables', 'expected tables by name');
+  // Paths start at the scene, as those of its failures do: `tables.Bus.fields`.
+  const invalid = (steps: readonly string[], reason: string) =>
+    thrown({ code: 'invalid', steps, reason });
+  if (!record(scene.tables)) throw invalid(['tables'], 'expected tables by name');
   const batch = new (wasm().TableBatch)();
   try {
     for (const [name, table] of Object.entries(scene.tables)) {
-      const path = `scene.tables.${name}`;
+      const path = ['tables', name];
       if (!record(table) || Object.keys(table).some((k) => k !== 'ids' && k !== 'fields'))
         throw invalid(path, 'expected a table with ids and fields');
       if (table.fields !== undefined && !record(table.fields))
-        throw invalid(path + '.fields', 'expected fields by name');
+        throw invalid([...path, 'fields'], 'expected fields by name');
       if (table.ids != null && !validIds(table.ids))
-        throw invalid(path + '.ids', 'invalid row ids');
+        throw invalid([...path, 'ids'], 'invalid row ids');
       const fields = table.fields ?? {};
       for (const [key, field] of Object.entries(fields)) {
         if (Array.isArray(field) || ArrayBuffer.isView(field)) continue;
@@ -640,7 +641,7 @@ function localTables(scene: Scene): bindings.TableBatch | undefined {
           !validIds(field.ids) ||
           Object.keys(field).some((k) => k !== 'ids' && k !== 'reference')
         )
-          throw invalid(`${path}.fields.${key}`, 'expected values or a row reference');
+          throw invalid([...path, 'fields', key], 'expected values or a row reference');
       }
       const [ids] = table.ids == null ? rows(fields, undefined) : [table.ids];
       batch.write(name, ...columns(name, ids, fields));

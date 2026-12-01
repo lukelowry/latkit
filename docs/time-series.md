@@ -26,6 +26,70 @@ playhead.play(); // one axis unit per second
 When a plot has more samples than pixels, each pixel column shows the minimum and maximum
 for its interval. The recording stores these extrema in buckets of `8^k` frames at level `k`.
 
+## Follow the data in a plot
+
+A plot's camera says how its x range follows the coordinate the view shows, so a page moves
+nothing per frame. A live playhead plays along the end of its span at the pace data arrives:
+
+```ts
+const playhead = new Playhead();
+playhead.live = true;
+monitor.playhead = playhead;
+monitor.camera = { x: [-20, 0], follow: 'trail' }; // the last 20 seconds
+
+grid.append('Bus', t, { voltage }); // as each frame arrives
+playhead.span = [t - 60, t];
+```
+
+`trail` keeps the range's width and ends it at the coordinate. `grow` keeps its start, `page`
+moves it a whole width at a time, and `center` centers it on the coordinate. Zooming keeps
+following. Panning along x stops it.
+
+A plot draws its traces whole, on both sides of the coordinate. With
+`space: { plot: { ahead: false } }` it draws them only up to the coordinate, so a playhead that
+crosses the plot draws them in from the left.
+
+## Fill to a field or a value
+
+A line on a plot fills from its trace to another sampled field, or to a value, in its row's color
+at the theme's `line.fill` opacity:
+
+```ts
+marks: [
+  { lines: areas, trace: 'greatest', fill: 'least' }, // the band between two fields
+  { lines: areas, trace: 'mean' },
+  { lines: feeders, trace: 'load', fill: 0 }, // the area down to zero
+];
+```
+
+The field draws at the trace's scale, and a plot without a value range fits it too. To show
+thousands of signals as a few bands, fold each frame into its groups' least, greatest, and mean as
+you append it, and trace those: a frame then costs the groups, not the signals.
+
+## What a plot draws each frame
+
+A plot keeps each trace mark's rows as it drew them, in a texture the size of the view, and draws
+only the pixel columns that changed: those a sliding range brings into view, and those where new
+frames arrived. A frame of a live monitor costs the newest few columns of every row, however long
+the range is.
+
+A new scale, value range, or size draws every column again, and so does a change to a row's
+width, dash, or visibility. Up to `gpu.budget.drawPerFrame` segments, 250,000 unless set, that
+happens within the frame. Past it, the plot shows the traces it has, stretched to the new range,
+and draws the newest columns first over the next frames, 32 at most. `view.complete()` resolves
+once every column is drawn, and a frame drawn for a picture or a video always draws them all.
+Raise the budget on a fast GPU to redraw at once, and lower it where frames run long.
+
+A new color draws every column again too, unless the mark's color reads what moves on its own:
+a sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which
+rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
+plot colored by value costs a screen of pixels. Where more than two of its traces cover one
+pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
+glow, a halo, a shade, or a fill keeps its colors. A shade that reads where its pixel lies in the
+view draws again as the range moves.
+
+A trace strokes at most 64 CSS pixels wide.
+
 ## Fetch long histories in spans
 
 Write a history too large to load at once as time tiles. A view then fetches only what it draws:

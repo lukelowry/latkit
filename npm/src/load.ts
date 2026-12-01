@@ -2,7 +2,7 @@
 
 import init, * as bindings from '../pkg/latkit.js';
 import { encoder } from './encoder.js';
-import { loaded, stop, thrown } from './internal.js';
+import { asset, loaded, stop, thrown, waited, type Wait } from './internal.js';
 import { compiled, jobs } from './jobs.js';
 import { translator } from './wgsl.js';
 
@@ -27,6 +27,14 @@ let first: Promise<bindings.Gpu> | undefined;
  * Assets default to the bundled files. When passing a `wasm` URL, also supply `jobs` from the
  * same package version and, if workers are available, `worker`. Missing assets reject with an
  * `invalid` error.
+ *
+ * A call waits as long as the assets take, or until `options.signal` aborts, when it rejects with
+ * a `timeout` or `cancelled` error as other waits do. The load itself goes on, shared with every
+ * other call, so a later call finds it done.
+ *
+ * ```ts
+ * await load({ signal: AbortSignal.timeout(10_000) });
+ * ```
  */
 export function load(
   options: {
@@ -54,7 +62,7 @@ export function load(
      * resources, and starts it from a blob. Defaults to the bundled worker.
      */
     worker?: string | URL | (() => Worker);
-  } = {},
+  } & Wait = {},
 ): Promise<void> {
   // Store a URL as text, so the caller cannot change the configuration while it loads.
   const text = <T>(value: T | URL) => (value instanceof URL ? value.href : value);
@@ -72,8 +80,8 @@ export function load(
       return Promise.reject(
         thrown({
           code: 'invalid',
-          path: missing,
-          message: `load() was given the URL of wasm: give it ${missing} from the same version too`,
+          steps: [missing],
+          reason: `load() was given the URL of wasm, so it takes ${missing} from the same version too`,
         }),
       );
   }
@@ -85,7 +93,7 @@ export function load(
       return Promise.reject(
         thrown({ code: 'io', message: 'latkit is already loading or loaded with other options' }),
       );
-    return loading;
+    return within(loading, options);
   }
   configured = asked;
   loading = initialize(configured).catch((cause: unknown) => {
@@ -93,7 +101,12 @@ export function load(
     loading = undefined;
     throw thrown({ code: 'io', message: 'could not load latkit', cause });
   });
-  return loading;
+  return within(loading, options);
+}
+
+/** The shared load, for one caller: as it is, or bounded by the caller's signal. */
+function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
+  return signal ? waited(shared, { signal }, 'loading latkit') : shared;
 }
 
 /**
@@ -131,7 +144,7 @@ async function initialize(options: Configured) {
 /**
  * Creates workers running the worker bundle at `url`. A browser starts workers only from the
  * page's origin, so the page fetches a bundle on another origin and starts it from a blob. If that
- * fetch fails, each job fails with an `io` error.
+ * fetch fails, or its server goes silent, each job fails with an `io` error.
  */
 async function workerAt(url: string): Promise<() => Worker> {
   const page = globalThis.location?.href;
@@ -139,8 +152,7 @@ async function workerAt(url: string): Promise<() => Worker> {
   if (page === undefined || new URL(href).origin === new URL(page).origin)
     return () => new Worker(href);
   try {
-    const response = await fetch(href);
-    if (!response.ok) throw new Error(`${href} answered HTTP ${response.status}`);
+    const response = await asset(href);
     const script = URL.createObjectURL(
       new Blob([await response.arrayBuffer()], { type: 'text/javascript' }),
     );

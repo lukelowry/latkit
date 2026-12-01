@@ -144,12 +144,16 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    /// The format for a file `extension`, ignoring case: `png`, `jpg` or `jpeg` (quality 90), or
-    /// `webp`.
+    /// The JPEG quality that suits pictures of views, which every surface writes unless told
+    /// another: sharp lines and text, at a fraction of a PNG's size.
+    pub const JPEG_QUALITY: u8 = 90;
+
+    /// The format for a file `extension`, ignoring case: `png`, `jpg` or `jpeg` (at
+    /// [`JPEG_QUALITY`](ImageFormat::JPEG_QUALITY)), or `webp`.
     pub fn of_extension(extension: &str) -> Option<ImageFormat> {
         match extension.to_ascii_lowercase().as_str() {
             "png" => Some(ImageFormat::Png),
-            "jpg" | "jpeg" => Some(ImageFormat::Jpeg { quality: 90 }),
+            "jpg" | "jpeg" => Some(ImageFormat::Jpeg { quality: ImageFormat::JPEG_QUALITY }),
             "webp" => Some(ImageFormat::WebP),
             _ => None,
         }

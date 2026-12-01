@@ -5,7 +5,7 @@
  * receives the compiled module once and has its own WebAssembly memory.
  */
 
-import { thrown, type LatkitError } from './internal.js';
+import { asset, thrown, type LatkitError } from './internal.js';
 
 /** A worker's message: that it is ready, a job's bytes, or why it failed. */
 interface Answer {
@@ -36,13 +36,13 @@ function failure(cause: unknown): LatkitError {
 
 /**
  * Returns the jobs module compiled, from `source`: the module itself, or its URL. It is fetched
- * and compiled on the first call, and again on a call after one that failed with an `io` error.
+ * and compiled on the first call, and again on a call after one that failed with an `io` error, as
+ * when its server answers an error or goes silent.
  */
 export function compiled(source: string | WebAssembly.Module): () => Promise<WebAssembly.Module> {
   let loading: Promise<WebAssembly.Module> | undefined;
   const compile = async (url: string) => {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}`);
+    const response = await asset(url);
     // A server that names another content type gets the bytes compiled once they are all here.
     const streams = response.headers.get('Content-Type')?.startsWith('application/wasm');
     return streams && typeof WebAssembly.compileStreaming === 'function'

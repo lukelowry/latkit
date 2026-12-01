@@ -182,11 +182,11 @@ fn moving_along_a_trace_reports_each_sample_it_hovers() {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t) / 10.0])])).expect("frame");
     }
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").width(3.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     let mut hovered = |at: f64| {

@@ -181,7 +181,8 @@ pub(crate) struct Inner {
     pub(crate) frame: Allowance,
 }
 
-/// What one frame may still do across a GPU's views: bytes to upload. A frame ends when a view that
+/// What one frame may still do across a GPU's views: bytes to upload, and trace segments to draw
+/// on plots. A frame ends when a view that
 /// drew in it draws again. So views drawn together (a page's canvases, a shot's panels) share one
 /// allowance, and a view drawn alone gets a new one each time, even when it redraws the same
 /// instant.
@@ -189,6 +190,7 @@ pub(crate) struct Inner {
 pub(crate) struct Allowance {
     drawn: Vec<u64>,
     pub(crate) upload: u64,
+    pub(crate) draw: u64,
 }
 
 impl Inner {
@@ -200,7 +202,8 @@ impl Inner {
     /// here.
     pub(crate) fn begin_frame(&mut self, view: u64, device: &wgpu::Device, queue: &Queue) {
         if self.frame.drawn.is_empty() || self.frame.drawn.contains(&view) {
-            self.frame = Allowance { drawn: Vec::new(), upload: self.budget.upload_per_frame };
+            self.frame =
+                Allowance { drawn: Vec::new(), upload: self.budget.upload_per_frame, draw: self.budget.draw_per_frame };
             self.arena.begin_frame(device, queue);
             self.tiles.trim(self.budget.tiles);
             if let Some(granted) = self.arena.refused() {
@@ -299,6 +302,13 @@ pub struct Budget {
     /// Defaults to 256 MiB.
     #[serde(default = "Budget::default_tiles")]
     pub tiles: u64,
+    /// The most trace segments a frame draws on plots. A
+    /// plot draws only the columns that changed, so this bounds the frames that draw every column
+    /// again: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the
+    /// traces it has, stretched to the new range, and draws the newest columns first over the next
+    /// frames. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000.
+    #[serde(default = "Budget::default_draw")]
+    pub draw_per_frame: u64,
 }
 
 /// The most bytes the default budget holds. How far a binding can address says nothing about free
@@ -308,11 +318,22 @@ const DEFAULT_BYTES: u64 = 1 << 30;
 
 impl Budget {
     /// The default budget: half the word-texture capacity `device` addresses, at most
-    /// `DEFAULT_BYTES`, 32 MiB uploaded per frame, and 256 MiB of tiles.
+    /// `DEFAULT_BYTES`, 32 MiB uploaded per frame, 256 MiB of tiles, and 250,000 segments drawn per
+    /// frame.
     fn of(device: &wgpu::Device) -> Budget {
         let limits = device.limits();
         let largest = u64::from(words::LAYER_WORDS) * u64::from(limits.max_texture_array_layers) * 4;
-        Budget { bytes: (largest / 2).min(DEFAULT_BYTES), upload_per_frame: 32 << 20, tiles: Budget::default_tiles() }
+        Budget {
+            bytes: (largest / 2).min(DEFAULT_BYTES),
+            upload_per_frame: 32 << 20,
+            tiles: Budget::default_tiles(),
+            draw_per_frame: Budget::default_draw(),
+        }
+    }
+
+    /// The trace segments drawn per frame unless a budget says otherwise.
+    fn default_draw() -> u64 {
+        250_000
     }
 
     /// The bytes of tiles kept unless a budget says otherwise.

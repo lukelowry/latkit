@@ -120,6 +120,14 @@ export interface Budget {
    * dropped, least recently drawn first, and fetched again if drawn again. Defaults to 256 MiB.
    */
   tiles?: number;
+  /**
+   * The most trace segments a frame draws on plots. A plot draws only the columns that changed, so
+   * this bounds the frames that draw every column again: after a zoom, a new value range, a resize,
+   * or a restyle. Past it, a plot shows the traces it has, stretched to the new range, and draws the
+   * newest columns first over the next frames. A frame drawn for a picture or a video always draws
+   * them whole. Defaults to 250,000.
+   */
+  drawPerFrame?: number;
 }
 
 /**
@@ -270,11 +278,19 @@ export type Camera =
       /** Degrees clockwise from north, or from up on a plane. */
       bearing: number;
     }
-  | /** A plot camera: the x range shown, and the value range, or `null` to fit the values in view. */ {
+  | /**
+     * A plot camera: the x range shown, the value range, or `null` to fit the values in view, and how
+     * the x range follows the view's axis coordinate.
+     */ {
       /** The x-axis range shown. */
       x: [number, number];
       /** The value range shown, or `null` to fit the values in view. */
       y?: [number, number] | null;
+      /**
+       * How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
+       * range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+       */
+      follow?: Follow | null;
     };
 
 /** Colors for a range of values: a catalog name, or your own colors. */
@@ -546,6 +562,8 @@ export interface EdgeTheme {
 export interface Edges extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   edges: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /** The reference fields naming each row's two vertices. */
   ends?: [from: string, to: string] | null;
   /** A path field whose points each row passes through between its ends. */
@@ -639,6 +657,10 @@ export interface FieldNode {
   step?: boolean;
 }
 
+/** What a line on a plot fills to, from its trace: another sampled field of its table, or a value. */
+export type Fill =
+  /** A value, in the trace's field's units. */ number | /** A sampled field's name. */ string;
+
 /** The target of a view's fit. */
 export type Fit =
   | /** Everything drawn. */ 'all'
@@ -709,6 +731,16 @@ export interface FocusTheme {
   grow?: number;
 }
 
+/** How a plot's x range follows the view's axis coordinate. */
+export type Follow =
+  | /** The range keeps its width and ends at the coordinate: the last of a recording, as it grows. */ 'trail'
+  | /** The range keeps its start and ends at the coordinate, so it holds ever more. */ 'grow'
+  | /**
+     * The range keeps its width and moves a whole width at a time, to the page that holds the
+     * coordinate.
+     */ 'page'
+  | /** The range keeps its width, centered on the coordinate. */ 'center';
+
 /** How an axis writes its tick values, or a label its number. */
 export type Format =
   | /** Fixed decimals, scientific past a million or below a ten-thousandth. */ 'auto'
@@ -730,6 +762,24 @@ export type Gestures = {
    */
   [name: string]: Action;
 };
+
+/**
+ * Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
+ * block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
+ * draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
+ * mark with a shade or with another marker.
+ */
+export interface Glow {
+  /** Extent beyond the outline in CSS pixels, from 0 to 64. */
+  radius: number;
+  /**
+   * Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.
+   * Defaults to 0.25.
+   */
+  opacity?: ExprInput;
+  /** Tint. When omitted, inherits the row's rendered color. */
+  color?: Color | null;
+}
 
 /**
  * The grid on the ground of a plane or the earth, under the marks: `"off"`, `"lines"`, `"dots"`,
@@ -930,6 +980,11 @@ export interface LineTheme {
    * 0, which draws none.
    */
   halo?: Length;
+  /**
+   * The opacity of the area a line on a plot fills (see `lines.fill`), of its row's color. Defaults
+   * to 0.25.
+   */
+  fill?: number;
 }
 
 /**
@@ -940,6 +995,8 @@ export interface LineTheme {
 export interface Lines extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   lines: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /**
    * The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
    * allowed on a plot.
@@ -954,6 +1011,13 @@ export interface Lines extends MarkOptions, StrokeOptions {
   trace?: string | ExprInput;
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
   interpolation?: Interpolation;
+  /**
+   * What each row fills to on a plot, from its trace: another sampled field's name, or a value. The
+   * area between takes the row's color at the theme's `line.fill` opacity, and draws under the
+   * mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed only on a
+   * plot.
+   */
+  fill?: string | number;
   /**
    * Markers along each row's path, such as a breaker's square or a transformer's symbol: at most
    * four. A shape's name alone, as `"rectangle"`, sits at the path's end.
@@ -1199,6 +1263,12 @@ export interface Plot {
   x?: Axis;
   /** The vertical axis. */
   y?: Axis;
+  /**
+   * Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
+   * `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
+   * left.
+   */
+  ahead?: boolean;
 }
 
 /** How a plot looks. */
@@ -1596,6 +1666,8 @@ export type Vertical =
 export interface Vertices extends MarkOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   vertices: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /**
    * Each row's x and y. Rows without a position are placed by the point field `geometry` names. The
    * scene's layout places rows that have neither.

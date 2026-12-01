@@ -262,6 +262,10 @@
         "y": {
           "$ref": "#/$defs/Axis",
           "description": "The vertical axis."
+        },
+        "ahead": {
+          "type": "boolean",
+          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left."
         }
       },
       "description": "A plot: x is the data's axis, y the values."
@@ -567,6 +571,17 @@
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
             },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
+            },
             "position": {
               "type": [
                 "array",
@@ -647,6 +662,35 @@
       ],
       "unevaluatedProperties": false,
       "description": "Rows drawn as markers: points of a map, nodes of a graph."
+    },
+    "Glow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "radius": {
+          "type": "number",
+          "format": "float",
+          "description": "Extent beyond the outline in CSS pixels, from 0 to 64.",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "opacity": {
+          "$ref": "#/$defs/Expr",
+          "description": "Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.\nDefaults to 0.25."
+        },
+        "color": {
+          "description": "Tint. When omitted, inherits the row's rendered color.",
+          "tsType": "Color",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "radius"
+      ],
+      "description": "Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a\nblock, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot\ndraw is left out, and listed in the scene's failures: one with a radius out of range, or on a\nmark with a shade or with another marker."
     },
     "Expr": {
       "$ref": "#/$defs/ExprNode",
@@ -2422,6 +2466,17 @@
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
             },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
+            },
             "ends": {
               "type": [
                 "array",
@@ -2672,6 +2727,17 @@
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
             },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
+            },
             "geometry": {
               "type": [
                 "string",
@@ -2694,6 +2760,18 @@
             "interpolation": {
               "$ref": "#/$defs/Interpolation",
               "description": "How each row runs between its samples on a plot. Defaults to `linear`."
+            },
+            "fill": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Fill"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What each row fills to on a plot, from its trace: another sampled field's name, or a value.\nThe area between takes the row's color at the theme's `line.fill` opacity, and draws under\nthe mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed\nonly on a plot.",
+              "tsType": "string | number"
             },
             "markers": {
               "type": "array",
@@ -2763,6 +2841,20 @@
         }
       ],
       "description": "How a line runs between its samples."
+    },
+    "Fill": {
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "description": "A value, in the trace's field's units."
+        },
+        {
+          "type": "string",
+          "description": "A sampled field's name."
+        }
+      ],
+      "description": "What a line on a plot fills to, from its trace: another sampled field of its table, or a value."
     },
     "Areas": {
       "allOf": [
@@ -3160,6 +3252,11 @@
         "halo": {
           "$ref": "#/$defs/Length",
           "description": "The width of a band of the background's color beside each line, as an edge's\n[`halo`](EdgeTheme::halo). Defaults to 0, which draws none."
+        },
+        "fill": {
+          "type": "number",
+          "format": "float",
+          "description": "The opacity of the area a line on a plot fills (see [`Lines::fill`](crate::Lines::fill)), of\nits row's color. Defaults to 0.25."
         }
       },
       "description": "Defaults for lines."
@@ -4184,15 +4281,51 @@
               "minItems": 2,
               "maxItems": 2,
               "description": "The value range shown, or `None` to fit the values in view."
+            },
+            "follow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Follow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
             }
           },
           "required": [
             "x"
           ],
-          "description": "A plot camera: the x range shown, and the value range, or `None` to fit the values in view."
+          "description": "A plot camera: the x range shown, the value range, or `None` to fit the values in view, and\nhow the x range follows the view's axis coordinate."
         }
       ],
       "description": "Where a view looks."
+    },
+    "Follow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "trail",
+          "description": "The range keeps its width and ends at the coordinate: the last of a recording, as it grows."
+        },
+        {
+          "type": "string",
+          "const": "grow",
+          "description": "The range keeps its start and ends at the coordinate, so it holds ever more."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "The range keeps its width and moves a whole width at a time, to the page that holds the\ncoordinate."
+        },
+        {
+          "type": "string",
+          "const": "center",
+          "description": "The range keeps its width, centered on the coordinate."
+        }
+      ],
+      "description": "How a plot's x range follows the view's axis coordinate."
     },
     "Fit": {
       "oneOf": [
@@ -4384,6 +4517,12 @@
           "format": "uint64",
           "minimum": 0,
           "description": "Memory in bytes for the tiles fetched from every [`Tiles`](crate::Tiles) source the views\ndraw, and the rows decoded from them. Tiles a view draws always stay. Past this, the tiles\nno view draws are dropped, least recently drawn first, and fetched again if drawn again.\nDefaults to 256 MiB."
+        },
+        "drawPerFrame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [
@@ -5255,16 +5394,52 @@
               "minItems": 2,
               "maxItems": 2,
               "description": "The value range shown, or `None` to fit the values in view."
+            },
+            "follow": {
+              "anyOf": [
+                {
+                  "$ref": "#/outputs/Follow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
             }
           },
           "required": [
             "x",
             "y"
           ],
-          "description": "A plot camera: the x range shown, and the value range, or `None` to fit the values in view."
+          "description": "A plot camera: the x range shown, the value range, or `None` to fit the values in view, and\nhow the x range follows the view's axis coordinate."
         }
       ],
       "description": "Where a view looks."
+    },
+    "Follow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "trail",
+          "description": "The range keeps its width and ends at the coordinate: the last of a recording, as it grows."
+        },
+        {
+          "type": "string",
+          "const": "grow",
+          "description": "The range keeps its start and ends at the coordinate, so it holds ever more."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "The range keeps its width and moves a whole width at a time, to the page that holds the\ncoordinate."
+        },
+        {
+          "type": "string",
+          "const": "center",
+          "description": "The range keeps its width, centered on the coordinate."
+        }
+      ],
+      "description": "How a plot's x range follows the view's axis coordinate."
     },
     "Waiting": {
       "description": "What a frame still waits on: pipelines the scene draws with, which compile before the view draws anything new (`compiling`); pages uploading, or tables not yet built from them (`data`); layouts, lanes, shapes, tiles, or pyramids (`derived`); label texts being read back, or not yet set (`labels`); a fit due or being measured (`fit`); segment counts, or a transition starting (`marks`). Empty once the frame is complete.",
@@ -5297,17 +5472,37 @@
           ]
         },
         "message": {
-          "description": "A description of what failed.",
+          "description": "A description of what failed, starting with the path of an invalid input.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it failed, without the path or the kind of failure: what to show beside the input at `path`.",
           "type": "string"
         },
         "path": {
           "description": "For `invalid` failures, the path of the invalid input, such as `marks[2].color`.",
           "type": "string"
+        },
+        "steps": {
+          "description": "For `invalid` failures, the path as its steps, each a name or an index into a list, such as `[\"marks\", 2, \"color\"]`.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          }
         }
       },
       "required": [
         "code",
-        "message"
+        "message",
+        "reason"
       ]
     },
     "Stats": {
@@ -5760,12 +5955,19 @@
           "format": "uint64",
           "minimum": 0,
           "description": "Memory in bytes for the tiles fetched from every [`Tiles`](crate::Tiles) source the views\ndraw, and the rows decoded from them. Tiles a view draws always stay. Past this, the tiles\nno view draws are dropped, least recently drawn first, and fetched again if drawn again.\nDefaults to 256 MiB."
+        },
+        "drawPerFrame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [
         "bytes",
         "uploadPerFrame",
-        "tiles"
+        "tiles",
+        "drawPerFrame"
       ],
       "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
     },

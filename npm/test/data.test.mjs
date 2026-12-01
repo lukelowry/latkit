@@ -326,6 +326,23 @@ test('a failed change leaves the patch unchanged', () => {
   const patch = new Patch().set('Bus', [1], { x: [1] });
   const bytes = patch.toBytes();
   assert.throws(() => patch.set('Bus', [2], { x: [1, 'two'] }), { code: 'invalid', path: 'Bus.x' });
+  // An error says where as a path and as its steps, and why without either. A name with a dot, or
+  // of digits, stays one step, whether the package or the bindings threw.
+  const named = { code: 'invalid', path: 'power.grid.01', steps: ['power.grid', '01'] };
+  assert.throws(() => new Patch().set('power.grid', [1], { '01': [1, 'two'] }), named);
+  assert.throws(
+    () =>
+      new Data('grid').apply(
+        new Patch().set('power.grid', [1], { '01': [1] }).set('power.grid', [1], { '01': ['a'] }),
+      ),
+    (error) => {
+      assert.equal(error.code, 'invalid');
+      assert.equal(error.message, `${error.path}: ${error.reason}`);
+      assert.deepEqual(error.steps.slice(-2), named.steps);
+      assert(error.path.endsWith(named.path) && !error.reason.startsWith(error.path));
+      return true;
+    },
+  );
   assert.throws(() => patch.remove('Bus', [1.5]), { code: 'invalid' });
   assert.deepEqual(patch.toBytes(), bytes);
   const extended = new Patch().set('Bus', [2], { x: [2] }).extend(patch);
@@ -475,10 +492,19 @@ test('Data.read detects JSON, latkit bytes, and GeoJSON by their first bytes', a
   const places = await Data.read(geojson, { name: 'places' });
   assert.deepEqual(places.get('points', 0, 'geometry'), [1, 2]);
   await assert.rejects(Data.read(geojson), { code: 'invalid' }, 'GeoJSON needs a name');
+  // A job reads GeoJSON, and says why it could not, as reading it without a job does.
+  const broken = new TextEncoder().encode('{"type": "Feature", "geometry": 3}');
+  await assert.rejects(Data.read(broken, { name: 'places' }), (error) => {
+    assert.equal(error.code, 'invalid');
+    assert.match(error.reason, /^not GeoJSON: /);
+    return true;
+  });
+  // An aborted signal rejects a call whether or not what it waits for is ready, as the load is.
   const aborted = AbortSignal.abort();
   await assert.rejects(Data.read(geojson, { name: 'places', signal: aborted }), {
     code: 'cancelled',
   });
+  await assert.rejects(load({ signal: aborted }), { code: 'cancelled' });
   for (const data of [loaded, text, read, places]) data.destroy();
 });
 

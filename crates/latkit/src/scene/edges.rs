@@ -28,6 +28,8 @@ mark!(
 /// let branches = Edges::of("grid", "Branch").ends("from", "to").width(field("rating") / 100.0).flow(field("p"));
 /// ```
 Edges("edges") + stroke {
+    /// Soft light outside the row's outline.
+    glow: Option<crate::Glow>,
     /// The reference fields naming each row's two vertices.
     ends: Option<(Name, Name)> as "[from: string, to: string]",
     /// A path field whose points each row passes through between its ends.
@@ -50,6 +52,7 @@ impl Edges {
     pub fn of(data: impl Into<Name>, table: impl Into<Name>) -> Edges {
         Edges {
             style: Style::new(data.into(), table.into()),
+            glow: None,
             stroke: Stroke::default(),
             ends: None,
             bends: None,

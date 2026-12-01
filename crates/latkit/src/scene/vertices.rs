@@ -15,6 +15,8 @@ mark!(
 ///     .color(field("vm").colormap(Colormap::BALANCE).domain(0.95..=1.05));
 /// ```
 Vertices("vertices") {
+    /// Soft light outside the row's outline.
+    glow: Option<crate::Glow>,
     /// Each row's x and y. Rows without a position are placed by the point field `geometry` names.
     /// The scene's layout places rows that have neither.
     position: Option<[Expr; 2]>,
@@ -46,6 +48,7 @@ impl Vertices {
     pub fn of(data: impl Into<Name>, table: impl Into<Name>) -> Vertices {
         Vertices {
             style: Style::new(data.into(), table.into()),
+            glow: None,
             position: None,
             geometry: None,
             elevation: 0.0.into(),

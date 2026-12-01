@@ -78,16 +78,17 @@ pub use {
     gpu::{Budget, DeviceEvents, Gpu, work::Work},
     panels::Panels,
     scene::{
-        Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, FlowTheme,
-        FocusTheme, Gestures, Grid, GridTheme, Interpolation, Label, Layered, Layout, Legend, LineTheme, Lines, Mark,
-        Marker, Meet, Motion, Parallel, Place, Plane, Plot, PlotTheme, Projection, Reach, Route, Scene, Shade, Shape,
-        Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical, Vertices,
+        Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, Fill,
+        FlowTheme, FocusTheme, Gestures, Glow, Grid, GridTheme, Interpolation, Label, Layered, Layout, Legend,
+        LineTheme, Lines, Mark, Marker, Meet, Motion, Parallel, Place, Plane, Plot, PlotTheme, Projection, Reach,
+        Route, Scene, Shade, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,
+        Vertices,
     },
     shot::{Capture, Shot},
     tiles::{LayerDescription, Tiles, TilesDescription},
     video::{Encoding, Mp4, Pixels, Sink, Video},
     view::{
-        Arrange, Button, Camera, Cursor, Device, End, Event, Fit, Frame, Hit, Input, Key, Modifiers, Phase, Sample,
-        Stats, Trigger, View, Waiting,
+        Arrange, Button, Camera, Cursor, Device, End, Event, Fit, Follow, Frame, Hit, Input, Key, Modifiers, Phase,
+        Sample, Stats, Trigger, View, Waiting,
     },
 };

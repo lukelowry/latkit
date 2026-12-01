@@ -8,9 +8,10 @@
 
 use wasm_bindgen::prelude::*;
 
-/// Runs the job in `bytes` and returns its result's bytes. The job's bytes come in once, owned,
-/// rather than borrowed and copied again.
+/// Runs the job in `bytes` and returns its answer's bytes: its result, or why it failed, which the
+/// module that draws reads back. The job's bytes come in once, owned, rather than borrowed and
+/// copied again.
 #[wasm_bindgen]
 pub fn job(bytes: Vec<u8>) -> Vec<u8> {
-    latkit::host::Job::from_bytes(bytes).run()
+    latkit::host::Job::from_bytes(bytes).answer()
 }

@@ -42,7 +42,6 @@ async function load(
 }
 
 export default page({
-  title: 'Power grids',
   settings: {
     grid: choice(
       'Grid',
@@ -75,7 +74,7 @@ export default page({
     light: choice('Light', { Noon: 'noon', Now: 'now', Even: 'even' }, { section: 'Earth' }),
   },
 
-  async open({ settings, signal, view, detail, credit, fail }) {
+  async open({ settings, signal, view, detail, caption, fail }) {
     let grid = await load(settings.grid, signal, detail);
     // The map joins the scene once its datasets are read. A scene set before the view's first frame
     // draws second, so the grid draws first.
@@ -190,7 +189,7 @@ export default page({
       }
       const old = map;
       map = next;
-      credit(map.credit);
+      caption(map.credit);
       shown.scene = scene(settings);
       for (const d of old.data) d.destroy();
     };

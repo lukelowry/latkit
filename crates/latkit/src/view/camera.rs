@@ -28,13 +28,34 @@ pub enum Camera {
         /// Degrees clockwise from north, or from up on a plane.
         bearing: f64,
     },
-    /// A plot camera: the x range shown, and the value range, or `None` to fit the values in view.
+    /// A plot camera: the x range shown, the value range, or `None` to fit the values in view, and
+    /// how the x range follows the view's axis coordinate.
     Plot {
         /// The x-axis range shown.
         x: [f64; 2],
         /// The value range shown, or `None` to fit the values in view.
         y: Option<[f64; 2]>,
+        /// How the x range follows the view's axis coordinate, as a playhead moves it. `None`
+        /// leaves the range where it is. Zooming keeps following, at the new width. Panning along
+        /// x stops it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow: Option<Follow>,
     },
+}
+
+/// How a plot's x range follows the view's axis coordinate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Follow {
+    /// The range keeps its width and ends at the coordinate: the last of a recording, as it grows.
+    Trail,
+    /// The range keeps its start and ends at the coordinate, so it holds ever more.
+    Grow,
+    /// The range keeps its width and moves a whole width at a time, to the page that holds the
+    /// coordinate.
+    Page,
+    /// The range keeps its width, centered on the coordinate.
+    Center,
 }
 
 mod center {
@@ -185,7 +206,7 @@ impl Camera {
         match space {
             Space::Earth(_) => Camera::Map { center: [0.0, 20.0, 0.0], zoom: 1.5, pitch: 0.0, bearing: 0.0 },
             Space::Plane(_) => Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 },
-            Space::Plot(_) => Camera::Plot { x: [0.0, 1.0], y: None },
+            Space::Plot(_) => Camera::Plot { x: [0.0, 1.0], y: None, follow: None },
         }
     }
 
@@ -220,15 +241,39 @@ impl Camera {
                 pitch: lerp(*p0, *p1),
                 bearing: turn(*b0, *b1, 360.0),
             },
-            (Camera::Plot { x: x0, y: y0 }, Camera::Plot { x: x1, y: y1 }) => Camera::Plot {
+            (Camera::Plot { x: x0, y: y0, .. }, Camera::Plot { x: x1, y: y1, follow }) => Camera::Plot {
                 x: [lerp(x0[0], x1[0]), lerp(x0[1], x1[1])],
                 y: match (y0, y1) {
                     (Some(a), Some(b)) => Some([lerp(a[0], b[0]), lerp(a[1], b[1])]),
                     _ => *y1,
                 },
+                follow: *follow,
             },
             _ => *to,
         }
+    }
+
+    /// This camera with its x range where it [follows](Follow) axis coordinate `at` to. A camera
+    /// that follows nothing is returned as it is, as is any camera while `at` is not finite.
+    #[must_use]
+    pub fn following(self, at: f64) -> Camera {
+        let Camera::Plot { x, y, follow: Some(follow) } = self else { return self };
+        let width = x[1] - x[0];
+        if !at.is_finite() || width.is_nan() || width <= 0.0 {
+            return self;
+        }
+        let x = match follow {
+            Follow::Trail => [at - width, at],
+            // Before its start there is nothing to hold yet.
+            Follow::Grow if at > x[0] => [x[0], at],
+            Follow::Grow => x,
+            Follow::Page => {
+                let start = x[0] + ((at - x[0]) / width).floor() * width;
+                [start, start + width]
+            }
+            Follow::Center => [at - width / 2.0, at + width / 2.0],
+        };
+        Camera::Plot { x, y, follow: Some(follow) }
     }
 
     /// The camera moved so `anchor` moves `delta` CSS pixels on screen. A map slides along the
@@ -237,10 +282,12 @@ impl Camera {
     /// globe, the center moves so the anchor appears at the new point.
     pub(crate) fn panned(&self, view: &Projected, anchor: [f64; 3], delta: [f64; 2]) -> Camera {
         match *self {
-            Camera::Plot { x, y } => {
+            Camera::Plot { x, y, follow } => {
                 let dx = delta[0] / view.px_per_unit[0];
                 let dy = delta[1] / view.px_per_unit[1];
-                Camera::Plot { x: [x[0] - dx, x[1] - dx], y: y.map(|y| [y[0] + dy, y[1] + dy]) }
+                // A range moved along x by hand stays where it is put.
+                let follow = follow.filter(|_| dx == 0.0);
+                Camera::Plot { x: [x[0] - dx, x[1] - dx], y: y.map(|y| [y[0] + dy, y[1] + dy]), follow }
             }
             Camera::Map { center, zoom, pitch, bearing } => {
                 let a = view.apparent(anchor);
@@ -299,12 +346,12 @@ impl Camera {
     /// zoom at its limit moves nothing.
     pub(crate) fn zoomed(&self, view: &Projected, anchor: [f64; 3], levels: f64, limits: &Limits) -> Camera {
         match *self {
-            Camera::Plot { x, y } => {
+            Camera::Plot { x, y, follow } => {
                 let scale = (-levels).exp2();
                 let about = |range: [f64; 2], pivot: f64| {
                     [pivot + (range[0] - pivot) * scale, pivot + (range[1] - pivot) * scale]
                 };
-                Camera::Plot { x: about(x, anchor[0]), y: y.map(|y| about(y, anchor[1])) }
+                Camera::Plot { x: about(x, anchor[0]), y: y.map(|y| about(y, anchor[1])), follow }
             }
             Camera::Map { center, zoom, pitch, bearing } => {
                 let [least, most] = limits.zoom;
@@ -393,7 +440,7 @@ impl Camera {
                     [lo - extra, hi + extra]
                 };
                 let x = if max[0] > min[0] { [min[0], max[0]] } else { [min[0] - 0.5, min[0] + 0.5] };
-                Camera::Plot { x, y: Some(pad(min[1], max[1], room[1])) }
+                Camera::Plot { x, y: Some(pad(min[1], max[1], room[1])), follow: None }
             }
             Space::Earth(_) => {
                 let (y0, y1) = (mercator::y(min[1]), mercator::y(max[1]));
@@ -443,9 +490,9 @@ impl Camera {
     pub(crate) fn centered(&self, position: [f64; 3]) -> Camera {
         match *self {
             Camera::Map { zoom, pitch, bearing, .. } => Camera::Map { center: position, zoom, pitch, bearing },
-            Camera::Plot { x, y } => {
+            Camera::Plot { x, y, .. } => {
                 let half = (x[1] - x[0]) / 2.0;
-                Camera::Plot { x: [position[0] - half, position[0] + half], y }
+                Camera::Plot { x: [position[0] - half, position[0] + half], y, follow: None }
             }
         }
     }
@@ -506,7 +553,7 @@ impl Projected {
                 let px = zoom.exp2();
                 (center, [px, px], pitch, bearing, wgsl::SPACE_PLANE)
             }
-            (_, Camera::Plot { x, y }) => {
+            (_, Camera::Plot { x, y, .. }) => {
                 let y = y.unwrap_or([0.0, 1.0]);
                 let px = [room[0] / (x[1] - x[0]).abs().max(1e-12), room[1] / (y[1] - y[0]).abs().max(1e-12)];
                 ([x[0].midpoint(x[1]), y[0].midpoint(y[1]), 0.0], px, 0.0, 0.0, wgsl::SPACE_PLOT)
@@ -806,6 +853,26 @@ mod tests {
 
     fn plane() -> Space {
         Space::Plane(Plane::default())
+    }
+
+    #[test]
+    fn a_plot_range_follows_the_coordinate_each_way_and_stays_put_without_one() {
+        let plot = |x: [f64; 2], follow| Camera::Plot { x, y: None, follow };
+        let moved = |follow, at: f64| match plot([10.0, 30.0], Some(follow)).following(at) {
+            Camera::Plot { x, .. } => x,
+            Camera::Map { .. } => unreachable!(),
+        };
+        assert_eq!(moved(Follow::Trail, 45.0), [25.0, 45.0]);
+        assert_eq!(moved(Follow::Center, 45.0), [35.0, 55.0]);
+        assert_eq!((moved(Follow::Grow, 45.0), moved(Follow::Grow, 5.0)), ([10.0, 45.0], [10.0, 30.0]));
+        // Pages are a width apart from where the range was given, before it as well as after.
+        assert_eq!((moved(Follow::Page, 45.0), moved(Follow::Page, 50.0)), ([30.0, 50.0], [50.0, 70.0]));
+        assert_eq!(moved(Follow::Page, 5.0), [-10.0, 10.0]);
+        assert_eq!(plot([10.0, 30.0], None).following(45.0), plot([10.0, 30.0], None));
+        assert_eq!(moved(Follow::Trail, f64::NAN), [10.0, 30.0]);
+        let read: Camera = serde_json::from_str(r#"{"x": [0, 20], "follow": "trail"}"#).unwrap();
+        assert_eq!(read, plot([0.0, 20.0], Some(Follow::Trail)));
+        assert_eq!(serde_json::to_string(&plot([0.0, 1.0], None)).unwrap(), r#"{"x":[0.0,1.0],"y":null}"#);
     }
 
     fn flat() -> Space {

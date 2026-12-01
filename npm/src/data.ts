@@ -180,10 +180,13 @@ export class Data extends Dataset {
       base?: string;
     } & Wait = {},
   ): Promise<Data> {
-    // Loading, reading the bytes, and decoding them share one deadline.
+    // Loading, reading the bytes, and decoding them share one deadline. The bytes are read while
+    // latkit loads, so a source is read or cancelled even when the wait for the load gives up.
     const until = due(options);
-    await waited(load(), until, 'loading latkit');
-    const { bytes, base } = await bytesOf(source, until);
+    const [{ bytes, base }] = await Promise.all([
+      bytesOf(source, until),
+      waited(load(), until, 'loading latkit'),
+    ]);
     const read = wasm().Data.read(bytes, options.name, options.base ?? base);
     return new Data(await waited<bindings.Data>(read, until, 'reading a dataset'));
   }

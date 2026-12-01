@@ -53,12 +53,15 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "raster::lists", variants: &[("main", &[])] },
     // Records where each segment of a stroke mark lies on screen, and each its lit draw draws.
     Entry { module: "raster::screen", variants: &[("main", &["joined"]), ("projected", &["joined", "projected"])] },
-    Entry { module: "raster::trace_points", variants: &[("main", &[])] },
     Entry { module: "raster::project", variants: &[("main", &[])] },
     // Counts and writes the comet slots of a flowing mark, from its records.
     Entry { module: "raster::comets", variants: &[("main", &[])] },
     Entry { module: "draw::backdrop", variants: &[("main", &[])] },
     Entry { module: "draw::still", variants: &[("main", &[])] },
+    Entry { module: "draw::slate", variants: &[("main", &[])] },
+    Entry { module: "draw::wipe", variants: &[("main", &[])] },
+    Entry { module: "draw::rows", variants: &[("main", &[])] },
+    Entry { module: "draw::fills", variants: &[("main", &[])] },
     Entry {
         module: "draw::points",
         variants: &[
@@ -80,6 +83,10 @@ const ENTRIES: &[Entry] = &[
             ("focus", &["focused", "joined"]),
             ("shaded", &["shaded", "joined"]),
             ("shaded_focus", &["shaded", "focused", "joined"]),
+            // The passes that draw a slate of rows.
+            ("top", &["top", "joined"]),
+            ("cover", &["cover", "joined"]),
+            ("second", &["second", "joined"]),
         ],
     },
     Entry {
@@ -203,6 +210,7 @@ const OVERRIDES: &[(&str, &[&str])] = &[
     ("MEET", &["false", "true"]),
     ("TURNED", &["false", "true"]),
     ("LABEL_PLACED", &["false", "true"]),
+    ("GLOW", &["false", "true"]),
     ("HALO", &["false", "true"]),
     ("ALONG", &["false", "true"]),
 ];
@@ -803,7 +811,26 @@ fn made(module: &str, name: &str, constants: &[(&str, u32)], types: &naga::Modul
     if module != "raster::state" && (value("JOINED") == Some(0) || value("TIMED") == Some(0)) {
         return false;
     }
+    if value("GLOW") == Some(1)
+        && module == "draw::points"
+        && (value("ALONG") == Some(1) || value("MARKER") != Some(type_constant(types, "MARKER_SHAPE")))
+    {
+        return false;
+    }
     let path = value("PATH");
+    // Only a line on a plot fills.
+    if name == "Fills" && value("PROJECTION").is_some_and(|p| p != type_constant(types, "PROJECTION_PLANAR")) {
+        return false;
+    }
+    // Only a plain trace on a plot draws a slate of rows.
+    if matches!(name, "StrokesTop" | "StrokesCover" | "StrokesSecond") {
+        let trace = path == Some(type_constant(types, "PATH_TRACE"));
+        let planar = value("PROJECTION") == Some(type_constant(types, "PROJECTION_PLANAR"));
+        let plain = value("HALO") != Some(1) && value("ALONG") != Some(1) && value("GLOW") != Some(1);
+        if !(trace && planar && plain) {
+            return false;
+        }
+    }
     // Only an edge's ends meet its vertices' markers, and a draw reads where they lie from its
     // records.
     if value("MEET") == Some(1) {

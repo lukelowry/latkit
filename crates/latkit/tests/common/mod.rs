@@ -43,9 +43,11 @@ impl Host for Threads {
         Err(latkit::Error::Unsupported("these views draw no text".into()))
     }
 
+    /// The job crosses to its thread and its answer back as bytes, as with a page's workers.
     fn spawn(&self, job: Job) -> Pending<Vec<u8>> {
         let (pending, resolver) = Pending::new();
-        std::thread::spawn(move || resolver.resolve(Ok(job.run())));
+        let bytes = job.into_bytes();
+        std::thread::spawn(move || resolver.resolve(Job::answered(Job::from_bytes(bytes).answer())));
         pending
     }
 }

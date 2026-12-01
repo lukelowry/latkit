@@ -84,6 +84,7 @@ pub(super) struct MarkVariants {
     path: u32,
     projection: Projection,
     painted: bool,
+    glow: bool,
     marker: u32,
     along: [u32; STROKE_MARKERS as usize],
     options: Options,
@@ -97,6 +98,7 @@ impl MarkVariants {
             kind: mark.kind(),
             path: mark.path(&scene.space),
             projection: Projection::of(&scene.space),
+            glow: mark.active_glow().is_some(),
             // A stroke parts under its markers with the program that paints dashes and comets.
             painted: mark.measures_paths() || mark.marked(),
             marker: match mark {
@@ -132,6 +134,9 @@ impl MarkVariants {
         match draw {
             Draw::Rows | Draw::Opaque | Draw::Comets | Draw::Depth => every,
             Draw::Lit => focus,
+            Draw::Top => Shader::StrokesTop,
+            Draw::Cover => Shader::StrokesCover,
+            Draw::Second => Shader::StrokesSecond,
         }
     }
 
@@ -153,10 +158,22 @@ impl MarkVariants {
         variant.path(self.path).projection(self.projection).options(self.options)
     }
 
+    /// Whether draw `draw` paints the mark's glow: only its rows draw does.
+    fn glows(&self, draw: Draw) -> bool {
+        self.glow && draw == Draw::Rows
+    }
+
+    /// A glowing stroke keeps two extra pairs of corners for its extended caps.
+    pub(super) fn corners(&self, draw: Draw) -> u32 {
+        let primitive = self.kind.primitive();
+        if primitive == Primitive::Strokes && self.glows(draw) { 8 } else { primitive.corners() }
+    }
+
     /// The pipeline for draw `draw`. The mark's hooks complete its shader.
     pub(super) fn draw(&self, draw: Draw, format: wgpu::TextureFormat, samples: u32) -> Asked {
         let variant = self
             .own(Variant::draw(self.shader(draw), format, samples).mode(draw))
+            .options(self.options | Options::GLOW.when(self.glows(draw)))
             .painted(self.painted)
             .marker(self.marker);
         if self.hooks.is_empty() { Asked::Shader(variant) } else { Asked::Hooked(self.hooks.clone(), variant) }
@@ -404,7 +421,19 @@ impl View {
     /// Draw dependencies known after refreshing the data and planning its resident rows.
     pub(super) fn draw_work(&self) -> Vec<Asked> {
         let mut needs = channels(self.marks.iter());
-        // A former paged drawing can remain visible until its replacement is published.
+        // A trace whose rows change color on their own draws a slate of rows (see
+        // `view/slate.rs`): three passes into textures of its own, and one that shows them.
+        for shown in self.marks.iter().filter(|shown| self.rowed(shown)) {
+            let variants = MarkVariants::shown(shown, &self.scene);
+            needs.extend([Draw::Top, Draw::Cover, Draw::Second].map(|draw| variants.draw(draw, super::slate::ROWS, 1)));
+            needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::slate::ROWS, 1)));
+            for asking in &self.asked {
+                needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
+            }
+        }
+        needs.dedup();
+        // A view that draws a table in pages waits for the pass that lists its rows. A former paged
+        // drawing can remain visible until its replacement is published.
         if self.planning.plans().values().any(|p| p.draw != crate::derive::tiled::Draw::Whole)
             || self.marks.iter().any(|m| m.drawing().is_some())
         {
@@ -545,6 +574,10 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
             stages.add(Stage::Changes, Asked::Shader(depth.projection(Projection::Globe)));
         }
         stages.add(Stage::Draw, Asked::Shader(PAGES));
+        // A table too large for the view's share draws in pages from the frame that plans it, which
+        // is too late to ask for the pass that lists its drawn rows. So it compiles behind the first
+        // frame's pipelines, which no table waits for, and is there by the time data pages.
+        stages.add(Stage::Changes, Asked::Shader(EXPAND_RUNS));
         if any(&|mark| matches!(mark, Mark::Edges(_))) {
             stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::State, "ends")));
         }
@@ -609,7 +642,17 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         stages.add(Stage::Lit, variants.draw(Draw::Lit, format, samples));
     }
     if variants.path == PATH_TRACE {
-        stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::TracePoints, "point")));
+        // A trace draws its rows on a slate, one sample a pixel, and frames show the slate.
+        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
+        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
+        if samples > 1 && mark.draws_rows() {
+            stages.add(Stage::Draw, variants.draw(Draw::Rows, format, 1));
+        }
+        // A line that fills draws the area under its strokes, on the same slate.
+        if matches!(mark, Mark::Lines(lines) if lines.fill.is_some()) {
+            let fills = Variant::draw(Shader::Fills, format, 1).projection(variants.projection);
+            stages.add(Stage::Draw, Asked::Shader(fills));
+        }
     }
     if let Some(screen) = variants.screen() {
         stages.add(Stage::Draw, Asked::Shader(screen));
@@ -782,7 +825,10 @@ mod tests {
                 let label = if options { label.place(Place::Top) } else { label };
                 let raised = raised.label(label).legend(Legend::new("l")).color(field("c"));
                 let raised = if options { raised.bearing(field("b")) } else { raised };
-                scene = scene.draw(raised.clone()).draw(raised.shade(shade()));
+                scene = scene
+                    .draw(raised.clone().glow(crate::Glow::new(8.0)))
+                    .draw(raised.clone())
+                    .draw(raised.shade(shade()));
             }
             let along = || {
                 let pictures = [Marker::Icon { images: vec![], index: field("i") }, Marker::symbol(["M0 0V-1"], 0.0)];
@@ -794,11 +840,13 @@ mod tests {
             };
             for edges in [edges(), edges().poles(), edges().bends("p"), edges().joins("J", "j")] {
                 scene = scene
+                    .draw(edges.clone().glow(crate::Glow::new(8.0)))
                     .draw(edges.clone())
                     .draw(edges.clone().shade(shade()))
                     .draw(edges.flow(field("s")).dash(field("d")).label(Label::new(field("n"))));
             }
             scene = scene
+                .draw(Lines::of("g", "L").glow(crate::Glow::new(3.0)))
                 .draw(Lines::of("g", "L").markers(along()))
                 .draw(Lines::of("g", "L").markers(along()).flow(field("s")).shade(shade()))
                 .draw(Areas::of("g", "A"))

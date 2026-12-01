@@ -66,13 +66,13 @@ impl Gpu {
         self.0.lost()
     }
 
-    /// The GPU memory budget for data, as JSON `{ bytes, uploadPerFrame }`.
+    /// The GPU's budget, as JSON `{ bytes, uploadPerFrame, tiles, drawPerFrame }`.
     #[wasm_bindgen(getter)]
     pub fn budget(&self) -> String {
         to_json(&self.0.budget())
     }
 
-    /// Sets the GPU memory budget for data from JSON `{ bytes, uploadPerFrame }`.
+    /// Sets the GPU's budget from JSON `{ bytes, uploadPerFrame, tiles, drawPerFrame }`.
     #[wasm_bindgen(js_name = setBudget)]
     pub fn set_budget(&self, budget: &str) -> Result<(), Error> {
         self.0.set_budget(json("budget", budget)?);

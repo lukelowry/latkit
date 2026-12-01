@@ -227,7 +227,7 @@ export class Patch {
   ): AsyncGenerator<Patch> {
     const { limit = LIMIT } = options;
     if (!Number.isSafeInteger(limit) || limit < HEADER)
-      throw invalid('limit', `a whole number of at least ${HEADER} bytes, not ${limit}`);
+      throw invalid(['limit'], `a whole number of at least ${HEADER} bytes, not ${limit}`);
     let buffer = new Uint8Array(HEADER);
     let used = 0;
     let length: number | undefined;
@@ -292,7 +292,7 @@ export class Patch {
   remove(table: string, ids: RowIds): this {
     return this.#op(OP.remove, (w) => {
       w.str(table);
-      writeIds(w, ids, table);
+      writeIds(w, ids, [table]);
     });
   }
 
@@ -357,7 +357,7 @@ export class Patch {
    */
   frames(table: string, field: string, run: Run): this {
     const { level = 0, first, at, values } = run;
-    const path = `${table}.${field}`;
+    const path = [table, field];
     if (!Number.isInteger(level) || level < 0 || level > LEVELS)
       throw invalid(path, `the level must be a whole number from 0 to ${LEVELS}`);
     const per = level === 0 ? 1 : 2;
@@ -481,14 +481,14 @@ function writeAppend(
   if (ids === undefined) w.u8(0);
   else {
     w.u8(1);
-    writeIds(w, ids, table);
+    writeIds(w, ids, [table]);
   }
   w.u32(frames.length);
   for (const t of frames) w.f64(t);
   w.u32(entries.length);
   for (const [name, values] of entries) {
     w.str(name);
-    writeValues(w, values, `${table}.${name}`);
+    writeValues(w, values, [table, name]);
   }
 }
 
@@ -506,11 +506,11 @@ function writeTable(w: Writer, table: string, ids: RowIds, fields: Fields): void
   const typed = (v: unknown) => (ArrayBuffer.isView(v) ? v.byteLength : 0);
   w.room(entries.reduce((n, [, f]) => n + typed(isReference(f) ? f.ids : f), typed(ids)));
   w.str(table);
-  writeIds(w, ids, table);
+  writeIds(w, ids, [table]);
   w.u32(entries.length);
   for (const [name, field] of entries) {
     w.str(name);
-    const path = `${table}.${name}`;
+    const path = [table, name];
     if (isReference(field)) {
       w.u8(FIELD_REFERENCE);
       w.str(field.reference);
@@ -571,15 +571,16 @@ function frameLength(bytes: Uint8Array, limit: number): number | undefined {
 }
 
 function malformed(reason: string): Error {
-  return invalid('bytes', reason);
+  return invalid(['bytes'], reason);
 }
 
-function invalid(path: string, reason: string): Error {
-  return thrown({ code: 'invalid', message: `${path}: ${reason}`, path });
+/** An `invalid` error at `path`, the steps to the input at fault: a table, then a field. */
+function invalid(path: readonly string[], reason: string): Error {
+  return thrown({ code: 'invalid', steps: path, reason });
 }
 
 /** Writes row ids: `u8 0` and a count, or `u8 1` and the ids as values. */
-function writeIds(w: Writer, ids: RowIds, path: string): void {
+function writeIds(w: Writer, ids: RowIds, path: readonly string[]): void {
   if (!ArrayBuffer.isView(ids) && !Array.isArray(ids) && 'count' in ids) {
     if (!Number.isInteger(ids.count) || ids.count < 0 || ids.count > 0xffffffff)
       throw invalid(path, 'a count of ids must be a whole number from 0 to 2^32 - 1');
@@ -599,7 +600,7 @@ const names = (id: Id | null | undefined): id is Id =>
  * Writes ids as values: as text if any id is a string, else as `u32` when every id fits (latkit
  * widens them to the `u64` it stores), else as `u64`. `null` marks a missing id.
  */
-function writeIdValues(w: Writer, ids: RowIds, path: string): void {
+function writeIdValues(w: Writer, ids: RowIds, path: readonly string[]): void {
   if (ids instanceof Uint32Array) {
     w.u8(STORE.u32);
     w.u32(ids.length);
@@ -648,7 +649,7 @@ const present = (v: unknown): boolean =>
   v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0);
 
 /** Writes values in one storage type, followed by a validity mask when any value is missing. */
-function writeValues(w: Writer, values: Values, path: string): void {
+function writeValues(w: Writer, values: Values, path: readonly string[]): void {
   if (ArrayBuffer.isView(values)) {
     if (values instanceof Uint8Array) {
       w.u8(STORE.bool);
@@ -754,7 +755,11 @@ function writeTexts(w: Writer, texts: readonly (string | null)[]): void {
  * Writes geometries: their nesting depth, each level's offsets into the next level, then the
  * `[x, y]` points as `f64`.
  */
-function writeGeometry(w: Writer, rows: readonly (Geometry | null)[], path: string): void {
+function writeGeometry(
+  w: Writer,
+  rows: readonly (Geometry | null)[],
+  path: readonly string[],
+): void {
   const depthOf = (g: Geometry): number =>
     typeof g[0] === 'number' ? 0 : Array.isArray(g[0]) ? 1 + depthOf(g[0] as Geometry) : 1;
   const first = rows.find((g) => present(g));
@@ -862,7 +867,11 @@ class Writer {
 
   u64(v: number): void {
     if (!Number.isSafeInteger(v) || v < 0)
-      throw thrown({ code: 'invalid', message: `${v} is not a safe nonnegative integer` });
+      throw thrown({
+        code: 'invalid',
+        steps: [],
+        reason: `${v} is not a safe nonnegative integer`,
+      });
     this.room(8);
     this.#data.setBigUint64(this.length, BigInt(v), true);
     this.length += 8;

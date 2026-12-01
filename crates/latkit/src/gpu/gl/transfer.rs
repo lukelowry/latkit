@@ -23,7 +23,7 @@ pub(super) fn upload(
     gl.pixel_storei(Gl::UNPACK_IMAGE_HEIGHT, layout.rows_per_image.unwrap_or(0) as i32);
     let result = match source {
         Source::Buffer(buffer) => {
-            gl.bind_buffer(Gl::PIXEL_UNPACK_BUFFER, Some(&buffer.0.raw));
+            gl.bind_buffer(Gl::PIXEL_UNPACK_BUFFER, buffer.0.raw.as_ref());
             if texture.target == Gl::TEXTURE_2D_ARRAY {
                 gl.tex_sub_image_3d_with_i32(
                     texture.target,

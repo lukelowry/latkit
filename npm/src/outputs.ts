@@ -35,10 +35,17 @@ export interface End {
 export interface Failure {
   /** The kind of failure. See `LatkitError.code`. */
   code: 'invalid' | 'unsupported' | 'limit' | 'io' | 'device-lost' | 'cancelled' | 'timeout';
-  /** A description of what failed. */
+  /** A description of what failed, starting with the path of an invalid input. */
   message: string;
+  /** Why it failed, without the path or the kind of failure: what to show beside the input at `path`. */
+  reason: string;
   /** For `invalid` failures, the path of the invalid input, such as `marks[2].color`. */
   path?: string;
+  /**
+   * For `invalid` failures, the path as its steps, each a name or an index into a list, such as
+   * `["marks", 2, "color"]`.
+   */
+  steps?: (string | number)[];
 }
 
 /** A summary of one field: its kind, plus its target table or axis span where those apply. */

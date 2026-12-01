@@ -59,12 +59,25 @@ export class Gpu extends Handle {
     return gpu;
   }
 
-  /** @internal Returns the default GPU for views, creating it if there is none. */
+  /**
+   * Resolves to the GPU that views draw with unless given another, requesting it if there is none
+   * or it is lost for good. Concurrent calls share one request, and an app that asks here for the
+   * GPU its views use needs no copy of its own to keep. Waits within `wait`, and rejects as
+   * {@link Gpu.create} does.
+   *
+   * ```ts
+   * const gpu = await Gpu.shared();
+   * gpu.on('frame', (now) => tick(now));
+   * ```
+   */
   static shared(wait: Wait = {}): Promise<Gpu> {
     const shared = Gpu.#shared;
-    if (shared && !shared.lost) return Promise.resolve(shared);
-    Gpu.#creating ??= Gpu.create().finally(() => (Gpu.#creating = undefined));
-    return waited(Gpu.#creating, due(wait), 'requesting a GPU');
+    // The GPU there is waits like one requested, so an aborted signal rejects either way.
+    const gpu =
+      shared && !shared.lost
+        ? Promise.resolve(shared)
+        : (Gpu.#creating ??= Gpu.create().finally(() => (Gpu.#creating = undefined)));
+    return waited(gpu, due(wait), 'requesting a GPU');
   }
 
   /**

@@ -918,11 +918,11 @@ fn traces_too_large_for_the_budget_thin_in_time() {
     let data = Data::new("signals");
     data.apply(patch).expect("valid");
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(4.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, f64::from(frames - 1)], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, f64::from(frames - 1)], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view);
     assert_eq!(errors(&mut view), []);

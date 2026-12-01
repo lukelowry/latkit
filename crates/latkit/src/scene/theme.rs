@@ -173,6 +173,9 @@ pub struct LineTheme {
     /// The width of a band of the background's color beside each line, as an edge's
     /// [`halo`](EdgeTheme::halo). Defaults to 0, which draws none.
     pub halo: Length,
+    /// The opacity of the area a line on a plot fills (see [`Lines::fill`](crate::Lines::fill)), of
+    /// its row's color. Defaults to 0.25.
+    pub fill: f32,
 }
 
 /// Defaults for areas.
@@ -268,7 +271,7 @@ impl Theme {
             },
             vertex: VertexTheme { color: hex("#7cc4ff"), radius: 4.0, corner: Length::Px(6.0) },
             edge: EdgeTheme { color: None, width: 1.5, halo: Length::Px(0.0), parallel: Some(Parallel::default()) },
-            line: LineTheme { color: hex("#7cc4ff"), width: 1.5, halo: Length::Px(0.0) },
+            line: LineTheme { color: hex("#7cc4ff"), width: 1.5, halo: Length::Px(0.0), fill: 0.25 },
             area: AreaTheme { color: hex("#2b3d50") },
             focus: FocusTheme {
                 hover: Color::WHITE.alpha(0.6),
