@@ -336,7 +336,9 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
 fn stroke_fragment(color: vec4f, v: Varyings, s: Stroke) -> ShadeFragment {
     let dir = normalize(s.b - s.a + vec2f(1e-6, 0.0));
     let q = pixel(v) - s.a;
-    return shade_fragment(color, v.clip.xy, vec2f(dot(q, dir), dot(q, vec2f(-dir.y, dir.x))), v.bits.z);
+    // A slate's page lies `mark.shift` target pixels from where the view shows it.
+    let at = v.clip.xy + vec2f(mark.shift, 0.0);
+    return shade_fragment(color, at, vec2f(dot(q, dir), dot(q, vec2f(-dir.y, dir.x))), v.bits.z);
 }
 
 @if(!top && !cover && !second)
@@ -345,7 +347,7 @@ fn fragment(v: Varyings) -> @location(0) vec4f {
     return fragment_color(v, !GLOW & !LIT_DRAW & (mark.draw == DRAW_OPAQUE));
 }
 
-// The `top`, `cover`, and `second` variants draw a picture of rows (see `draw/rows.wesl`): which
+// The `top`, `cover`, and `second` variants draw a slate of rows (see `draw/rows.wesl`): which
 // rows cover each pixel, and how much, in place of their colors. `top` writes each pixel's row, so
 // the last to draw stays, with its coverage, which blends over what the rows before it left. In
 // a second texture, `cover` writes the coverage of the row `top` left, of which the most stays, and
@@ -379,14 +381,14 @@ fn fragment(v: Varyings) -> @location(0) vec4f {
     return vec4f(row_name(v.bits.z), row_cover(v));
 }
 
-// The picture `top` drew.
+// What `top` drew.
 @if(cover || second)
-@group(2) @binding(17) var picture: texture_2d<f32>;
+@group(2) @binding(17) var slate: texture_2d<f32>;
 
 // Whether `top` left this fragment's row at its pixel.
 @if(cover || second)
 fn on_top(v: Varyings) -> bool {
-    let top = textureLoad(picture, vec2i(v.clip.xy), 0).rgb;
+    let top = textureLoad(slate, vec2i(v.clip.xy), 0).rgb;
     return all(abs(top - row_name(v.bits.z)) < vec3f(0.5 / 255.0));
 }
 

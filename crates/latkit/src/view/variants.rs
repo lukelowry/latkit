@@ -421,20 +421,19 @@ impl View {
     /// Draw dependencies known after refreshing the data and planning its resident rows.
     pub(super) fn draw_work(&self) -> Vec<Asked> {
         let mut needs = channels(self.marks.iter());
-        // A trace whose rows change color on their own draws a picture of rows (see
-        // `view/picture.rs`): three passes into textures of its own, and one that shows them.
+        // A trace whose rows change color on their own draws a slate of rows (see
+        // `view/slate.rs`): three passes into textures of its own, and one that shows them.
         for shown in self.marks.iter().filter(|shown| self.rowed(shown)) {
             let variants = MarkVariants::shown(shown, &self.scene);
-            needs.extend(
-                [Draw::Top, Draw::Cover, Draw::Second].map(|draw| variants.draw(draw, super::picture::ROWS, 1)),
-            );
-            needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::picture::ROWS, 1)));
+            needs.extend([Draw::Top, Draw::Cover, Draw::Second].map(|draw| variants.draw(draw, super::slate::ROWS, 1)));
+            needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::slate::ROWS, 1)));
             for asking in &self.asked {
                 needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
             }
         }
         needs.dedup();
-        // A former paged drawing can remain visible until its replacement is published.
+        // A view that draws a table in pages waits for the pass that lists its rows. A former paged
+        // drawing can remain visible until its replacement is published.
         if self.planning.plans().values().any(|p| p.draw != crate::derive::tiled::Draw::Whole)
             || self.marks.iter().any(|m| m.drawing().is_some())
         {
@@ -575,6 +574,10 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
             stages.add(Stage::Changes, Asked::Shader(depth.projection(Projection::Globe)));
         }
         stages.add(Stage::Draw, Asked::Shader(PAGES));
+        // A table too large for the view's share draws in pages from the frame that plans it, which
+        // is too late to ask for the pass that lists its drawn rows. So it compiles behind the first
+        // frame's pipelines, which no table waits for, and is there by the time data pages.
+        stages.add(Stage::Changes, Asked::Shader(EXPAND_RUNS));
         if any(&|mark| matches!(mark, Mark::Edges(_))) {
             stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::State, "ends")));
         }
@@ -639,13 +642,13 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         stages.add(Stage::Lit, variants.draw(Draw::Lit, format, samples));
     }
     if variants.path == PATH_TRACE {
-        // A trace draws its rows into a picture, one sample a pixel, and frames show the picture.
-        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Picture, format, samples)));
+        // A trace draws its rows on a slate, one sample a pixel, and frames show the slate.
+        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
         stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
         if samples > 1 && mark.draws_rows() {
             stages.add(Stage::Draw, variants.draw(Draw::Rows, format, 1));
         }
-        // A line that fills draws the area under its strokes, in the same picture.
+        // A line that fills draws the area under its strokes, on the same slate.
         if matches!(mark, Mark::Lines(lines) if lines.fill.is_some()) {
             let fills = Variant::draw(Shader::Fills, format, 1).projection(variants.projection);
             stages.add(Stage::Draw, Asked::Shader(fills));

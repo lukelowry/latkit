@@ -68,7 +68,7 @@ impl Still {
 }
 
 impl View {
-    /// Chooses the frame's work (`[measure, travel, input]`, see `View::work`), plans its pictures,
+    /// Chooses the frame's work (`[measure, travel, input]`, see `View::work`), plans its slates,
     /// lays out its marks' uniforms, and chooses whether it starts from the still, and at which cut, from those and the
     /// view's `uniform`, `eye`, and the overlay sprites drawn `under` the marks. First drops what the
     /// still holds once it no longer shows what this frame would draw. Returns the work and the
@@ -84,7 +84,7 @@ impl View {
     ) -> (Work, Vec<u8>) {
         let work = self.work(measure, travel, input);
         self.reveal();
-        self.plan_pictures(inner, frame, uniform, &work, input);
+        self.plan_slates(inner, frame, uniform, &work, input);
         let marks = self.mark_uniforms();
         let changed = self.changed_marks(&work, &marks);
         let view = view_stamp(uniform, eye, under, self.drawn_area(), self.scene_version);
@@ -154,8 +154,8 @@ impl View {
                 let shading = shown.compiled.as_ref().and_then(|c| c.drawing.shade.as_ref());
                 let focused = std::mem::take(&mut shown.focused);
                 let rows = (std::mem::replace(&mut shown.drawn, drawn) != drawn) | work.redraws(i) | focused;
-                // A mark that draws through a picture draws as the frame shows its picture.
-                let rows = shown.picture.as_ref().map_or(rows, |picture| picture.changed);
+                // A mark that draws on a slate draws as the frame shows its slate.
+                let rows = shown.slate.as_ref().map_or(rows, |slate| slate.changed);
                 (rows, shading.is_some_and(|shading| shading.timed || shading.pointed))
             })
             .unzip();

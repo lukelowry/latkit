@@ -350,9 +350,9 @@ pub(crate) fn mark(
             mark.frozen_geometry = shown.tables.frozen().unwrap_or(wgsl::NONE);
         }
         [mark.size_min, mark.size_max] = drawing.size_px;
-        // A strip of a picture draws the segments within a stroke's reach of it.
-        if shown.picture.is_some() {
-            mark.size_max = mark.size_max.min(super::picture::WIDEST);
+        // A strip of a slate draws the segments within a stroke's reach of it.
+        if shown.slate.is_some() {
+            mark.size_max = mark.size_max.min(super::slate::WIDEST);
         }
         if let Some(labeling) = &drawing.label {
             mark.label = labeling.extra;

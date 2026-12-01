@@ -58,7 +58,7 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "raster::comets", variants: &[("main", &[])] },
     Entry { module: "draw::backdrop", variants: &[("main", &[])] },
     Entry { module: "draw::still", variants: &[("main", &[])] },
-    Entry { module: "draw::picture", variants: &[("main", &[])] },
+    Entry { module: "draw::slate", variants: &[("main", &[])] },
     Entry { module: "draw::wipe", variants: &[("main", &[])] },
     Entry { module: "draw::rows", variants: &[("main", &[])] },
     Entry { module: "draw::fills", variants: &[("main", &[])] },
@@ -83,7 +83,7 @@ const ENTRIES: &[Entry] = &[
             ("focus", &["focused", "joined"]),
             ("shaded", &["shaded", "joined"]),
             ("shaded_focus", &["shaded", "focused", "joined"]),
-            // The passes that draw a picture of rows.
+            // The passes that draw a slate of rows.
             ("top", &["top", "joined"]),
             ("cover", &["cover", "joined"]),
             ("second", &["second", "joined"]),
@@ -822,7 +822,7 @@ fn made(module: &str, name: &str, constants: &[(&str, u32)], types: &naga::Modul
     if name == "Fills" && value("PROJECTION").is_some_and(|p| p != type_constant(types, "PROJECTION_PLANAR")) {
         return false;
     }
-    // Only a plain trace on a plot draws a picture of rows.
+    // Only a plain trace on a plot draws a slate of rows.
     if matches!(name, "StrokesTop" | "StrokesCover" | "StrokesSecond") {
         let trace = path == Some(type_constant(types, "PATH_TRACE"));
         let planar = value("PROJECTION") == Some(type_constant(types, "PROJECTION_PLANAR"));

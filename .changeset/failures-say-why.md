@@ -21,4 +21,5 @@ A failure says where and why on every surface, and input that used to stop the p
 - Fixed: coordinates that are not degrees, as when a file in metres is drawn on the earth, are drawn as given. On the globe they ran a line out of memory and held a worker on an area, and far enough out a label never ended.
 - Fixed: a fetch whose server is silent for 30 seconds, before its answer or within the body, fails and is tried again. It held one of a tile source's eight fetches for good. The jobs module and a worker on another origin load under the same limit.
 - Fixed: a server that ignores byte ranges is read only as far as the range asked for, and only the range is kept. Past 64 MiB it fails with an `io` error. The file was read whole for every tile.
+- Fixed: the frame in which a table first draws in pages no longer compiles a pipeline on the spot, which held that frame back. The pass compiles behind the first frame's pipelines.
 - Rust: `Job::run` returns a `Result`. A host that runs jobs elsewhere returns `Job::answer`'s bytes and resolves the job with `Job::answered`. `ImageFormat::JPEG_QUALITY` is the quality every surface writes unless told another.

@@ -6,8 +6,8 @@ mod common;
 
 use common::{SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
-    Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input, Lines,
-    Modifiers, Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
+    Areas, Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input,
+    Lines, Modifiers, Patch, Phase, Plot, Scene, Shade, Table, Theme, Vertices, View, field,
 };
 
 #[test]
@@ -924,8 +924,8 @@ fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_fo
 fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
     let Some(gpu) = gpu() else { return };
     // A line a frame, pixel columns of many frames each, and dashes, which run on across the seam
-    // of the picture's ring of columns. The dashed traces take the color of the value shown, so
-    // their picture keeps rows where the others keep colors.
+    // of the slate's ring of columns. The dashed traces take the color of the value shown, so
+    // their slate keeps rows where the others keep colors.
     for (per, dashed) in [(1_u32, false), (9, false), (1, true)] {
         let rows = 5_u32;
         let data = Data::new("signals");
@@ -1005,14 +1005,14 @@ fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again(
     assert!(view.needs_render() && !view.complete(), "columns are still to draw");
     let whole = frame(&gpu, &mut view);
     assert!(drawn(&first) > 0 && drawn(&first) * 2 < drawn(&whole), "{} of {}", drawn(&first), drawn(&whole));
-    // At another range, the traces show at once, stretched from the picture drawn, and every
+    // At another range, the traces show at once, stretched from what was drawn, and every
     // column then draws again at the new range.
     view.set_camera(limits([40.0, 120.0]));
     let stretched = step(&gpu, &mut view);
     assert!(view.needs_render(), "columns are still to draw");
     let settled = frame(&gpu, &mut view);
     assert!(drawn(&stretched) * 2 > drawn(&settled), "{} of {}", drawn(&stretched), drawn(&settled));
-    assert!(stretched != settled, "the stretched picture gives way to one drawn at the range");
+    assert!(stretched != settled, "the stretched traces give way to ones drawn at the range");
     let mut fresh = View::new(&gpu, scene());
     fresh.set_camera(*view.camera());
     fresh.set_sources([&data]).expect("a source");
@@ -1102,6 +1102,48 @@ fn a_line_on_a_plot_fills_to_another_field_or_a_value() {
         "drawn column by column, it equals one drawn whole"
     );
     assert!(filled(&slid, 0.6));
+}
+
+#[test]
+fn a_shaded_trace_over_areas_on_a_plot_reads_where_its_pixels_lie_as_the_range_slides() {
+    let Some(gpu) = gpu() else { return };
+    // An area across the plot, which makes its frames multisample, under a level trace.
+    let zone = vec![vec![[-1e3, 0.1], [1e3, 0.1], [1e3, 0.3], [-1e3, 0.3], [-1e3, 0.1]]];
+    let data = Data::new("signals");
+    let tables = Patch::new()
+        .set(Table::new("Signal", Ids::count(1)))
+        .set(Table::new("Zone", Ids::count(1)).field("geometry", vec![zone]));
+    data.apply(tables).expect("valid");
+    let append = |t: u32| {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
+    };
+    (0..=10).for_each(append);
+    // Red left of the view's middle, and green right of it.
+    let halves = Shade::new(
+        "fn shade(f: ShadeFragment) -> vec4f { let right = f32(f.px.x > 64.0); return vec4f(1.0 - right, right, 0.0, 1.0); }",
+    );
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Areas::of("signals", "Zone").color(Color::rgb(0.0, 0.0, 1.0)))
+        .draw(Lines::of("signals", "Signal").trace("v").width(4.0).shade(halves));
+    let mut view = View::new(&gpu, scene);
+    view.set_sources([&data]).expect("a source");
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
+    // The area's triangles are made on another thread.
+    common::settle(&gpu, &mut view);
+    let (trace, area) = (SIZE / 2, (0.8 * f64::from(SIZE)) as u32);
+    // The range slides past several of its slate's pages, and the halves stay where the view
+    // puts them.
+    for t in 10..=40 {
+        append(t + 1);
+        view.set_camera(Camera::Plot { x: [f64::from(t) - 10.0, f64::from(t)], y: Some([0.0, 1.0]), follow: None });
+        let pixels = frame(&gpu, &mut view);
+        let (left, right) = (at(&pixels, SIZE / 4, trace), at(&pixels, 3 * SIZE / 4, trace));
+        assert!(left[0] > 200 && left[1] < 60 && right[1] > 200 && right[0] < 60, "at {t}: {left:?} {right:?}");
+        assert!(at(&pixels, SIZE / 2, area)[2] > 200, "at {t}: the area draws");
+    }
+    assert_eq!(common::errors(&mut view), []);
 }
 
 #[test]

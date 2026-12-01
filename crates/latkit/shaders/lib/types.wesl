@@ -754,8 +754,8 @@ struct Mark {
     glow_radius: f32,
     glow_opacity: u32,
     glow_color: u32,
-    // How far along the axis a trace's dashes start, in CSS pixels: the page a picture's draw draws
-    // into starts that far along (see `view/picture.rs`). 0 for any other draw.
+    // How far along the axis a trace's dashes start, in CSS pixels: the page a slate's draw draws
+    // into starts that far along (see `view/slate.rs`). 0 for any other draw.
     phase: f32,
     // What a line on a plot fills to (see `draw/fills.wesl`): the records of the sampled field it
     // fills to, laid out as the trace's, and where their ring starts, or NONE and the value it
@@ -763,9 +763,13 @@ struct Mark {
     fill: u32,
     fill_head: u32,
     fill_value: f32,
+    // How far along x a slate's page lies from where the view shows it, in target pixels: what a
+    // pixel's place in the page adds to give its place in the view, as a shade reads it. 0 for any
+    // other draw.
+    shift: f32,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
     // `lib/along.wesl`). The copy a marker's draw binds describes that marker first, and the copy
-    // that shows a picture places it in the first two (see `draw/picture.wesl`).
+    // that shows a slate places it in the first two (see `draw/slate.wesl`).
     markers: array<vec4u, 8>,
 }
 

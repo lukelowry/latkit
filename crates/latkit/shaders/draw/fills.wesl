@@ -3,7 +3,7 @@
 // opacity. One instanced quad a segment of the trace's plan, whose corners read both fields at the
 // segment's points. Where the plan draws each pixel column's least and greatest values, the area
 // runs from the least the other field holds there to the greatest the trace holds. It draws into
-// the mark's picture, under its lines (see `view/picture.rs`), one sample a pixel, so its upper and
+// the mark's slate, under its lines (see `view/slate.rs`), one sample a pixel, so its upper and
 // lower edges fade over a pixel.
 
 import package::lib::types::{NONE, TRACE_GREATEST, THEME_LINE_FILL, VISIBLE};

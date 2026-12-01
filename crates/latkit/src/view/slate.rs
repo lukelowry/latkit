@@ -1,12 +1,12 @@
-//! Pictures: how a plot draws its traces. Each trace mark draws its rows into a texture of its own,
+//! Slates: how a plot draws its traces. Each trace mark draws its rows into a texture of its own,
 //! and frames show that texture, so a frame costs the columns that changed, not every segment of
 //! every row.
 //!
-//! A picture is a ring of pixel columns along the plot's axis. Column `c` counts target pixels from
-//! the axis's zero at the picture's scale, and lives at texture column `c` modulo the texture's
+//! A slate is a ring of pixel columns along the plot's axis. Column `c` counts target pixels from
+//! the axis's zero at the slate's scale, and lives at texture column `c` modulo the texture's
 //! width, so it stays where it was drawn while the plot's range slides past it. The columns of one
 //! width are a page, which draws through a camera of its own: a column's pixels then depend on the
-//! scale, the value range, and the page, never on where the range lies, and a picture brought up
+//! scale, the value range, and the page, never on where the range lies, and a slate brought up
 //! to date column by column equals one drawn whole.
 //!
 //! Each frame draws the columns the range newly shows, and those whose segments changed: where the
@@ -16,7 +16,7 @@
 //!
 //! When the scale, the value range, the size, or what the rows draw from changes, every column
 //! draws again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
-//! frames: the picture shown stays, stretched to the new range, while the next one fills newest
+//! frames: the slate shown stays, stretched to the new range, while the next one fills newest
 //! column first, and takes its place once whole.
 
 use std::ops::Range;
@@ -33,21 +33,22 @@ use crate::derive::stamp_of;
 use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
 use crate::gpu::pipelines::{Asked, Projection, Variant};
+use crate::gpu::retired::Retired;
 use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::MarkKind;
 
-/// The widest a row in a picture strokes, in CSS pixels. A strip draws the segments within a
+/// The widest a row in a slate strokes, in CSS pixels. A strip draws the segments within a
 /// stroke's reach of its columns, so the reach has a bound.
 pub(super) const WIDEST: f32 = 64.0;
 
 /// How many of a plan's first points may start the run it shares with the plan before it.
 const FIRST: u32 = 8;
 
-/// The most frames a picture takes to draw every column again: each frame draws at least this
+/// The most frames a slate takes to draw every column again: each frame draws at least this
 /// fraction of them, however little the frame's allowance leaves.
 const SPREAD: i64 = 32;
 
-/// The projection a picture's columns draw through: target pixels per axis unit, the value range,
+/// The projection a slate's columns draw through: target pixels per axis unit, the value range,
 /// where marks draw and the view's size in CSS pixels, and the pixel ratio.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Look {
@@ -69,7 +70,7 @@ impl Look {
         whole.then_some(Look { scale, y, area, size, ratio })
     }
 
-    /// The target's size in pixels. A picture's ring is as long as the target is wide.
+    /// The target's size in pixels. A slate's ring is as long as the target is wide.
     fn pixels(&self) -> [u32; 2] {
         self.size.map(|css| (css * f64::from(self.ratio)).round().max(1.0) as u32)
     }
@@ -188,7 +189,7 @@ impl Course {
     }
 }
 
-/// What a picture keeps for each pixel.
+/// What a slate keeps for each pixel.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Content {
     /// The color its rows painted there, as any draw leaves it. Drawing it is exact, and a row
@@ -200,7 +201,7 @@ enum Content {
     Rows,
 }
 
-/// The format of the textures a picture of rows keeps: a row's name survives only bytes stored as
+/// The format of the textures a slate of rows keeps: a row's name survives only bytes stored as
 /// written.
 pub(super) const ROWS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -215,18 +216,29 @@ struct Basis {
 }
 
 /// A texture rows draw into. One of colors has the group that shows it. One of rows has a second
-/// texture, for the row beneath each pixel's top one.
-struct Canvas {
+/// texture, for the row beneath each pixel's top one. Its textures are retired when it goes, as
+/// every texture latkit stops using is (see `gpu/retired.rs`).
+struct Textures {
     view: wgpu::TextureView,
     group: Option<wgpu::BindGroup>,
     under: Option<wgpu::TextureView>,
     size: [u32; 2],
     format: wgpu::TextureFormat,
+    owned: Vec<wgpu::Texture>,
+    retired: Retired,
+}
+
+impl Drop for Textures {
+    fn drop(&mut self) {
+        for texture in self.owned.drain(..) {
+            self.retired.retire(texture);
+        }
+    }
 }
 
 /// One drawing of a mark's rows: the columns `held` of its ring, drawn from `basis` and `course`.
 struct Layer {
-    canvas: Canvas,
+    textures: Textures,
     basis: Basis,
     course: Option<Course>,
     held: Range<i64>,
@@ -363,20 +375,20 @@ impl Layer {
     }
 }
 
-/// A plot trace mark's picture: the layer frames show, and while every column draws again over
+/// A plot trace mark's slate: the layer frames show, and while every column draws again over
 /// several frames, the layer that will replace it.
 #[derive(Default)]
-pub(crate) struct Picture {
+pub(crate) struct Slate {
     shown: Option<Layer>,
     next: Option<Layer>,
-    spare: Option<Canvas>,
+    spare: Option<Textures>,
     /// This frame's strips for the layer shown, and for the next one.
     work: [Vec<Strip>; 2],
     /// Its first uniform among the marks', and how many it takes: the one that shows it, then one
     /// for each page and piece of each strip.
     block: usize,
     blocks: usize,
-    /// How the frame shows it (see `draw/picture.wesl`), or `None` when it shows nothing.
+    /// How the frame shows it (see `draw/slate.wesl`), or `None` when it shows nothing.
     place: Option<[[f32; 4]; 2]>,
     placed: u64,
     /// Whether it shows other than it did last frame.
@@ -388,16 +400,17 @@ pub(crate) struct Picture {
     pub(crate) version: u64,
     pub(crate) shaped: u64,
     repaints: u64,
-    /// The length of a dash, in CSS pixels.
+    /// The length of a dash, in CSS pixels, and where the plot's range starts.
     dash: f32,
-    /// Frames in a row that left the spare canvas unused.
+    start: f64,
+    /// Frames in a row that left the spare textures unused.
     idle: u32,
 }
 
-/// The frames a spare canvas stays unused before it goes.
+/// The frames a spare textures stays unused before it goes.
 const SPARE_UNUSED: u32 = 120;
 
-/// What a frame gives each picture it plans.
+/// What a frame gives each slate it plans.
 struct Planning<'a> {
     look: Look,
     /// The column at the target's left edge, and the columns marks draw in.
@@ -406,17 +419,19 @@ struct Planning<'a> {
     format: wgpu::TextureFormat,
     device: &'a wgpu::Device,
     layout: &'a wgpu::BindGroupLayout,
-    /// The picture's opacity: a selection dims it, and the lit draw then draws the lit rows over it.
+    retired: &'a Retired,
+    /// The slate's opacity: a selection dims it, and the lit draw then draws the lit rows over it.
     opacity: f32,
 }
 
-impl Canvas {
-    fn new(planning: &Planning<'_>, look: &Look, content: Content) -> Canvas {
+impl Textures {
+    fn new(planning: &Planning<'_>, look: &Look, content: Content) -> Textures {
         let size = look.pixels();
         let format = planning.format(content);
-        let texture = || {
+        let mut owned = Vec::new();
+        let mut texture = || {
             let texture = planning.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit picture"),
+                label: Some("latkit slate"),
                 size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -425,22 +440,25 @@ impl Canvas {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            owned.push(texture);
+            view
         };
         let view = texture();
         let group = (content == Content::Colors).then(|| {
             planning.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("latkit picture"),
+                label: Some("latkit slate"),
                 layout: planning.layout,
                 entries: &[wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&view) }],
             })
         });
-        Canvas { view, group, under: (content == Content::Rows).then(texture), size, format }
+        let under = (content == Content::Rows).then(texture);
+        Textures { view, group, under, size, format, owned, retired: planning.retired.clone() }
     }
 }
 
 impl Planning<'_> {
-    /// The format of a canvas of `content`: the frame's for colors, which it shows as stored.
+    /// The format of a textures of `content`: the frame's for colors, which it shows as stored.
     fn format(&self, content: Content) -> wgpu::TextureFormat {
         match content {
             Content::Colors => self.format,
@@ -449,21 +467,21 @@ impl Planning<'_> {
     }
 }
 
-impl Picture {
-    /// A layer drawn from `basis`, holding nothing: on the spare canvas if it fits.
+impl Slate {
+    /// A layer drawn from `basis`, holding nothing: on the spare textures if it fits.
     fn layer(&mut self, planning: &Planning<'_>, basis: Basis) -> Layer {
         let rows = basis.content == Content::Rows;
-        let fits = |canvas: &Canvas| {
-            canvas.size == basis.look.pixels()
-                && canvas.format == planning.format(basis.content)
-                && canvas.under.is_some() == rows
+        let fits = |textures: &Textures| {
+            textures.size == basis.look.pixels()
+                && textures.format == planning.format(basis.content)
+                && textures.under.is_some() == rows
         };
-        let canvas =
-            self.spare.take().filter(fits).unwrap_or_else(|| Canvas::new(planning, &basis.look, basis.content));
-        Layer { canvas, basis, course: None, held: 0..0, stale: Vec::new(), tail: f64::NAN, blank: true }
+        let textures =
+            self.spare.take().filter(fits).unwrap_or_else(|| Textures::new(planning, &basis.look, basis.content));
+        Layer { textures, basis, course: None, held: 0..0, stale: Vec::new(), tail: f64::NAN, blank: true }
     }
 
-    /// Plans this frame's draws from `course`, and how the frame shows the picture.
+    /// Plans this frame's draws from `course`, and how the frame shows the slate.
     fn plan(&mut self, planning: &Planning<'_>, course: &Course, basis: Basis, reach: i64, rows: u64, left: &mut u64) {
         let wanted = planning.wanted.clone();
         self.work = [Vec::new(), Vec::new()];
@@ -481,14 +499,14 @@ impl Picture {
         let stays =
             self.shown.as_ref().is_some_and(|shown| shown.basis == basis || (shows(shown) && whole(course) > *left));
         if !stays {
-            self.spare = self.shown.take().map(|old| old.canvas).or(self.spare.take());
+            self.spare = self.shown.take().map(|old| old.textures).or(self.spare.take());
             let layer = self.layer(planning, basis);
             self.shown = Some(layer);
         }
         let shown = self.shown.as_mut().expect("just made");
         if shown.basis == basis {
             self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
-            self.spare = self.next.take().map(|next| next.canvas).or(self.spare.take());
+            self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
         } else {
             // The layer shown keeps up with the trace's newest end while the next one draws.
             if shown.basis.look == basis.look {
@@ -498,13 +516,13 @@ impl Picture {
             let mut next = match self.next.take() {
                 Some(next) if next.basis == basis || shows(&next) => next,
                 Some(next) => {
-                    self.spare = Some(next.canvas);
+                    self.spare = Some(next.textures);
                     self.layer(planning, basis)
                 }
                 None => self.layer(planning, basis),
             };
             // A layer started at another look finishes at it, so a range that keeps changing
-            // still gets a whole picture every few frames.
+            // still gets a whole slate every few frames.
             let (within, keep) = if next.basis == basis {
                 (wanted.clone(), Keep::Exact)
             } else {
@@ -513,9 +531,9 @@ impl Picture {
             self.work[1] = next.update(course, within.clone(), keep, reach, rows, left);
             if next.whole(&within) {
                 let old = self.shown.replace(next).expect("shown");
-                self.spare = Some(old.canvas);
+                self.spare = Some(old.textures);
                 self.work.swap(0, 1);
-                // The old layer's strips drew into a canvas no frame shows now.
+                // The old layer's strips drew into a textures no frame shows now.
                 self.work[1].clear();
             } else {
                 self.next = Some(next);
@@ -535,13 +553,13 @@ impl Picture {
 
     /// Shows nothing this frame, and keeps nothing drawn.
     fn clear(&mut self) {
-        let shown = self.shown.take().map(|layer| layer.canvas);
-        *self = Picture { spare: shown.or(self.spare.take()), changed: self.place.is_some(), ..Picture::default() };
+        let shown = self.shown.take().map(|layer| layer.textures);
+        *self = Slate { spare: shown.or(self.spare.take()), changed: self.place.is_some(), ..Slate::default() };
     }
 }
 
 impl Layer {
-    /// How a frame of `planning` shows this layer: the words of `draw/picture.wesl`.
+    /// How a frame of `planning` shows this layer: the words of `draw/slate.wesl`.
     fn placed(&self, planning: &Planning<'_>) -> [[f32; 4]; 2] {
         let (look, now) = (&self.basis.look, &planning.look);
         let ring = look.ring();
@@ -554,14 +572,14 @@ impl Layer {
         let down = per / now_per;
         let place = [across, planning.first as f64 * across - base as f64, down, zero - now_zero * down];
         let held = [(self.held.start - base) as f32, (self.held.end - base) as f32];
-        // A picture of rows dims each row where it colors it.
+        // A slate of rows dims each row where it colors it.
         let opacity = if self.basis.content == Content::Rows { 1.0 } else { planning.opacity };
         [place.map(|v| v as f32), [held[0], held[1], opacity, f32::from(u8::from(exact))]]
     }
 }
 
 impl View {
-    /// The look of this frame's pictures: `None` unless the view is a plot with a range to show.
+    /// The look of this frame's slates: `None` unless the view is a plot with a range to show.
     pub(super) fn look(&self) -> Option<Look> {
         let Space::Plot(_) = &self.scene.space else { return None };
         let Camera::Plot { x, y, .. } = self.camera else { return None };
@@ -569,8 +587,8 @@ impl View {
         Look::of(x, y, self.edges(), self.size, self.pixel_ratio)
     }
 
-    /// Whether mark `shown` draws through a picture: a trace on a plot.
-    pub(super) fn pictured(&self, shown: &super::marks::Shown) -> bool {
+    /// Whether mark `shown` draws through a slate: a trace on a plot.
+    pub(super) fn on_slate(&self, shown: &super::marks::Shown) -> bool {
         matches!(self.scene.space, Space::Plot(_))
             && shown.kind() == MarkKind::Lines
             && shown.path() == wgsl::PATH_TRACE
@@ -579,7 +597,7 @@ impl View {
 
     /// How many target columns a stroke of `shown` reaches from its line: half its widest width,
     /// its halo and glow, a pixel of antialiased edge, and the pixel a segment runs past a joint.
-    fn stroke_reach(&self, shown: &super::marks::Shown, projected: &Projected) -> i64 {
+    pub(super) fn stroke_reach(&self, shown: &super::marks::Shown, projected: &Projected) -> i64 {
         let theme = &self.scene.theme;
         let width = shown.mark.stroke().map_or(theme.line.width, |stroke| stroke.widest(theme.line.width));
         let halo = super::uniforms::px(theme.line.halo, &self.scene, projected).max(0.0);
@@ -588,12 +606,12 @@ impl View {
         (f64::from(css * self.pixel_ratio)).ceil() as i64 + 2
     }
 
-    /// Whether mark `shown` draws a picture of rows: its color reads what moves while its rows stay
+    /// Whether mark `shown` draws a slate of rows: its color reads what moves while its rows stay
     /// where they are (the clock, the pointer, the selection, the camera, a fitted domain, or
     /// sampled values at the coordinate shown), and nothing it draws needs each pixel's own color:
     /// no glow, halo, shade, marker, or blend along its strokes.
     pub(super) fn rowed(&self, shown: &super::marks::Shown) -> bool {
-        let Some(compiled) = shown.compiled.as_ref().filter(|_| self.pictured(shown)) else { return false };
+        let Some(compiled) = shown.compiled.as_ref().filter(|_| self.on_slate(shown)) else { return false };
         let mark = &shown.mark;
         let fills = compiled.drawing.fill != wgsl::NONE || compiled.drawing.fill_value.is_some();
         let plain = !fills
@@ -609,12 +627,24 @@ impl View {
         plain && channels.filter(|(k, _)| colors & (1 << k) != 0).any(|(_, c)| c.reads.deps.intersects(moving))
     }
 
-    /// A stamp of how mark `i` paints its rows into a picture of `content`, apart from where its
+    /// How far past each end of a plot's range its traces are planned, in CSS pixels: as far as
+    /// the widest of their strokes reaches, and two target pixels more. 0 without a trace.
+    pub(super) fn trace_pad(&self) -> f64 {
+        if !matches!(self.scene.space, Space::Plot(_)) {
+            return 0.0;
+        }
+        let projected = self.projected();
+        let traces = self.marks.iter().filter(|shown| self.on_slate(shown));
+        let reach = traces.map(|shown| self.stroke_reach(shown, &projected) + 2).max().unwrap_or(0);
+        reach as f64 / f64::from(self.pixel_ratio)
+    }
+
+    /// A stamp of how mark `i` paints its rows into a slate of `content`, apart from where its
     /// trace runs: its uniform but for the trace and focus words, its program's code, the tables of
-    /// the columns it reads beside the trace, and the frame's theme and lengths. A picture of
+    /// the columns it reads beside the trace, and the frame's theme and lengths. A slate of
     /// colors takes the program's constants too, and one of rows only the tables that the channels
     /// shaping its rows read.
-    fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content) -> u64 {
+    fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content, first: i64) -> u64 {
         let shown = &self.marks[i];
         let Some(compiled) = &shown.compiled else { return 0 };
         let mut mark = super::uniforms::mark(i, shown, &self.labels, &self.clock, &self.scene, projected);
@@ -636,7 +666,7 @@ impl View {
         let scale = compiled.drawing.scale.map(f64::to_bits);
         // What moves and paints no row differently: the clock and pointer, whose marks paint anew
         // instead, comets, and the grid, which follows the camera.
-        let frame = page_frame(uniform, [0.0; 2], [0.0; 2], [0.0; 2]);
+        let frame = page_frame(uniform, [0.0; 2], [0.0; 2]);
         let frame = wgsl::Frame {
             elapsed: 0.0,
             pointer: [0.0; 2],
@@ -646,28 +676,30 @@ impl View {
             grid_fade: 0.0,
             ..frame
         };
-        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, bytemuck::bytes_of(&frame)))
+        // A shade that reads where a pixel lies in the view paints anew as the range moves.
+        let placed = compiled.drawing.shade.as_ref().is_some_and(|shade| shade.placed).then_some(first);
+        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, placed, bytemuck::bytes_of(&frame)))
     }
 
-    /// Whether mark `i` paints its rows anew into a picture of `content` this frame: the frame
-    /// writes them, they were written since its picture last drew, or its shade reads the clock or
-    /// the pointer. A picture of rows paints anew only when what shapes its rows is written.
+    /// Whether mark `i` paints its rows anew into a slate of `content` this frame: the frame
+    /// writes them, they were written since its slate last drew, or its shade reads the clock or
+    /// the pointer. A slate of rows paints anew only when what shapes its rows is written.
     fn repaints(&self, i: usize, work: &Work, content: Content) -> bool {
         let shown = &self.marks[i];
-        let Some(picture) = &shown.picture else { return false };
+        let Some(slate) = &shown.slate else { return false };
         if content == Content::Rows {
-            return work.reshapes(i, shown) || picture.shaped != shown.place_version;
+            return work.reshapes(i, shown) || slate.shaped != shown.place_version;
         }
         let shading = shown.compiled.as_ref().and_then(|compiled| compiled.drawing.shade.as_ref());
         work.redraws(i)
-            || picture.version != shown.version
+            || slate.version != shown.version
             || shading.is_some_and(|shading| shading.timed || shading.pointed)
     }
 
-    /// Plans every picture's draws for this frame, and how the frame shows each (see the module).
+    /// Plans every slate's draws for this frame, and how the frame shows each (see the module).
     /// `uniform` is the frame's, `work` the row work it does, and `input` whether it is drawn for
     /// the screen: a frame drawn for a picture or a video draws every column at once.
-    pub(super) fn plan_pictures(
+    pub(super) fn plan_slates(
         &mut self,
         inner: &mut Inner,
         frame: &Frame<'_>,
@@ -679,10 +711,10 @@ impl View {
         let device = &gpu.0.device;
         let look = self.look().filter(|_| !self.unplaced());
         for i in 0..self.marks.len() {
-            let pictured = look.is_some() && self.pictured(&self.marks[i]);
-            match (&mut self.marks[i].picture, pictured) {
-                (picture @ None, true) => *picture = Some(Box::default()),
-                (Some(picture), false) => picture.clear(),
+            let on_slate = look.is_some() && self.on_slate(&self.marks[i]);
+            match (&mut self.marks[i].slate, on_slate) {
+                (slate @ None, true) => *slate = Some(Box::default()),
+                (Some(slate), false) => slate.clear(),
                 _ => {}
             }
         }
@@ -691,7 +723,7 @@ impl View {
         let [w, h] = self.size;
         let [left, _, across, _] = super::passes::scissor(self.drawn_area().unwrap_or([0.0, 0.0, w, h]), frame);
         let first = look.first(x[0]);
-        let layout = inner.pipelines.pass_layout(device, Shader::Picture);
+        let layout = inner.pipelines.pass_layout(device, Shader::Slate);
         let planning = Planning {
             look,
             first,
@@ -699,6 +731,7 @@ impl View {
             format: frame.format,
             device,
             layout: &layout,
+            retired: gpu.0.queue.retired(),
             opacity: if uniform.selecting != 0 { uniform.dim } else { 1.0 },
         };
         let projected = self.projected();
@@ -706,68 +739,68 @@ impl View {
         let mut block = self.uniform_blocks() * self.marks.len() + self.stroke_markers();
         // Each frame starts at another mark, so one that takes the whole allowance starves none.
         let count = self.marks.len();
-        self.picture_turn = self.picture_turn.wrapping_add(1);
-        for i in (0..count).map(|k| (k + self.picture_turn) % count) {
-            if self.marks[i].picture.is_none() {
+        self.slate_turn = self.slate_turn.wrapping_add(1);
+        for i in (0..count).map(|k| (k + self.slate_turn) % count) {
+            if self.marks[i].slate.is_none() {
                 continue;
             }
             let content = if self.rowed(&self.marks[i]) { Content::Rows } else { Content::Colors };
-            let paint = self.paint(i, uniform, &projected, content);
+            let paint = self.paint(i, uniform, &projected, content, first);
             let repaints = self.repaints(i, work, content);
             let reach = self.stroke_reach(&self.marks[i], &projected);
             let shown = &mut self.marks[i];
             let rows = u64::from(shown.rows + shown.exits);
             let course = shown.tables.course().filter(|_| shown.drawable() && rows > 0);
-            let picture = shown.picture.as_mut().expect("checked");
+            let slate = shown.slate.as_mut().expect("checked");
             let Some(course) = course else {
-                picture.clear();
+                slate.clear();
                 continue;
             };
-            picture.repaints += u64::from(repaints);
-            picture.dash = uniform.dash;
-            let paint = stamp_of((paint, picture.repaints));
+            slate.repaints += u64::from(repaints);
+            (slate.dash, slate.start) = (uniform.dash, x[0]);
+            let paint = stamp_of((paint, slate.repaints));
             let basis = Basis { look, paint, lineage: course.lineage, content };
-            picture.plan(&planning, &course, basis, reach, rows, &mut allowance);
+            slate.plan(&planning, &course, basis, reach, rows, &mut allowance);
         }
         if input {
             inner.frame.draw = allowance;
         }
         for shown in &mut self.marks {
-            let Some(picture) = &mut shown.picture else { continue };
-            picture.blocks = 1 + picture.work.iter().flatten().map(|strip| strip.pieces.len()).sum::<usize>();
-            picture.block = block;
-            block += picture.blocks;
+            let Some(slate) = &mut shown.slate else { continue };
+            slate.blocks = 1 + slate.work.iter().flatten().map(|strip| strip.pieces.len()).sum::<usize>();
+            slate.block = block;
+            block += slate.blocks;
         }
         self.resources.as_mut().expect("created").fit_marks(device, block as u64);
     }
 
-    /// Whether any picture still has columns to draw.
-    pub(super) fn pictures_building(&self) -> bool {
-        self.marks.iter().any(|shown| shown.picture.as_ref().is_some_and(|picture| picture.building))
+    /// Whether any slate still has columns to draw.
+    pub(super) fn slates_building(&self) -> bool {
+        self.marks.iter().any(|shown| shown.slate.as_ref().is_some_and(|slate| slate.building))
     }
 
-    /// Writes the pictures' uniforms into `marks`, the marks' uniforms, which holds each mark's own
-    /// first: the copy that shows each picture, then a copy for each piece of each strip in each
+    /// Writes the slates' uniforms into `marks`, the marks' uniforms, which holds each mark's own
+    /// first: the copy that shows each slate, then a copy for each piece of each strip in each
     /// page it lies in, whose trace is the piece's points.
-    pub(super) fn picture_uniforms(&self, marks: &mut Vec<u8>) {
+    pub(super) fn slate_uniforms(&self, marks: &mut Vec<u8>) {
         let size = size_of::<wgsl::Mark>();
         let stride = MARK_STRIDE as usize;
         for (i, shown) in self.marks.iter().enumerate() {
-            let Some(picture) = &shown.picture else { continue };
-            marks.resize(marks.len().max((picture.block + picture.blocks) * stride), 0);
+            let Some(slate) = &shown.slate else { continue };
+            marks.resize(marks.len().max((slate.block + slate.blocks) * stride), 0);
             let base: wgsl::Mark = bytemuck::pod_read_unaligned(&marks[i * stride..i * stride + size]);
             let mut write = |at: usize, uniform: &wgsl::Mark| {
                 marks[at * stride..at * stride + size].copy_from_slice(bytemuck::bytes_of(uniform));
             };
             let mut showing = base;
-            if let Some(place) = picture.place {
+            if let Some(place) = slate.place {
                 showing.markers[0] = place[0].map(f32::to_bits);
                 showing.markers[1] = place[1].map(f32::to_bits);
             }
-            write(picture.block, &showing);
-            let mut at = picture.block + 1;
-            let layers = [picture.shown.as_ref(), picture.next.as_ref()];
-            for (layer, strips) in layers.into_iter().zip(&picture.work) {
+            write(slate.block, &showing);
+            let mut at = slate.block + 1;
+            let layers = [slate.shown.as_ref(), slate.next.as_ref()];
+            for (layer, strips) in layers.into_iter().zip(&slate.work) {
                 let Some(layer) = layer else { continue };
                 for (page, _, strip) in paged(strips, layer.basis.look.ring()) {
                     for piece in &strip.pieces {
@@ -777,7 +810,9 @@ impl View {
                         uniform.trace_points = piece.end - piece.start;
                         uniform.per_row = uniform.trace_points - 1;
                         uniform.focus = wgsl::NONE;
-                        uniform.phase = layer.phase(page, picture.dash);
+                        uniform.phase = layer.phase(page, slate.dash);
+                        let look = &layer.basis.look;
+                        uniform.shift = (page * look.ring() - look.first(slate.start)) as f32;
                         write(at, &uniform);
                         at += 1;
                     }
@@ -786,11 +821,11 @@ impl View {
         }
     }
 
-    /// Draws this frame's strips into the pictures' layers, each layer in passes of its own, before
+    /// Draws this frame's strips into the slates' layers, each layer in passes of its own, before
     /// any pass shows them. A strip clears its columns, then draws its pieces' segments through its
-    /// page's camera. A picture of colors takes one pass. One of rows takes two: each pixel's top
+    /// page's camera. A slate of colors takes one pass. One of rows takes two: each pixel's top
     /// row, then into its second texture, that row's coverage and the row beneath it.
-    pub(super) fn draw_pictures(
+    pub(super) fn draw_slates(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         inner: &mut Inner,
@@ -799,12 +834,13 @@ impl View {
     ) {
         let gpu = self.gpu.clone();
         let device = &gpu.0.device;
-        let Camera::Plot { x, .. } = self.camera else { return };
+        if !matches!(self.camera, Camera::Plot { .. }) {
+            return;
+        }
         let mut slot = 0;
         for i in 0..self.marks.len() {
             let shown = &self.marks[i];
-            let Some(picture) = shown.picture.as_ref().filter(|picture| picture.work.iter().any(|s| !s.is_empty()))
-            else {
+            let Some(slate) = shown.slate.as_ref().filter(|slate| slate.work.iter().any(|s| !s.is_empty())) else {
                 continue;
             };
             let variants = MarkVariants::shown(shown, &self.scene);
@@ -815,15 +851,15 @@ impl View {
             let field = shown.tables.fill_layout(shown.offsets.columns).is_some();
             let fills = drawing.is_some_and(|d| (d.fill != wgsl::NONE && field) || d.fill_value.is_some());
             let projection = Projection::of(&self.scene.space);
-            let mut block = picture.block + 1;
-            let layers = [picture.shown.as_ref(), picture.next.as_ref()];
-            for (layer, strips) in layers.into_iter().zip(&picture.work) {
+            let mut block = slate.block + 1;
+            let layers = [slate.shown.as_ref(), slate.next.as_ref()];
+            for (layer, strips) in layers.into_iter().zip(&slate.work) {
                 let Some(layer) = layer.filter(|_| !strips.is_empty()) else { continue };
-                let (look, canvas) = (&layer.basis.look, &layer.canvas);
+                let (look, textures) = (&layer.basis.look, &layer.textures);
                 let first = block;
                 block += strips.iter().map(|strip| strip.pieces.len()).sum::<usize>();
-                let fills = fills.then(|| Variant::draw(Shader::Fills, canvas.format, 1).projection(projection));
-                let Some(draws) = passes(inner, resources, device, &variants, canvas, fills) else { continue };
+                let fills = fills.then(|| Variant::draw(Shader::Fills, textures.format, 1).projection(projection));
+                let Some(draws) = passes(inner, resources, device, &variants, textures, fills) else { continue };
                 // Each page's camera, written before the passes that draw through it.
                 let mut cameras: Vec<(i64, wgpu::BindGroup)> = Vec::new();
                 for (page, _, _) in paged(strips, look.ring()) {
@@ -834,16 +870,14 @@ impl View {
                     let projected = Projected::new(&self.scene.space, &camera, look.size, look.area, 0.0);
                     let (cx, cy) =
                         (super::camera::split(projected.center[0]), super::camera::split(projected.center[1]));
-                    // The pointer, as a shade reads it, where the page shows it.
-                    let shift = (look.first(x[0]) - page * look.ring()) as f32 / look.ratio;
-                    let through = page_frame(uniform, [cx.0, cy.0], [cx.1, cy.1], [shift, 0.0]);
+                    let through = page_frame(uniform, [cx.0, cy.0], [cx.1, cy.1]);
                     let eye = super::uniforms::eye(&projected, look.size, look.ratio);
                     cameras.push((page, resources.page(&gpu.0, inner, slot, &through, &eye)));
                     slot += 1;
                 }
-                let depth = resources.picture_depth(device, canvas.size);
-                let wipe = inner.pipelines.render(device, Variant::draw(Shader::Wipe, canvas.format, 1));
-                let targets = [Some(&canvas.view), canvas.under.as_ref()];
+                let depth = resources.slate_depth(device, textures.size);
+                let wipe = inner.pipelines.render(device, Variant::draw(Shader::Wipe, textures.format, 1));
+                let targets = [Some(&textures.view), textures.under.as_ref()];
                 for (target, draws) in targets.into_iter().flatten().zip(&draws) {
                     let pass = StripPass {
                         target,
@@ -862,8 +896,8 @@ impl View {
             }
         }
         for shown in &mut self.marks {
-            if let Some(picture) = &mut shown.picture {
-                for (layer, strips) in [picture.shown.as_mut(), picture.next.as_mut()].into_iter().zip(&picture.work) {
+            if let Some(slate) = &mut shown.slate {
+                for (layer, strips) in [slate.shown.as_mut(), slate.next.as_mut()].into_iter().zip(&slate.work) {
                     if let Some(layer) = layer.filter(|_| !strips.is_empty()) {
                         layer.blank = false;
                     }
@@ -872,20 +906,21 @@ impl View {
         }
     }
 
-    /// For each mark whose picture shows this frame: the uniform, the shader, and the group that
+    /// For each mark whose slate shows this frame: the uniform, the shader, and the group that
     /// show it.
-    pub(super) fn picture_shows(&mut self, inner: &mut Inner) -> Vec<Option<(usize, Shader, wgpu::BindGroup)>> {
+    pub(super) fn slate_shows(&mut self, inner: &mut Inner) -> Vec<Option<(usize, Shader, wgpu::BindGroup)>> {
         let gpu = self.gpu.clone();
         let resources = self.resources.as_ref().expect("created before passes");
         let shows = |shown: &super::marks::Shown| {
-            let picture = shown.picture.as_ref()?;
-            let canvas = &picture.place.and(picture.shown.as_ref())?.canvas;
-            Some(match (&canvas.group, &canvas.under) {
-                (Some(group), _) => (picture.block, Shader::Picture, group.clone()),
+            let slate = shown.slate.as_ref()?;
+            let textures = &slate.place.and(slate.shown.as_ref())?.textures;
+            Some(match (&textures.group, &textures.under) {
+                (Some(group), _) => (slate.block, Shader::Slate, group.clone()),
                 (None, under) => {
-                    let under = under.as_ref().expect("a picture of rows");
-                    let group = resources.bind(&gpu.0.device, inner, Shader::Rows, &[(17, &canvas.view), (18, under)]);
-                    (picture.block, Shader::Rows, group)
+                    let under = under.as_ref().expect("a slate of rows");
+                    let group =
+                        resources.bind(&gpu.0.device, inner, Shader::Rows, &[(17, &textures.view), (18, under)]);
+                    (slate.block, Shader::Rows, group)
                 }
             })
         };
@@ -903,7 +938,7 @@ impl Layer {
     }
 }
 
-/// What each pass over `canvas` draws with, for a mark of `variants`: one pass for a picture of
+/// What each pass over `textures` draws with, for a mark of `variants`: one pass for a slate of
 /// colors, the area the mark fills (through `fills`) under its strokes, and two for one of rows.
 /// `None` until every pipeline has landed.
 fn passes(
@@ -911,16 +946,16 @@ fn passes(
     resources: &mut Resources,
     device: &wgpu::Device,
     variants: &MarkVariants,
-    canvas: &Canvas,
+    textures: &Textures,
     fills: Option<Variant>,
 ) -> Option<Vec<Vec<Drawing>>> {
     let corners = variants.corners(Draw::Rows);
-    let pipeline = |inner: &mut Inner, draw: Draw| match variants.draw(draw, canvas.format, 1) {
+    let pipeline = |inner: &mut Inner, draw: Draw| match variants.draw(draw, textures.format, 1) {
         Asked::Shader(variant) => Some(inner.pipelines.render(device, variant)),
         Asked::Hooked(hooks, variant) => inner.pipelines.hooked(device, &hooks, variant),
         Asked::Kernel(source, variant) => Some(inner.pipelines.kernel(device, &source, variant)),
     };
-    if canvas.under.is_none() {
+    if textures.under.is_none() {
         let rows = pipeline(inner, Draw::Rows)?;
         let group = resources.pass(device, inner, variants.shader(Draw::Rows));
         let fills =
@@ -928,7 +963,7 @@ fn passes(
         return Some(vec![fills.into_iter().chain([(rows, group, corners)]).collect()]);
     }
     let top = resources.pass(device, inner, Shader::StrokesTop);
-    let over = resources.bind(device, inner, Shader::StrokesCover, &[(17, &canvas.view)]);
+    let over = resources.bind(device, inner, Shader::StrokesCover, &[(17, &textures.view)]);
     let first = (pipeline(inner, Draw::Top)?, top, corners);
     let beneath =
         [(pipeline(inner, Draw::Cover)?, over.clone(), corners), (pipeline(inner, Draw::Second)?, over, corners)];
@@ -961,7 +996,7 @@ impl StripPass<'_> {
     fn draw(&self, encoder: &mut wgpu::CommandEncoder, drawn: &mut Drawn, strips: &[Strip], ring: i64) {
         let load = if self.blank { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("latkit picture"),
+            label: Some("latkit slate"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: self.target,
                 depth_slice: None,
@@ -980,7 +1015,7 @@ impl StripPass<'_> {
         let height = self.target.texture().height();
         let mut at = self.first;
         for (page, columns, strip) in paged(strips, ring) {
-            // Every row of the columns draws: the frame clips the picture to where marks show.
+            // Every row of the columns draws: the frame clips the slate to where marks show.
             pass.set_scissor_rect(columns.start, 0, columns.end - columns.start, height);
             if !self.blank {
                 pass.set_bind_group(0, self.empty, &[]);
@@ -1017,12 +1052,10 @@ fn paged(strips: &[Strip], ring: i64) -> impl Iterator<Item = (i64, Range<u32>, 
 }
 
 /// The frame uniform a page draws through: `uniform` centered at `hi` and `lo`, with no selection,
-/// probe, or fit, so rows paint as themselves, and the pointer moved by `shift` to where the page
-/// shows it.
-fn page_frame(uniform: &wgsl::Frame, hi: [f32; 2], lo: [f32; 2], shift: [f32; 2]) -> wgsl::Frame {
+/// probe, or fit, so rows paint as themselves.
+fn page_frame(uniform: &wgsl::Frame, hi: [f32; 2], lo: [f32; 2]) -> wgsl::Frame {
     let mut frame = *uniform;
     (frame.center_hi, frame.center_lo) = (hi, lo);
-    frame.pointer = [uniform.pointer[0] + shift[0], uniform.pointer[1] + shift[1]];
     frame.probe = [-1e9, -1e9];
     frame.query = [0.0; 4];
     frame.probe_radius = 0.0;

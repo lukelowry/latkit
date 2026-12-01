@@ -68,23 +68,25 @@ you append it, and trace those: a frame then costs the groups, not the signals.
 
 ## What a plot draws each frame
 
-A plot keeps a picture of each trace mark and draws only the pixel columns that changed: those a
-sliding range brings into view, and those where new frames arrived. A frame of a live monitor
-costs the newest few columns of every row, however long the range is.
+A plot keeps each trace mark's rows as it drew them, in a texture the size of the view, and draws
+only the pixel columns that changed: those a sliding range brings into view, and those where new
+frames arrived. A frame of a live monitor costs the newest few columns of every row, however long
+the range is.
 
-A new scale, value range, size, or style draws every column again. Up to
-`gpu.budget.drawPerFrame` segments, 250,000 unless set, that happens within the frame. Past it,
-the plot shows the traces it has, stretched to the new range, and draws the newest columns first
-over the next frames, 32 at most. `view.complete()` resolves once every column is drawn, and a
-frame drawn for a picture or a video always draws them all. Raise the budget on a fast GPU to
-redraw at once, and lower it where frames run long.
+A new scale, value range, or size draws every column again, and so does a change to a row's
+width, dash, or visibility. Up to `gpu.budget.drawPerFrame` segments, 250,000 unless set, that
+happens within the frame. Past it, the plot shows the traces it has, stretched to the new range,
+and draws the newest columns first over the next frames, 32 at most. `view.complete()` resolves
+once every column is drawn, and a frame drawn for a picture or a video always draws them all.
+Raise the budget on a fast GPU to redraw at once, and lower it where frames run long.
 
-A trace whose color reads what moves on its own, such as a sampled field at the coordinate shown,
-the clock, or the selection, keeps which rows cover each pixel in place of their colors, and
-colors them when shown. A new color then draws no segment, so scrubbing a plot colored by value
-costs a screen of pixels. Where more than two such traces cover one pixel, those beneath the top
-one show in the color of the row just beneath it. A trace with a glow, a halo, a shade, markers,
-or a blend along it keeps its colors, and draws again when they change.
+A new color draws every column again too, unless the mark's color reads what moves on its own:
+a sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which
+rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
+plot colored by value costs a screen of pixels. Where more than two of its traces cover one
+pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
+glow, a halo, a shade, or a fill keeps its colors. A shade that reads where its pixel lies in the
+view draws again as the range moves.
 
 A trace strokes at most 64 CSS pixels wide.
 

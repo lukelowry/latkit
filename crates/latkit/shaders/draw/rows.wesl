@@ -1,9 +1,9 @@
-// A picture of rows: a plot mark's picture that keeps, for each pixel, which rows cover it, so the
-// frame colors them from what they hold now (see `view/picture.rs`). A row that changes color, or
+// A slate of rows: a plot mark's slate that keeps, for each pixel, which rows cover it, so the
+// frame colors them from what they hold now (see `view/slate.rs`). A row that changes color, or
 // that a selection dims, then draws no segment again. A pixel keeps its top row and that row's
 // coverage, the next row beneath, and how much every row covers it together: what lies beneath
-// the top row shows in the next row's color. Like `draw/picture.wesl`, the copy of the mark's
-// uniform this draw binds places the picture in its first two marker words.
+// the top row shows in the next row's color. Like `draw/slate.wesl`, the copy of the mark's
+// uniform this draw binds places the slate in its first two marker words.
 
 import package::lib::words::fullscreen;
 import package::lib::bind::mark;
@@ -15,7 +15,7 @@ import package::lib::color::output;
 
 // Each pixel's top row, with every row's coverage together, and the row beneath the top one, with
 // the top one's coverage.
-@group(2) @binding(17) var picture: texture_2d<f32>;
+@group(2) @binding(17) var slate: texture_2d<f32>;
 @group(2) @binding(18) var below: texture_2d<f32>;
 
 @vertex
@@ -42,15 +42,15 @@ fn paint(name: u32) -> vec4f {
     return output(painted(vec4f(color.rgb * alpha, alpha)));
 }
 
-// The picture's pixel at column `c.x`, counted from the ring's base, and row `c.y`, in the colors
-// its rows paint now: clear outside the columns `held`, and above or below the picture.
+// The slate's pixel at column `c.x`, counted from the ring's base, and row `c.y`, in the colors
+// its rows paint now: clear outside the columns `held`, and above or below the slate.
 fn pixel(c: vec2i, held: vec2f) -> vec4f {
-    let size = vec2i(textureDimensions(picture));
+    let size = vec2i(textureDimensions(slate));
     if (f32(c.x) < held.x) | (f32(c.x) >= held.y) | (c.y < 0) | (c.y >= size.y) {
         return vec4f(0.0);
     }
     let at = vec2i(((c.x % size.x) + size.x) % size.x, c.y);
-    let top = textureLoad(picture, at, 0);
+    let top = textureLoad(slate, at, 0);
     let beneath_top = textureLoad(below, at, 0);
     let top_cover = beneath_top.a;
     let first = paint(named(top)) * top_cover;

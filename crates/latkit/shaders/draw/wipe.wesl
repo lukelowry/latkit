@@ -1,5 +1,5 @@
-// Clears the pixels it covers: a picture's columns, before its rows draw into them again (see
-// `view/picture.rs`). Its pipeline blends nothing, so the clear color replaces what was there.
+// Clears the pixels it covers: a slate's columns, before its rows draw into them again (see
+// `view/slate.rs`). Its pipeline blends nothing, so the clear color replaces what was there.
 
 import package::lib::words::fullscreen;
 

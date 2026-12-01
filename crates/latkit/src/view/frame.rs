@@ -49,10 +49,6 @@ const REWRITE: f64 = 60.0;
 const REST: f64 = 0.15;
 const FADE: f64 = 0.12;
 
-/// How far past each end of a plot's range its traces are planned, in CSS pixels: further than
-/// most strokes reach from their line.
-const TRACE_PAD: f64 = 16.0;
-
 impl View {
     /// Records `frame` of the scene into `encoder`. The caller submits it. Until the view is
     /// [ready](View::ready) for the frame's target, it records nothing and the target keeps its
@@ -184,7 +180,7 @@ impl View {
         prepared.locate_uniforms(&mut marks);
         self.write_uniforms(&uniform, &eye, &sprites, &marks);
         self.place_labels(encoder, &mut inner, &eye, labels, &prepared.reads);
-        self.draw_pictures(encoder, &mut inner, &mut drawn, &uniform);
+        self.draw_slates(encoder, &mut inner, &mut drawn, &uniform);
         self.draw(encoder, &mut inner, &mut drawn, frame, [under, sprites.len() as u32], &prepared);
         (self.stats.draws, self.stats.instances) = (drawn.draws, drawn.instances);
         if let Some(probe) = probe {
@@ -212,8 +208,8 @@ impl View {
             shown.carry = false;
             shown.frozen = super::marks::Blocks::default();
             shown.settles = false;
-            if let Some(picture) = &mut shown.picture {
-                (picture.version, picture.shaped) = (shown.version, shown.place_version);
+            if let Some(slate) = &mut shown.slate {
+                (slate.version, slate.shaped) = (shown.version, shown.place_version);
             }
         }
     }
@@ -600,8 +596,8 @@ impl View {
     /// The comets draw of a mark whose segments have records numbers its instances by its comet
     /// slots, so its copy's `list` is theirs, or `NONE` while it has none. After those come the
     /// copies for the markers along each mark's strokes, in mark order (see
-    /// [`marker_uniforms`](View::marker_uniforms)). Last come those of the pictures (see
-    /// [`picture_uniforms`](View::picture_uniforms)).
+    /// [`marker_uniforms`](View::marker_uniforms)). Last come those of the slates (see
+    /// [`slate_uniforms`](View::slate_uniforms)).
     pub(super) fn mark_uniforms(&self) -> Vec<u8> {
         let count = self.marks.len();
         let blocks = self.uniform_blocks();
@@ -632,7 +628,7 @@ impl View {
                 write(2 * count + i, &uniform);
             }
         }
-        self.picture_uniforms(&mut marks);
+        self.slate_uniforms(&mut marks);
         marks
     }
 
@@ -659,22 +655,23 @@ impl View {
         self.marks.iter().map(first).collect()
     }
 
-    /// What traces show: the plot's x range and [`TRACE_PAD`] CSS pixels beyond each end, its width
-    /// in device pixel columns, and the most entries the plan lets a trace hold. A line sets how
-    /// its own trace steps. Past each end, a trace's first and last segments, which join nothing
-    /// beyond them, lie off the plot, so a range that slides shows every segment as it drew when
-    /// it came into view (see `view/picture.rs`).
+    /// What traces show: the plot's x range and as far beyond each end as their strokes reach (see
+    /// [`View::trace_pad`]), its width in device pixel columns, and the most entries the plan lets a
+    /// trace hold. A line sets how its own trace steps. Past each end, a trace's first and last
+    /// segments, which join nothing beyond them, then paint nothing on the plot, so a range that
+    /// slides shows every segment as it drew when it came into view (see `view/slate.rs`).
     fn trace_window(&self) -> Window {
         let area = self.edges();
         let room = (area[2] - area[0]).max(1.0);
+        let reach = self.trace_pad();
         let across = match self.camera {
             Camera::Plot { x, .. } => {
-                let pad = TRACE_PAD * (x[1] - x[0]) / room;
+                let pad = reach * (x[1] - x[0]) / room;
                 Some(if pad.is_finite() { [x[0] - pad, x[1] + pad] } else { x })
             }
             Camera::Map { .. } => None,
         };
-        let columns = ((room + 2.0 * TRACE_PAD) * f64::from(self.pixel_ratio)).max(1.0) as u32;
+        let columns = ((room + 2.0 * reach) * f64::from(self.pixel_ratio)).max(1.0) as u32;
         Window { across, columns, most: self.trace_entries, steps: 0 }
     }
 

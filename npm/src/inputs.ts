@@ -121,11 +121,11 @@ export interface Budget {
    */
   tiles?: number;
   /**
-   * The most trace segments drawn per frame into the pictures plots show their traces from. A plot
-   * draws only the columns that changed, so this bounds the frames that draw every column again:
-   * after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the traces it
-   * has, stretched to the new range, and draws the newest columns first over the next frames. A
-   * frame drawn for a picture or a video always draws them whole. Defaults to 250,000.
+   * The most trace segments a frame draws on plots. A plot draws only the columns that changed, so
+   * this bounds the frames that draw every column again: after a zoom, a new value range, a resize,
+   * or a restyle. Past it, a plot shows the traces it has, stretched to the new range, and draws the
+   * newest columns first over the next frames. A frame drawn for a picture or a video always draws
+   * them whole. Defaults to 250,000.
    */
   drawPerFrame?: number;
 }

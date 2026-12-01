@@ -18,13 +18,13 @@ mod labels;
 mod lists;
 mod marks;
 mod passes;
-mod picture;
 mod plan;
 mod probe;
 mod program;
 mod query;
 mod resources;
 mod rig;
+mod slate;
 mod state;
 mod still;
 mod sync;
@@ -173,8 +173,8 @@ pub struct View {
     comets_shown: f64,
     /// What the still holds, and whether this frame starts from it (see `View::choose_still`).
     still: still::Still,
-    /// Counts frames that planned pictures, so each starts at another mark.
-    picture_turn: usize,
+    /// Counts frames that planned slates, so each starts at another mark.
+    slate_turn: usize,
     events: Events,
     /// The signal that finished work wakes, and a waker for it. Readbacks, jobs, and fetches keep
     /// clones of the waker.
@@ -329,7 +329,7 @@ impl View {
             travel_written: 0.0,
             comets_shown: 1.0,
             still: still::Still::default(),
-            picture_turn: 0,
+            slate_turn: 0,
             events: Events::default(),
             waker: Waker::from(signal.clone()),
             compile_waker: signal.compilation(),
@@ -1387,8 +1387,8 @@ impl View {
             // Heights that changed sort in later frames, a few passes each.
             || self.marks.iter().any(|m| m.height_order.stale())
             || self.sorting()
-            // A picture drawing every column again over several frames shows more each frame.
-            || self.pictures_building()
+            // A slate drawing every column again over several frames shows more each frame.
+            || self.slates_building()
             || self.gpu.0.lock().arena.uploading()
             || self.room != frame::Room::Found
     }
@@ -1429,7 +1429,7 @@ impl View {
             || self.derived.tiles.pending()
             || self.marks.iter().any(|m| m.begin.is_some())
             || self.guides.retry
-            || self.pictures_building()
+            || self.slates_building()
     }
 
     fn wake(&mut self) {
@@ -1456,7 +1456,7 @@ impl View {
             derived: !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
-            marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.pictures_building(),
+            marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.slates_building(),
         }
     }
 
@@ -1541,7 +1541,7 @@ impl View {
     }
 
     /// The camera the frame draws through. A plot without a value range shows the fitted one, and
-    /// its range starts on a whole target pixel column of its pictures (see `view/picture.rs`), so
+    /// its range starts on a whole target pixel column of its slates (see `view/slate.rs`), so
     /// its traces, its grid, and what the pointer finds line up.
     fn drawn_camera(&self) -> Camera {
         match (self.camera, self.look()) {

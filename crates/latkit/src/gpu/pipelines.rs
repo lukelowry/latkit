@@ -53,7 +53,7 @@ pub(crate) enum Draw {
     Opaque,
     Comets,
     Depth,
-    /// The first pass of a picture of rows (see `draw/strokes.wesl`): each pixel's top row, its
+    /// The first pass of a slate of rows (see `draw/strokes.wesl`): each pixel's top row, its
     /// coverage blending over what the rows before it left.
     Top,
     /// The second, which writes only alpha: the most the top row covers each pixel.
@@ -617,7 +617,7 @@ pub(crate) struct Pipelines {
 /// The primitive topology of a render shader.
 fn topology(shader: Shader) -> wgpu::PrimitiveTopology {
     match shader {
-        Shader::Backdrop | Shader::Still | Shader::Picture | Shader::Wipe => wgpu::PrimitiveTopology::TriangleList,
+        Shader::Backdrop | Shader::Still | Shader::Slate | Shader::Wipe => wgpu::PrimitiveTopology::TriangleList,
         _ => wgpu::PrimitiveTopology::TriangleStrip,
     }
 }
@@ -650,7 +650,7 @@ fn opaque(shader: Shader, draw: Draw) -> bool {
 /// ignore depth.
 fn depth(shader: Shader, draw: Draw) -> wgpu::DepthStencilState {
     let compare = match shader {
-        Shader::Backdrop | Shader::Still | Shader::Picture | Shader::Wipe | Shader::Overlay | Shader::Glyphs => {
+        Shader::Backdrop | Shader::Still | Shader::Slate | Shader::Wipe | Shader::Overlay | Shader::Glyphs => {
             wgpu::CompareFunction::Always
         }
         shader if layered(shader) && draw != Draw::Rows => wgpu::CompareFunction::GreaterEqual,

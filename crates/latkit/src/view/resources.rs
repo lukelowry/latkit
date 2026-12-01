@@ -91,9 +91,9 @@ pub(crate) struct Resources {
     passes_generation: (u64, u64, u64, u64),
     targets: Option<Targets>,
     pick_targets: Option<Targets>,
-    /// The depth the passes that draw pictures test against, at the size it was made for.
-    picture_depth: Option<([u32; 2], wgpu::Texture, wgpu::TextureView)>,
-    /// The cameras the pages of pictures draw through: each a frame and an eye uniform, with the
+    /// The depth the passes that draw slates test against, at the size it was made for.
+    slate_depth: Option<([u32; 2], wgpu::Texture, wgpu::TextureView)>,
+    /// The cameras the pages of slates draw through: each a frame and an eye uniform, with the
     /// view group that binds them, built for the generations in `pages_generation`.
     pages: Vec<(wgpu::Buffer, wgpu::Buffer, Option<wgpu::BindGroup>)>,
     pages_generation: (u64, u64, u64, u64),
@@ -131,7 +131,7 @@ impl Resources {
             passes_generation: (u64::MAX, 0, 0, 0),
             targets: None,
             pick_targets: None,
-            picture_depth: None,
+            slate_depth: None,
             pages: Vec::new(),
             pages_generation: (u64::MAX, 0, 0, 0),
             retired: retired.clone(),
@@ -177,19 +177,19 @@ impl Resources {
         }
     }
 
-    /// Makes room for `count` mark uniforms: the marks' own, and after them the pictures'.
+    /// Makes room for `count` mark uniforms: the marks' own, and after them the slates'.
     pub(crate) fn fit_marks(&mut self, device: &wgpu::Device, count: u64) {
         if self.marks.ensure(device, MARK_STRIDE * count) {
             self.generation += 1;
         }
     }
 
-    /// The depth a pass drawing a picture of `size` pixels tests against. It keeps nothing between
+    /// The depth a pass drawing a slate of `size` pixels tests against. It keeps nothing between
     /// passes.
-    pub(crate) fn picture_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
-        if self.picture_depth.as_ref().is_none_or(|(made, ..)| *made != size) {
+    pub(crate) fn slate_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        if self.slate_depth.as_ref().is_none_or(|(made, ..)| *made != size) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit picture depth"),
+                label: Some("latkit slate depth"),
                 size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -199,11 +199,11 @@ impl Resources {
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            if let Some((_, old, _)) = self.picture_depth.replace((size, texture, view)) {
+            if let Some((_, old, _)) = self.slate_depth.replace((size, texture, view)) {
                 self.retired.retire(old);
             }
         }
-        self.picture_depth.as_ref().expect("made").2.clone()
+        self.slate_depth.as_ref().expect("made").2.clone()
     }
 
     /// The view group of page camera `slot`, after writing `frame` and `eye` to it: the view's own
@@ -450,14 +450,14 @@ impl Resources {
         group
     }
 
-    /// Builds `shader`'s pass group from the bindings its WGSL declares. `pictures` gives the
-    /// texture of each picture binding it declares, by slot.
+    /// Builds `shader`'s pass group from the bindings its WGSL declares. `slates` gives the
+    /// texture of each slate binding it declares, by slot.
     pub(crate) fn bind(
         &self,
         device: &wgpu::Device,
         inner: &mut Inner,
         shader: Shader,
-        pictures: &[(u32, &wgpu::TextureView)],
+        slates: &[(u32, &wgpu::TextureView)],
     ) -> wgpu::BindGroup {
         let layout = inner.pipelines.pass_layout(device, shader);
         let entries: Vec<wgpu::BindGroupEntry<'_>> = shader
@@ -486,7 +486,7 @@ impl Resources {
                     15 => wgpu::BindingResource::TextureView(&inner.icons.view),
                     16 => self.blocks.binding(),
                     slot @ (17 | 18) => wgpu::BindingResource::TextureView(
-                        pictures.iter().find(|(s, _)| *s == slot).expect("a picture for the binding").1,
+                        slates.iter().find(|(s, _)| *s == slot).expect("a slate for the binding").1,
                     ),
                     other => unreachable!("no resource for pass binding {other}"),
                 };
@@ -640,8 +640,12 @@ impl Resources {
 
 impl Drop for Resources {
     fn drop(&mut self) {
-        for buffer in [&self.frame, &self.eye] {
+        let pages = self.pages.iter().flat_map(|(frame, eye, _)| [frame, eye]);
+        for buffer in [&self.frame, &self.eye].into_iter().chain(pages) {
             self.retired.retire(buffer.clone());
+        }
+        if let Some((_, depth, _)) = self.slate_depth.take() {
+            self.retired.retire(depth);
         }
         if let Some(targets) = self.pick_targets.take() {
             targets.retire(&self.retired);

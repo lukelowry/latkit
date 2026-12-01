@@ -190,8 +190,8 @@ pub(crate) struct Shown {
     pub(crate) shape: super::lists::Shape,
     /// The rows its focus draw lights.
     pub(crate) lit: super::focus::Lit,
-    /// The picture a trace on a plot draws its rows into (see `view/picture.rs`).
-    pub(crate) picture: Option<Box<super::picture::Picture>>,
+    /// The slate a trace on a plot draws its rows on (see `view/slate.rs`).
+    pub(crate) slate: Option<Box<super::slate::Slate>>,
     /// Why its options, or the whole mark when it is not compiled, do not fit the data, kept until
     /// the data fits again. `told` holds those the view last reported.
     pub(crate) failures: Vec<Error>,
@@ -258,7 +258,7 @@ impl Shown {
             focused: false,
             shape: super::lists::Shape::default(),
             lit: super::focus::Lit::default(),
-            picture: None,
+            slate: None,
             failures: Vec::new(),
             told: Vec::new(),
             twin: false,

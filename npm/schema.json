@@ -4522,7 +4522,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments drawn per frame into the pictures plots show their traces from. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [
@@ -5960,7 +5960,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments drawn per frame into the pictures plots show their traces from. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [

@@ -1,31 +1,31 @@
-// A picture: a plot mark's rows as its own passes drew them, which frames show in place of drawing
-// the rows (see `view/picture.rs`). The texture is a ring of pixel columns along the plot's axis: a
+// A slate: a plot mark's rows as its own passes drew them, which frames show in place of drawing
+// the rows (see `view/slate.rs`). The texture is a ring of pixel columns along the plot's axis: a
 // column stays where it was drawn while the plot's range slides past it, and the frame reads each
-// pixel's column where the ring keeps it. A picture drawn at another range or scale shows stretched
+// pixel's column where the ring keeps it. A slate drawn at another range or scale shows stretched
 // until its columns are drawn again.
 
 import package::lib::words::fullscreen;
 import package::lib::bind::mark;
 
-@group(2) @binding(17) var picture: texture_2d<f32>;
+@group(2) @binding(17) var slate: texture_2d<f32>;
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return fullscreen(i);
 }
 
-// The picture's pixel at column `c.x`, counted from the ring's base, and row `c.y`: clear outside
+// The slate's pixel at column `c.x`, counted from the ring's base, and row `c.y`: clear outside
 // the columns `held` it holds, and above or below it.
 fn pixel(c: vec2i, held: vec2f) -> vec4f {
-    let size = vec2i(textureDimensions(picture));
+    let size = vec2i(textureDimensions(slate));
     let inside = (f32(c.x) >= held.x) & (f32(c.x) < held.y) & (c.y >= 0) & (c.y < size.y);
     let at = vec2i(((c.x % size.x) + size.x) % size.x, clamp(c.y, 0, size.y - 1));
-    return select(vec4f(0.0), textureLoad(picture, at, 0), inside);
+    return select(vec4f(0.0), textureLoad(slate, at, 0), inside);
 }
 
-// The copy of the mark's uniform this draw binds places the picture in its first two marker words:
-// the scale and offset that take a target pixel to a picture column and row, then the columns held,
-// the picture's opacity, and whether target pixels and picture pixels coincide. Its pixels are the
+// The copy of the mark's uniform this draw binds places the slate in its first two marker words:
+// the scale and offset that take a target pixel to a slate column and row, then the columns held,
+// the slate's opacity, and whether target pixels and slate pixels coincide. Its pixels are the
 // frame's own color, so nothing converts.
 @fragment
 fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {

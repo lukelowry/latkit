@@ -195,9 +195,9 @@ struct Marks<'a> {
     /// For each mark, the uniform its first stroke marker's draw binds (see
     /// [`View::marker_uniforms`]).
     markers: &'a [usize],
-    /// For each mark that draws through a picture with something to show, the uniform and the
-    /// group that show it (see `view/picture.rs`).
-    pictures: &'a [Option<(usize, Shader, wgpu::BindGroup)>],
+    /// For each mark that draws on a slate with something to show, the uniform, the shader, and
+    /// the group that show it (see `view/slate.rs`).
+    slates: &'a [Option<(usize, Shader, wgpu::BindGroup)>],
 }
 
 impl Marks<'_> {
@@ -454,10 +454,10 @@ impl Marks<'_> {
         if shown.compiled.is_none() || !shown.mark.draws_rows() {
             return;
         }
-        // A mark that draws through a picture shows it in place of its rows, which never draw into
+        // A mark that draws on a slate shows it in place of its rows, which never draw into
         // the frame. Its lit rows and comets draw over it.
-        if shown.picture.is_some() && !matches!(draw, Draw::Lit | Draw::Comets) {
-            if let (Draw::Rows, Some((at, shader, group))) = (draw, &self.pictures[i]) {
+        if shown.slate.is_some() && !matches!(draw, Draw::Lit | Draw::Comets) {
+            if let (Draw::Rows, Some((at, shader, group))) = (draw, &self.slates[i]) {
                 let variant = Variant::draw(*shader, self.format, self.samples);
                 pass.set_bind_group(1, &self.groups.mark, &[offset(*at)]);
                 pass.set_pipeline(&inner.pipelines.render(self.device, variant));
@@ -1216,7 +1216,7 @@ impl View {
         let PreparedFrame { still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
         let (from, made) = (*from, *made);
         let marker_uniforms = self.marker_uniforms();
-        let pictures = self.picture_shows(inner);
+        let slates = self.slate_shows(inner);
         let lit = self.can_use(Stage::Lit);
         let resources = self.resources.as_mut().expect("created before passes");
         let groups = resources.groups(&gpu.0, inner);
@@ -1235,7 +1235,7 @@ impl View {
             layered,
             firsts,
             markers: &marker_uniforms,
-            pictures: &pictures,
+            slates: &slates,
             under,
             clip,
             until,

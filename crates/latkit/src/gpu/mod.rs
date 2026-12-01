@@ -182,7 +182,7 @@ pub(crate) struct Inner {
 }
 
 /// What one frame may still do across a GPU's views: bytes to upload, and trace segments to draw
-/// into pictures. A frame ends when a view that
+/// on plots. A frame ends when a view that
 /// drew in it draws again. So views drawn together (a page's canvases, a shot's panels) share one
 /// allowance, and a view drawn alone gets a new one each time, even when it redraws the same
 /// instant.
@@ -302,7 +302,7 @@ pub struct Budget {
     /// Defaults to 256 MiB.
     #[serde(default = "Budget::default_tiles")]
     pub tiles: u64,
-    /// The most trace segments drawn per frame into the pictures plots show their traces from. A
+    /// The most trace segments a frame draws on plots. A
     /// plot draws only the columns that changed, so this bounds the frames that draw every column
     /// again: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the
     /// traces it has, stretched to the new range, and draws the newest columns first over the next

@@ -367,13 +367,15 @@ pub(crate) struct StrokeMarking {
 }
 
 /// How a compiled mark's shade reads its rows: how many inputs, the extra word holding the first,
-/// and whether it reads the time or the pointer, which then draw it again.
+/// and whether it reads the time or the pointer, which then draw it again. `placed` is whether it
+/// reads where each pixel lies in the view: a trace on a plot then draws again as its range moves.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Shading {
     pub(crate) inputs: u32,
     pub(crate) input: u32,
     pub(crate) timed: bool,
     pub(crate) pointed: bool,
+    pub(crate) placed: bool,
 }
 
 /// How a compiled mark's labels draw: the extra word where the label words start, the program
@@ -925,6 +927,7 @@ fn compile_shade(shade: &super::Shade, c: &mut Compiler<'_>, drawing: &mut Drawi
         input: first,
         timed: shade.reads("elapsed"),
         pointed: shade.reads("pointer"),
+        placed: shade.reads("px"),
     });
     Ok(())
 }
