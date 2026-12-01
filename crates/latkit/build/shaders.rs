@@ -203,6 +203,7 @@ const OVERRIDES: &[(&str, &[&str])] = &[
     ("MEET", &["false", "true"]),
     ("TURNED", &["false", "true"]),
     ("LABEL_PLACED", &["false", "true"]),
+    ("GLOW", &["false", "true"]),
     ("HALO", &["false", "true"]),
     ("ALONG", &["false", "true"]),
 ];
@@ -801,6 +802,12 @@ fn made(module: &str, name: &str, constants: &[(&str, u32)], types: &naga::Modul
         return false;
     }
     if module != "raster::state" && (value("JOINED") == Some(0) || value("TIMED") == Some(0)) {
+        return false;
+    }
+    if value("GLOW") == Some(1)
+        && module == "draw::points"
+        && (value("ALONG") == Some(1) || value("MARKER") != Some(type_constant(types, "MARKER_SHAPE")))
+    {
         return false;
     }
     let path = value("PATH");

@@ -21,11 +21,12 @@ import package::lib::along::{along, blend_on, blend_weight};
 import package::lib::project::{to_clip, nearer, culled};
 import package::lib::hooks::{MarkerColor, ShadeFragment};
 import package::lib::marker::glow;
+import package::lib::glow::{glow_strength, exterior_glow};
 import package::lib::shade::shade_fragment;
 import package::lib::focus::focus_of;
 import package::lib::mark::{coverage, fringe, px_per_length};
 import package::lib::stroke::{
-    Stroke, covered, stroke_paint, painted, stroke_distance, owns, comets_on, comet_on, COMET_RIM,
+    Stroke, gap, covered, stroke_paint, painted, stroke_distance, owns, comets_on, comet_on, COMET_RIM,
 };
 import package::lib::screen::{ScreenStroke, draw_record, read_stroke, trace_stroke, comet_slot, on_target};
 import package::lib::color::{output, OPAQUE};
@@ -45,6 +46,11 @@ override HALO: bool = false;
 // such marks part a stroke under its markers and blend its two colors pixel by pixel. Others draw
 // the color their corners carry.
 override ALONG: bool = false;
+
+@if(!focused && !shaded)
+override GLOW: bool = false;
+@if(focused || shaded)
+const GLOW: bool = false;
 
 struct Varyings {
     // The corner in clip space. In the fragment, the target pixel, which `pixel` reads. Invariant,
@@ -111,7 +117,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     // Where a mark's segments have records and it has comet slots, which its comets draw's `list`
     // names, that draw draws one comet an instance: its slot's, on the segment whose record the slot
     // names. Otherwise it draws a segment's comets an instance.
-    let comets_draw = !LIT_DRAW & (mark.draw == DRAW_COMETS);
+    let comets_draw = !GLOW & !LIT_DRAW & (mark.draw == DRAW_COMETS);
     let slotted = comets_draw & (PATH != PATH_TRACE) & (mark.list != NONE);
     var slot = vec2u(instance, 0u);
     if slotted {
@@ -170,12 +176,30 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         }
         span = on_it.xy;
     }
-    let t = f32(corner & 1u);
-    let side = f32(corner >> 1u) * 2.0 - 1.0;
+    var t = f32(corner & 1u);
+    var side = f32(corner >> 1u) * 2.0 - 1.0;
+    var outer_reach = reach;
+    if GLOW {
+        let strength = glow_strength(s.row);
+        out.bits.y = bitcast<u32>(strength);
+        if strength * max(s.color_a.a, s.color_b.a) > 0.0 {
+            outer_reach = max(reach, 0.5 * width + fringe() + mark.glow_radius);
+        }
+        // Four pairs across: outer cap, original start, original end, outer cap.
+        t = f32(corner >= 4u);
+        side = f32(corner & 1u) * 2.0 - 1.0;
+    }
     let start = s.a - dir * past.x;
     let end_a = select(mix(s.a, s.b, span.x), start, span.x <= 0.0);
     let end_b = select(mix(s.a, s.b, span.y), s.b + dir * past.y, span.y >= 1.0);
-    let line = mix(end_a, end_b, t);
+    var line = mix(end_a, end_b, t);
+    if GLOW {
+        if corner < 2u { line -= dir * (outer_reach - reach); }
+        if corner >= 6u {
+            let beyond = select(outer_reach, min(outer_reach, outer_reach * s.turn.y + fringe()), shares.y);
+            line += dir * max(0.0, beyond - past.y);
+        }
+    }
     // A rows quad's corner takes the depth at its end. A comets quad's takes the depth the rows'
     // quad has where it lies, so comets meet their own line's depth, and stands a hair in front of
     // it against rounding. Corners' w is relative to `a`'s.
@@ -185,7 +209,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     let comets_z = min(mix(s.depth.x, s.depth.y, u) * comets_w * 1.0005, comets_w);
     let rows_at = vec4f(0.0, 0.0, select(s.depth.x, s.depth.y, t > 0.5) * rows_w, rows_w);
     let at = select(rows_at, vec4f(0.0, 0.0, comets_z, comets_w), comets_draw);
-    out.clip = nearer(to_clip(line + normal * side * reach, at));
+    out.clip = nearer(to_clip(line + normal * side * outer_reach, at));
     out.ends = vec4f(s.a, s.b);
     // This corner's color: its end's, or for a comets quad, between them where its corner lies.
     out.color = mix(s.color_a, s.color_b, mix(span.x, span.y, t));
@@ -264,7 +288,7 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
     // The opaque test, color, and focus glow all use this same distance. Evaluating it once
     // avoids repeating the segment projection for each covered pixel.
     let d = stroke_distance(p, s);
-    let comets = !LIT_DRAW & (mark.draw == DRAW_COMETS);
+    let comets = !GLOW & !LIT_DRAW & (mark.draw == DRAW_COMETS);
     let color = stroke_paint(d, s, !comets, LIT_DRAW | comets);
     if comets & (color.a <= 0.0) {
         discard;
@@ -277,12 +301,14 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
         if opaque & ((s.color.a < OPAQUE) | (covered(d, s) < 1.0)) {
             discard;
         }
+        var base = color;
         @if(!focused) {
-            if HALO {
-                return output(painted(select(haloed(color, d, s), color, comets)));
-            }
+            if HALO { base = select(haloed(color, d, s), color, comets); }
         }
-        return output(painted(color));
+        if GLOW && !gap(d, s) {
+            base = exterior_glow(base, d.x, s.color, bitcast<f32>(v.bits.y));
+        }
+        return output(painted(base));
     }
     @if(shaded) {
         // The shade sees the painted color, straight, and may change its alpha, which the opaque
@@ -315,5 +341,5 @@ fn stroke_fragment(color: vec4f, v: Varyings, s: Stroke) -> ShadeFragment {
 
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
-    return fragment_color(v, !LIT_DRAW & (mark.draw == DRAW_OPAQUE));
+    return fragment_color(v, !GLOW & !LIT_DRAW & (mark.draw == DRAW_OPAQUE));
 }

@@ -93,8 +93,8 @@ fn pump(run: &js_sys::Function) {
             let answer = match promise {
                 Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise)
                     .await
-                    .map(|bytes| js_sys::Uint8Array::new(&bytes).to_vec())
-                    .map_err(|error| failure(&error, "a job failed")),
+                    .map_err(|error| failure(&error, "a job failed"))
+                    .and_then(|bytes| Job::answered(js_sys::Uint8Array::new(&bytes).to_vec())),
                 Err(error) => Err(failure(&error, "a job failed")),
             };
             resolver.resolve(answer);
@@ -106,9 +106,10 @@ fn pump(run: &js_sys::Function) {
 
 impl Browser {
     /// Runs views' jobs with `run`, which takes a job's bytes as a `Uint8Array` and returns a
-    /// promise of its result's bytes: those of [`Job::run`] on the job rebuilt from them. `run`
-    /// should pass jobs to workers that each hold a module built to run them, as the npm package's
-    /// do. Jobs queue here, and `run` gets one only when a worker is free.
+    /// promise of its answer's bytes: those of [`Job::answer`] on the job rebuilt from them, which
+    /// carry the job's result or its failure. `run` should pass jobs to workers that each hold a
+    /// module built to run them, as the npm package's do. Jobs queue here, and `run` gets one only
+    /// when a worker is free.
     pub fn set_jobs(run: js_sys::Function) {
         JOBS.with(|jobs| *jobs.borrow_mut() = Some(run));
     }
@@ -458,15 +459,9 @@ impl Host for Browser {
             ImageFormat::Png if image.opaque() => Some(("image/png", None)),
             ImageFormat::Png | ImageFormat::WebP => None,
         };
+        // The job resolves to the file, or to why it could not be written.
+        let Some((kind, quality)) = canvas else { return self.spawn(Job::encode(image, format)) };
         let (pending, resolver) = Pending::new();
-        let Some((kind, quality)) = canvas else {
-            let job = self.spawn(Job::encode(image, format));
-            wasm_bindgen_futures::spawn_local(async move {
-                let unwritten = || Error::invalid(format!("the image could not be encoded as {format}"));
-                resolver.resolve(job.await.and_then(|file| if file.is_empty() { Err(unwritten()) } else { Ok(file) }));
-            });
-            return pending;
-        };
         let blob = Canvas2d::new(image.size)
             .ok_or_else(|| JsValue::from_str("no 2D canvas"))
             .and_then(|canvas| canvas.put(image).and_then(|()| canvas.blob(kind, quality)));
@@ -522,18 +517,83 @@ impl Host for Browser {
     }
 }
 
+/// How long a fetch waits for its server to say more, first its answer and then each piece of the
+/// body, before it fails. A server that goes silent would otherwise hold one of a tiling's few
+/// fetches for good. What fetched it tries again, as after any failure.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most bytes read from a server that answered a request for a byte range with the whole file.
+/// Such a file is read as far as the range's end. A larger one is an archive, and reading that far
+/// into it for every piece would take the page's memory and its connection.
+const WHOLE: u64 = 64 << 20;
+
+/// Aborts its fetch when dropped, which every way out of [`fetched`] does: a fetch that failed, went
+/// silent, or has the bytes it wanted stops downloading.
+struct Stop(web_sys::AbortController);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How long a fetch's server has said nothing. One timer watches it for the whole fetch: it is set
+/// again only when it fires after the server was heard from since, so a body of any number of
+/// pieces sets a timer every [`PATIENCE`], not one a piece. The silence is measured by the clock,
+/// since a sleep may end early.
+struct Silence {
+    heard: web_time::Instant,
+    late: crate::time::Sleep,
+}
+
+impl Silence {
+    fn new() -> Silence {
+        Silence { heard: web_time::Instant::now(), late: crate::time::sleep(PATIENCE) }
+    }
+
+    /// Awaits `promise`, by which the server says more. `None` once it has said nothing for
+    /// [`PATIENCE`].
+    async fn awaits(&mut self, promise: js_sys::Promise) -> Option<Result<JsValue, JsValue>> {
+        let mut answer = wasm_bindgen_futures::JsFuture::from(promise);
+        let answered = std::future::poll_fn(|context| {
+            if let std::task::Poll::Ready(answer) = std::pin::Pin::new(&mut answer).poll(context) {
+                return std::task::Poll::Ready(Some(answer));
+            }
+            // The timer fires a patience after it was set, which is not yet one of silence if the
+            // server was heard from since. It is then set for the rest.
+            while std::pin::Pin::new(&mut self.late).poll(context).is_ready() {
+                let silent = self.heard.elapsed();
+                if silent >= PATIENCE {
+                    return std::task::Poll::Ready(None);
+                }
+                self.late = crate::time::sleep(PATIENCE.saturating_sub(silent));
+            }
+            std::task::Poll::Pending
+        })
+        .await;
+        self.heard = web_time::Instant::now();
+        answered
+    }
+}
+
 /// Fetches the bytes of `request`. Returns no bytes on status 204 or 404. When a server ignores the
-/// requested range and sends every byte, slices out the range.
+/// requested range and sends the whole file, keeps only the range and stops reading at its end,
+/// unless that lies past [`WHOLE`]. Fails once the server is silent for [`PATIENCE`], before its
+/// answer or within the body.
 async fn fetched(request: &Request) -> crate::Result<Vec<u8>> {
     let failed = |what: &str| Error::Io(format!("{} could not be read: {what}", request.url).into());
+    let thrown = |error: JsValue| failed(&format!("{error:?}"));
+    let silent = || failed(&format!("its server was silent for {} seconds", PATIENCE.as_secs()));
     let init = web_sys::RequestInit::new();
-    let headers = web_sys::Headers::new().map_err(|e| failed(&format!("{e:?}")))?;
+    let stop = Stop(web_sys::AbortController::new().map_err(thrown)?);
+    init.set_signal(Some(&stop.0.signal()));
+    let headers = web_sys::Headers::new().map_err(thrown)?;
     if let Some(range) = &request.range {
         let value = format!("bytes={}-{}", range.start, range.end.saturating_sub(1));
-        headers.set("Range", &value).map_err(|e| failed(&format!("{e:?}")))?;
+        headers.set("Range", &value).map_err(thrown)?;
     }
     init.set_headers(&headers);
-    let fetch = web_sys::Request::new_with_str_and_init(&request.url, &init).map_err(|e| failed(&format!("{e:?}")))?;
+    let fetch = web_sys::Request::new_with_str_and_init(&request.url, &init).map_err(thrown)?;
     // Use the window's fetch, or the worker's.
     let global = js_sys::global();
     let promise = match (global.dyn_ref::<web_sys::Window>(), global.dyn_ref::<web_sys::WorkerGlobalScope>()) {
@@ -541,21 +601,42 @@ async fn fetched(request: &Request) -> crate::Result<Vec<u8>> {
         (None, Some(worker)) => worker.fetch_with_request(&fetch),
         (None, None) => return Err(failed("no fetch in this context")),
     };
-    let response = wasm_bindgen_futures::JsFuture::from(promise).await.map_err(|e| failed(&format!("{e:?}")))?;
+    let mut silence = Silence::new();
+    let response = silence.awaits(promise).await.ok_or_else(silent)?.map_err(thrown)?;
     let response: web_sys::Response = response.dyn_into().map_err(|_| failed("not a response"))?;
     match response.status() {
         200 | 206 => {}
         204 | 404 => return Ok(Vec::new()),
         status => return Err(failed(&format!("HTTP status {status}"))),
     }
-    let body = response.array_buffer().map_err(|e| failed(&format!("{e:?}")))?;
-    let body = wasm_bindgen_futures::JsFuture::from(body).await.map_err(|e| failed(&format!("{e:?}")))?;
-    let mut bytes = js_sys::Uint8Array::new(&body).to_vec();
-    if response.status() == 200
-        && let Some(range) = &request.range
-    {
-        let end = (range.end as usize).min(bytes.len());
-        bytes = bytes.get(range.start as usize..end).map(<[u8]>::to_vec).unwrap_or_default();
+    let length = response.headers().get("Content-Length").ok().flatten().and_then(|length| length.parse::<u64>().ok());
+    // The bytes to keep: all of them, or the range of a server that sent the whole file anyway.
+    let kept = request.range.clone().filter(|_| response.status() == 200).unwrap_or(0..u64::MAX);
+    // A file of a known length is judged whole, so every piece of an archive too large fails
+    // alike. One of an unknown length is judged by how far into it the range lies.
+    if kept.end != u64::MAX && length.unwrap_or(kept.end) > WHOLE {
+        return Err(failed("its server ignores byte ranges, and the file is too large to read for every piece"));
+    }
+    let Some(body) = response.body() else { return Ok(Vec::new()) };
+    let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+    // The length is a hint: a compressed body's is of its compressed bytes.
+    let room = length.unwrap_or(0).min(kept.end.saturating_sub(kept.start)).min(WHOLE);
+    let mut bytes = Vec::with_capacity(room as usize);
+    // How many of the body's bytes have arrived. Reading stops at the end of those kept.
+    let mut at = 0;
+    while at < kept.end {
+        let read = silence.awaits(reader.read()).await.ok_or_else(silent)?.map_err(thrown)?;
+        // The last read has no chunk.
+        let chunk = js_sys::Reflect::get(&read, &"value".into()).map_err(thrown)?;
+        let Ok(chunk) = chunk.dyn_into::<js_sys::Uint8Array>() else { break };
+        let length = u64::from(chunk.length());
+        let part = kept.start.saturating_sub(at).min(length) as u32..(kept.end - at).min(length) as u32;
+        if !part.is_empty() {
+            let filled = bytes.len();
+            bytes.resize(filled + part.len(), 0);
+            chunk.subarray(part.start, part.end).copy_to(&mut bytes[filled..]);
+        }
+        at += length;
     }
     Ok(bytes)
 }

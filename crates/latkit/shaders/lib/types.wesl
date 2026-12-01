@@ -372,6 +372,9 @@ const TURNS: u32 = 4096u;
 const STROKE_BLENDED: u32 = 262144u;
 const BLEND_FROM_ROW: u32 = 524288u;
 const BLEND_TO_ROW: u32 = 1048576u;
+// A mark's glow: a row word holds each row's opacity, and the glow has a tint of its own.
+const GLOW_OPACITY_ROW: u32 = 2097152u;
+const GLOW_TINT: u32 = 4194304u;
 // A label word holds each row's place. Otherwise the four bits from `LABEL_PLACE_SHIFT` hold the
 // place of every row, as a number from 1 to 8 in `Place`'s order, or 0 for none.
 const LABEL_PLACED_BY_ROW: u32 = 8192u;
@@ -744,6 +747,11 @@ struct Mark {
     // the change starts and ends, or the row words that hold each row's.
     blend_from: u32,
     blend_to: u32,
+    // The mark's glow (see `lib/glow.wesl`): how far it reaches in CSS pixels, its opacity or the
+    // row word that holds each row's (`GLOW_OPACITY_ROW`), and its tint (`GLOW_TINT`).
+    glow_radius: f32,
+    glow_opacity: u32,
+    glow_color: u32,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
     // `lib/along.wesl`). The copy a marker's draw binds describes that marker first.
     markers: array<vec4u, 8>,

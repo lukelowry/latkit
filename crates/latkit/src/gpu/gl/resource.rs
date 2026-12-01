@@ -18,7 +18,9 @@ type Mapping = (Range<u64>, wgpu::MapMode, Rc<Vec<u8>>);
 pub(super) struct BufferData {
     pub(super) gl: Gl,
     state: Weak<State>,
-    pub(super) raw: WebGlBuffer,
+    /// The buffer, or none when the context was lost before it was made. A lost context makes no
+    /// objects and ignores every call, so a buffer without one is used as any other and does nothing.
+    pub(super) raw: Option<WebGlBuffer>,
     pub(super) size: u64,
     mapped: RefCell<Option<Mapping>>,
     generation: Cell<u64>,
@@ -29,14 +31,14 @@ pub(super) struct BufferData {
 impl Buffer {
     pub(super) fn new(state: &Rc<State>, desc: &wgpu::BufferDescriptor<'_>) -> Self {
         let gl = &state.gl;
-        let raw = gl.create_buffer().expect("WebGL buffer allocation");
+        let raw = gl.create_buffer();
         // WebGL permanently classifies a buffer at its first binding. Index buffers must
         // enter the element class before COPY_WRITE_BUFFER is used to allocate or fill them.
         if desc.usage.contains(wgpu::BufferUsages::INDEX) {
-            gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&raw));
+            gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, raw.as_ref());
             gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, None);
         }
-        gl.bind_buffer(Gl::COPY_WRITE_BUFFER, Some(&raw));
+        gl.bind_buffer(Gl::COPY_WRITE_BUFFER, raw.as_ref());
         // Firefox stalls reading back a buffer not made for reading.
         let read = desc.usage.contains(wgpu::BufferUsages::MAP_READ);
         gl.buffer_data_with_f64(
@@ -59,7 +61,7 @@ impl Buffer {
     }
     pub(super) fn write(&self, offset: u64, bytes: &[u8]) {
         assert!(!self.0.destroyed.get() && offset + bytes.len() as u64 <= self.0.size);
-        self.0.gl.bind_buffer(Gl::COPY_WRITE_BUFFER, Some(&self.0.raw));
+        self.0.gl.bind_buffer(Gl::COPY_WRITE_BUFFER, self.0.raw.as_ref());
         self.renew(Gl::COPY_WRITE_BUFFER);
         self.0.gl.buffer_sub_data_with_f64_and_u8_array(Gl::COPY_WRITE_BUFFER, offset as f64, bytes);
     }
@@ -93,7 +95,7 @@ impl Buffer {
 }
 impl Drop for BufferData {
     fn drop(&mut self) {
-        self.gl.delete_buffer(Some(&self.raw));
+        self.gl.delete_buffer(self.raw.as_ref());
     }
 }
 
@@ -101,7 +103,7 @@ impl Buffer {
     /// Copies bytes `range` of the buffer, which the GPU finished writing.
     fn read(&self, state: &State, range: &Range<u64>) -> Vec<u8> {
         let mut bytes = vec![0; (range.end - range.start) as usize];
-        state.gl.bind_buffer(Gl::COPY_READ_BUFFER, Some(&self.0.raw));
+        state.gl.bind_buffer(Gl::COPY_READ_BUFFER, self.0.raw.as_ref());
         state.gl.get_buffer_sub_data_with_f64_and_u8_array(Gl::COPY_READ_BUFFER, range.start as f64, &mut bytes);
         bytes
     }
@@ -157,7 +159,7 @@ impl BufferInterface for Buffer {
     fn destroy(&self) {
         self.unmap();
         self.0.destroyed.set(true);
-        self.0.gl.delete_buffer(Some(&self.0.raw));
+        self.0.gl.delete_buffer(self.0.raw.as_ref());
     }
 }
 #[derive(Debug)]
@@ -216,6 +218,7 @@ impl Format {
     pub(super) fn new(format: wgpu::TextureFormat) -> Self {
         let (internal, external, ty, bytes, integer, depth) = match format {
             wgpu::TextureFormat::Rgba8Unorm => (Gl::RGBA8, Gl::RGBA, Gl::UNSIGNED_BYTE, 4, false, false),
+            wgpu::TextureFormat::Rgba8UnormSrgb => (Gl::SRGB8_ALPHA8, Gl::RGBA, Gl::UNSIGNED_BYTE, 4, false, false),
             wgpu::TextureFormat::R8Unorm => (Gl::R8, Gl::RED, Gl::UNSIGNED_BYTE, 1, false, false),
             wgpu::TextureFormat::R32Uint => (Gl::R32UI, Gl::RED_INTEGER, Gl::UNSIGNED_INT, 4, true, false),
             wgpu::TextureFormat::Rgba32Uint => (Gl::RGBA32UI, Gl::RGBA_INTEGER, Gl::UNSIGNED_INT, 16, true, false),
@@ -253,8 +256,9 @@ impl Texture {
         let (raw, renderbuffer) = if desc.sample_count > 1 {
             assert_eq!(desc.size.depth_or_array_layers, 1);
             assert_eq!(target, Gl::TEXTURE_2D);
-            let rb = gl.create_renderbuffer().expect("renderbuffer allocation");
-            gl.bind_renderbuffer(Gl::RENDERBUFFER, Some(&rb));
+            // On a lost context neither is made (see `BufferData::raw`).
+            let rb = gl.create_renderbuffer();
+            gl.bind_renderbuffer(Gl::RENDERBUFFER, rb.as_ref());
             gl.renderbuffer_storage_multisample(
                 Gl::RENDERBUFFER,
                 desc.sample_count as i32,
@@ -262,10 +266,10 @@ impl Texture {
                 desc.size.width as i32,
                 desc.size.height as i32,
             );
-            (None, Some(rb))
+            (None, rb)
         } else {
-            let raw = gl.create_texture().expect("texture allocation");
-            gl.bind_texture(target, Some(&raw));
+            let raw = gl.create_texture();
+            gl.bind_texture(target, raw.as_ref());
             if target == Gl::TEXTURE_2D_ARRAY {
                 gl.tex_storage_3d(
                     target,
@@ -288,7 +292,7 @@ impl Texture {
             gl.tex_parameteri(target, Gl::TEXTURE_MAG_FILTER, Gl::NEAREST as i32);
             gl.tex_parameteri(target, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
             gl.tex_parameteri(target, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
-            (Some(raw), None)
+            (raw, None)
         };
         Self(Rc::new(TextureData {
             gl: gl.clone(),
@@ -345,11 +349,12 @@ pub(super) struct Sampler(pub(super) Rc<SamplerData>);
 #[derive(Debug)]
 pub(super) struct SamplerData {
     pub(super) gl: Gl,
-    pub(super) raw: WebGlSampler,
+    /// The sampler, or none when the context was lost before it was made (see `BufferData::raw`).
+    pub(super) raw: Option<WebGlSampler>,
 }
 impl Sampler {
     pub(super) fn new(gl: &Gl, desc: &wgpu::SamplerDescriptor<'_>) -> Self {
-        let raw = gl.create_sampler().expect("sampler allocation");
+        let Some(raw) = gl.create_sampler() else { return Self(Rc::new(SamplerData { gl: gl.clone(), raw: None })) };
         let filter = |f| if f == wgpu::FilterMode::Linear { Gl::LINEAR } else { Gl::NEAREST };
         let wrap = |a| match a {
             wgpu::AddressMode::Repeat => Gl::REPEAT,
@@ -379,13 +384,13 @@ impl Sampler {
             gl.sampler_parameteri(&raw, Gl::TEXTURE_COMPARE_MODE, Gl::COMPARE_REF_TO_TEXTURE as i32);
             gl.sampler_parameteri(&raw, Gl::TEXTURE_COMPARE_FUNC, super::command::comparison(compare) as i32);
         }
-        Self(Rc::new(SamplerData { gl: gl.clone(), raw }))
+        Self(Rc::new(SamplerData { gl: gl.clone(), raw: Some(raw) }))
     }
 }
 impl SamplerInterface for Sampler {}
 impl Drop for SamplerData {
     fn drop(&mut self) {
-        self.gl.delete_sampler(Some(&self.raw));
+        self.gl.delete_sampler(self.raw.as_ref());
     }
 }
 

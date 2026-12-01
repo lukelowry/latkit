@@ -1217,6 +1217,10 @@ Rows drawn as markers: points of a map, nodes of a graph.
 **`vertices`**`: string |` [`TableInput`](#tableinput) [¶](#vertices-vertices){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
 
+{#vertices-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#vertices-glow){.headerlink}
+: Soft light outside the row's outline.
+
 {#vertices-position .member}
 **`position`**`?: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] | null` [¶](#vertices-position){.headerlink}
 : Each row's x and y. Rows without a position are placed by the point field `geometry` names. The
@@ -1270,6 +1274,10 @@ row can instead stand as a pole on its own vertex, or join many vertices as a ne
 {#edges-edges .member}
 **`edges`**`: string |` [`TableInput`](#tableinput) [¶](#edges-edges){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
+
+{#edges-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#edges-glow){.headerlink}
+: Soft light outside the row's outline.
 
 {#edges-ends .member}
 **`ends`**`?: [from: string, to: string] | null` [¶](#edges-ends){.headerlink}
@@ -1344,6 +1352,10 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 {#lines-lines .member}
 **`lines`**`: string |` [`TableInput`](#tableinput) [¶](#lines-lines){.headerlink}
 : A scene-local table name or an external `[dataset, table]` pair.
+
+{#lines-glow .member}
+**`glow`**`?:` [`Glow`](#glow) `| null` [¶](#lines-glow){.headerlink}
+: Soft light outside the row's outline.
 
 {#lines-geometry .member}
 **`geometry`**`?: string | null` [¶](#lines-geometry){.headerlink}
@@ -1532,6 +1544,31 @@ A marker's outline.
 {#shape-diamond .member}
 **`'diamond'`** [¶](#shape-diamond){.headerlink}
 : A diamond.
+
+(glow)=
+
+### `Glow`
+
+{.signature}
+`interface Glow`
+
+Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
+block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
+draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
+mark with a shade or with another marker.
+
+{#glow-radius .member}
+**`radius`**`: number` [¶](#glow-radius){.headerlink}
+: Extent beyond the outline in CSS pixels, from 0 to 64.
+
+{#glow-opacity .member}
+**`opacity`**`?:` [`ExprInput`](#exprinput) [¶](#glow-opacity){.headerlink}
+: Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.
+  Defaults to 0.25.
+
+{#glow-color .member}
+**`color`**`?:` [`Color`](#color) `| null` [¶](#glow-color){.headerlink}
+: Tint. When omitted, inherits the row's rendered color.
 
 (shade)=
 
@@ -2568,11 +2605,20 @@ A failure as JSON, in the same form as the npm package's [`LatkitError`](#latkit
 
 {#failure-message .member}
 **`message`**`: string` [¶](#failure-message){.headerlink}
-: A description of what failed.
+: A description of what failed, starting with the path of an invalid input.
+
+{#failure-reason .member}
+**`reason`**`: string` [¶](#failure-reason){.headerlink}
+: Why it failed, without the path or the kind of failure: what to show beside the input at `path`.
 
 {#failure-path .member}
 **`path`**`?: string` [¶](#failure-path){.headerlink}
 : For `invalid` failures, the path of the invalid input, such as `marks[2].color`.
+
+{#failure-steps .member}
+**`steps`**`?: (string | number)[]` [¶](#failure-steps){.headerlink}
+: For `invalid` failures, the path as its steps, each a name or an index into a list, such as
+  `["marks", 2, "color"]`.
 
 (phase)=
 

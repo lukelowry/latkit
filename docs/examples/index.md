@@ -63,12 +63,15 @@ From a checkout, run `cargo xtask examples --open` and choose an example.
 | Example               | What to try                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------------ |
 | Hawaiʻi one-line      | Zoom into a circuit, inspect the drafting paths, or toggle device symbols and bus numbers. |
+| One-line editor       | Place busbars, connect circuits, and attach equipment on a 69/138 kV drawing.              |
 | One-line              | Toggle breakers and flow animation on a generated schematic.                               |
 | Power grids           | Explore synthetic cases on a map or globe.                                                 |
 | Bus voltage monitor   | Zoom in on the voltage dip at John Day.                                                    |
 | Setpoint and response | Compare a step command with the output on the same time axis.                              |
 | Soft body             | Inspect the Stanford bunny mesh as it deforms.                                             |
 | Orbits                | Move the pointer through the galaxy to magnify nearby bodies.                              |
+
+In **One-line editor**, choose **New drawing** to start a blank sheet. Place a 69 kV bus and a 138 kV bus, then use **Connect buses** to draw between them. The circuit takes a transformer at the voltage change. **Undo** reverses one edit, including a complete drag.
 
 [Browser example source](https://github.com/lukelowry/latkit/tree/develop/npm/examples).
 

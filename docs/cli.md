@@ -101,4 +101,11 @@ Exit codes are 0 for success, 1 for failure, and 2 for a usage error. Errors pri
 message starts with the path to the invalid part, such as `frames[3].patch.grid[0].Bus.x`. When an
 output cannot be written, the message names it. `--diagnostics json` writes one JSON object per
 line to stderr, `{ type, detail }`. The `type` is `progress` after each frame, `stats` when done,
-or `error` with its `code`, `message`, `path`, and `source`.
+`rows` after a query, with the `rows` it wrote and the `total` that passed its filter, or `error`
+with its `code`, `message`, `path`, and `source`. An error also has its `reason`, the message
+without the path, and its `steps`, the path as a list such as `["frames", 3, "patch"]`. A usage
+error is an `error` too, with code `invalid` and the argument at fault as its path, such as
+`--size`.
+
+An option that would change nothing is a usage error: `--quality` without a JPEG output,
+`--bitrate` without an MP4 output, and `--rate` without a span.

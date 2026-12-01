@@ -567,6 +567,17 @@
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
             },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
+            },
             "position": {
               "type": [
                 "array",
@@ -647,6 +658,35 @@
       ],
       "unevaluatedProperties": false,
       "description": "Rows drawn as markers: points of a map, nodes of a graph."
+    },
+    "Glow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "radius": {
+          "type": "number",
+          "format": "float",
+          "description": "Extent beyond the outline in CSS pixels, from 0 to 64.",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "opacity": {
+          "$ref": "#/$defs/Expr",
+          "description": "Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.\nDefaults to 0.25."
+        },
+        "color": {
+          "description": "Tint. When omitted, inherits the row's rendered color.",
+          "tsType": "Color",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "radius"
+      ],
+      "description": "Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a\nblock, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot\ndraw is left out, and listed in the scene's failures: one with a radius out of range, or on a\nmark with a shade or with another marker."
     },
     "Expr": {
       "$ref": "#/$defs/ExprNode",
@@ -2422,6 +2462,17 @@
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
             },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
+            },
             "ends": {
               "type": [
                 "array",
@@ -2671,6 +2722,17 @@
               ],
               "description": "A scene-local table name or an external `[dataset, table]` pair.",
               "tsType": "string | TableInput"
+            },
+            "glow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Glow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Soft light outside the row's outline."
             },
             "geometry": {
               "type": [
@@ -5297,17 +5359,37 @@
           ]
         },
         "message": {
-          "description": "A description of what failed.",
+          "description": "A description of what failed, starting with the path of an invalid input.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why it failed, without the path or the kind of failure: what to show beside the input at `path`.",
           "type": "string"
         },
         "path": {
           "description": "For `invalid` failures, the path of the invalid input, such as `marks[2].color`.",
           "type": "string"
+        },
+        "steps": {
+          "description": "For `invalid` failures, the path as its steps, each a name or an index into a list, such as `[\"marks\", 2, \"color\"]`.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          }
         }
       },
       "required": [
         "code",
-        "message"
+        "message",
+        "reason"
       ]
     },
     "Stats": {

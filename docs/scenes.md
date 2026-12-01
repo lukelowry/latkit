@@ -77,6 +77,21 @@ when(selected()).then('#ffb000').otherwise('#8392a5'); // highlight selected row
 
 Use `units()` for dimensions that scale with zoom. Plain numbers specify CSS pixels. The [expression reference](reference/api.md#expressions) lists the builders, operators and colormaps.
 
+## Mark glow
+
+Vertices, edges, and lines accept `glow`. Set a radius in CSS pixels (0 to 64) and an opacity expression to highlight rows. Glow inherits the rendered row color unless you set a tint.
+
+```ts
+const branches = {
+  edges: grid.table('Branch'),
+  ends: ['from', 'to'],
+  width: 1,
+  glow: { radius: 6, color: '#ffad42', opacity: '$loading' },
+};
+```
+
+A missing or zero opacity turns off the light for that row. Glow follows unshaded strokes, circles, rectangles, rounded rectangles, and blocks. A glow its mark cannot draw is left out and listed in the view's `failures`, and the mark draws without it. Dash gaps stay clear. Pointer hits follow the original geometry. Large radii cover more pixels, especially where many rows overlap.
+
 ## Custom shaders
 
 Use `shade` to change a mark's pixel color, or `marker.wgsl` to draw a custom vertex symbol. Both take WGSL source and up to eight per-row inputs. The shade below brightens branches near the pointer.

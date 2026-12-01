@@ -17,7 +17,7 @@ import package::lib::types::{
     BLEND_TO_ROW,
 };
 import package::lib::bind::{mark, word};
-import package::lib::state::row_at;
+import package::lib::state::{row_at, uniform_or_row_word};
 import package::lib::mark::px_per_length;
 import package::lib::screen::ScreenStroke;
 
@@ -29,14 +29,6 @@ struct Along {
     at: f32,
     half: f32,
     size: f32,
-}
-
-// `stored`, or where `from_row` says, the word of row `row` that it names.
-fn along_word(stored: u32, row: u32, from_row: bool) -> u32 {
-    if from_row {
-        return word(row_at(row) + stored);
-    }
-    return stored;
 }
 
 // The distances along that a fraction of segment `s`'s path runs between, in the unit its distances
@@ -56,8 +48,8 @@ fn blend_on(s: ScreenStroke) -> vec2f {
     if (mark.flags & STROKE_BLENDED) == 0u {
         return vec2f(0.5, 1.0);
     }
-    let starts = bitcast<f32>(along_word(mark.blend_from, s.row, (mark.flags & BLEND_FROM_ROW) != 0u));
-    let ends = bitcast<f32>(along_word(mark.blend_to, s.row, (mark.flags & BLEND_TO_ROW) != 0u));
+    let starts = bitcast<f32>(uniform_or_row_word(mark.blend_from, s.row, (mark.flags & BLEND_FROM_ROW) != 0u));
+    let ends = bitcast<f32>(uniform_or_row_word(mark.blend_to, s.row, (mark.flags & BLEND_TO_ROW) != 0u));
     let range = along_range(s);
     let span = max(s.along.y - s.along.x, 1e-12);
     let change = (range.x + clamp(vec2f(starts, ends), vec2f(0.0), vec2f(1.0)) * (range.y - range.x) - s.along.x) / span;
@@ -96,13 +88,13 @@ fn along(k: u32, s: ScreenStroke) -> Along {
     }
     let scale = pixels / span;
     let units = px_per_length();
-    let given = bitcast<f32>(along_word(placed.w, s.row, (flags & ALONG_SIZE_ROW) != 0u));
+    let given = bitcast<f32>(uniform_or_row_word(placed.w, s.row, (flags & ALONG_SIZE_ROW) != 0u));
     let bounds = bitcast<vec2f>(mark.markers[2u * k + 1u].yz);
     let size = clamp(select(given, given * units, (flags & ALONG_SIZE_UNITS) != 0u), bounds.x, bounds.y);
-    let moved = bitcast<f32>(along_word(placed.z, s.row, (flags & ALONG_OFFSET_ROW) != 0u));
+    let moved = bitcast<f32>(uniform_or_row_word(placed.z, s.row, (flags & ALONG_OFFSET_ROW) != 0u));
     let offset = moved * select(1.0, units, (flags & ALONG_OFFSET_UNITS) != 0u) / scale;
     let half = 0.5 * size / scale;
-    let fraction = bitcast<f32>(along_word(placed.y, s.row, (flags & ALONG_AT_ROW) != 0u));
+    let fraction = bitcast<f32>(uniform_or_row_word(placed.y, s.row, (flags & ALONG_AT_ROW) != 0u));
     let starts = (flags & ALONG_START) != 0u;
     let ends = (flags & ALONG_END) != 0u;
     let single = s.first & s.last;

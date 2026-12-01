@@ -11,16 +11,17 @@ import package::lib::types::{
     SYMBOL_MARGIN, SYMBOL_SPREAD, MISSING_COLOR, ALONG_COLOR_ROW, ALONG_COLOR_OWN,
 };
 import package::lib::bind::{frame, mark, eye, ramp, program, focused, word};
-import package::lib::along::{along, along_word, blend_on, blend_weight};
+import package::lib::along::{along, blend_on, blend_weight};
 import package::lib::focus::focus_of;
 import package::lib::points::{shown_point, Point};
 import package::lib::drawn::drawn_instance;
-import package::lib::state::{packed_inputs, extra_at};
+import package::lib::state::{packed_inputs, extra_at, uniform_or_row_word};
 import package::lib::mark::{px_per_length, fringe};
 import package::lib::hooks::{MarkerColor, MarkerFragment};
 import package::lib::shade::shade_fragment;
 import package::lib::project::{to_clip, nearer, culled, world, clip_of, to_screen};
 import package::lib::screen::{ScreenPoint, screen_point, point_reach, draw_record, read_stroke};
+import package::lib::glow::{glow_strength, exterior_glow};
 import package::lib::marker::{gauge, pie, filled, outline_distance, status_ring, glow, premultiplied};
 import package::lib::color::{output, OPAQUE};
 
@@ -40,6 +41,11 @@ override TURNED: bool = false;
 @if(!custom)
 override ALONG: bool = false;
 
+@if(!focused && !custom && !shaded)
+override GLOW: bool = false;
+@if(focused || custom || shaded)
+const GLOW: bool = false;
+
 struct Varyings {
     // Invariant, so the opaque pass and the other draws compute the same depth.
     @invariant @builtin(position) clip: vec4f,
@@ -50,7 +56,7 @@ struct Varyings {
     // `turn_of`): (1, 0) for a mark that turns none.
     @location(3) @interpolate(flat) shape: vec4f,
     @location(4) @interpolate(flat) status: vec4f,
-    // The row's focus bits, which choose the focus draw's glow.
+    // Focus bits in the lit draw, or the row's glow strength as float bits in an enabled rows draw.
     @location(5) @interpolate(flat) focus: u32,
     // For a marker on a stroke (`ALONG`): the second of the two colors it is painted in, as `color`
     // then holds the first, then where one gives way to the other on its segment (see `blend_on`),
@@ -123,7 +129,7 @@ fn on_stroke(corner: u32, instance: u32) -> Varyings {
     // A color of its own, whole, which fades as its row does. Without one it takes its stroke's
     // color pixel by pixel along the path, so a change of color runs through it: the stroke's two
     // colors, and where one gives way to the other.
-    let given = along_word(mark.markers[1].x, s.row, (flags & ALONG_COLOR_ROW) != 0u);
+    let given = uniform_or_row_word(mark.markers[1].x, s.row, (flags & ALONG_COLOR_ROW) != 0u);
     let own = unpack4x8unorm(given);
     let owned = ((flags & ALONG_COLOR_OWN) != 0u) & (given != MISSING_COLOR);
     let whole = vec4f(own.rgb, own.a * mix(s.color_a.a, s.color_b.a, on.at));
@@ -165,6 +171,19 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         extent = vec2f(length(extent));
         out.shape = vec4f(out.shape.xy, turn_of(at));
     }
+    out.focus = p.focus;
+    // The ordinary and focus programs can share this flat varying.
+    if GLOW {
+        let strength = glow_strength(p.row);
+        out.focus = bitcast<u32>(strength);
+        if strength * p.color.a > 0.0 {
+            // The glow extends from the outline, including on a rotated box.
+            let outer = max(p.half, vec2f(0.5)) + fringe();
+            let turned = abs(out.shape.zw);
+            let box = select(outer, vec2f(dot(turned, outer), dot(turned.yx, outer)), TURNED);
+            extent = max(extent, box + mark.glow_radius);
+        }
+    }
     let quad = vec2f(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
     // Every corner shares the marker's depth, so their w is 1.
     out.clip = nearer(to_clip(p.center + quad * extent, vec4f(0.0, 0.0, p.depth, 1.0)));
@@ -172,7 +191,6 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     out.row = p.row;
     out.color = p.color;
     out.status = p.status;
-    out.focus = p.focus;
     return out;
 }
 
@@ -259,8 +277,10 @@ fn colored(v: Varyings) -> MarkerColor {
 @if(!focused)
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
-    let c = premultiplied(colored(v));
-    if (mark.draw == DRAW_OPAQUE) & (c.a < OPAQUE) {
+    let m = colored(v);
+    var c = premultiplied(m);
+    if GLOW { c = exterior_glow(c, m.distance, v.color, bitcast<f32>(v.focus)); }
+    if !GLOW & (mark.draw == DRAW_OPAQUE) & (c.a < OPAQUE) {
         discard;
     }
     return output(c);

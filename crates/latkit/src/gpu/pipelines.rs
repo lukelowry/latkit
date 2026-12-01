@@ -157,8 +157,10 @@ impl Options {
     pub(crate) const HALO: Options = Options(8);
     pub(crate) const ALONG: Options = Options(16);
 
+    pub(crate) const GLOW: Options = Options(32);
+
     /// Each option's constant, in the order of its bit.
-    const NAMES: [&'static str; 5] = ["MEET", "TURNED", "LABEL_PLACED", "HALO", "ALONG"];
+    const NAMES: [&'static str; 6] = ["MEET", "TURNED", "LABEL_PLACED", "HALO", "ALONG", "GLOW"];
 
     /// These options, or none unless `on`.
     #[must_use]

@@ -1103,6 +1103,13 @@ impl Canvas {
     pub fn css_size(&self) -> [f32; 2] {
         self.0.borrow().measure().map_or([0.0; 2], |(size, ratio)| size.map(|side| side as f32 / ratio))
     }
+
+    /// The canvas's pixels per CSS pixel: the device's for a `<canvas>` element, and the one an
+    /// `OffscreenCanvas` was given. A picture at this scale is as sharp as the canvas. 1 while it
+    /// has no box.
+    pub fn pixel_ratio(&self) -> f32 {
+        self.0.borrow().measure().map_or(1.0, |(_, ratio)| ratio)
+    }
 }
 
 impl Painted {

@@ -134,10 +134,8 @@
         "required": false,
         "many": false,
         "global": false,
-        "help": "JPEG quality, from 1 (smallest) to 100 (sharpest)",
-        "defaults": [
-          "90"
-        ],
+        "help": "JPEG quality, from 1 (smallest) to 100 (sharpest). Defaults to 90",
+        "defaults": [],
         "values": []
       },
       {
@@ -464,10 +462,8 @@
         "required": false,
         "many": false,
         "global": false,
-        "help": "JPEG quality, from 1 (smallest) to 100 (sharpest)",
-        "defaults": [
-          "90"
-        ],
+        "help": "JPEG quality, from 1 (smallest) to 100 (sharpest). Defaults to 90",
+        "defaults": [],
         "values": []
       },
       {

@@ -43,7 +43,6 @@ const SHADOW = `fn marker(f: MarkerFragment) -> MarkerColor {
 }`;
 
 export default page({
-  title: 'Soft body',
   inspect: false,
   settings: { paint: choice('Color', { Speed: 'speed', Stress: 'stress' }, { key: 'c' }) },
 

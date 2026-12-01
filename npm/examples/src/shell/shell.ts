@@ -4,20 +4,19 @@
  * It runs the page's frames and timeline, and gives every page an inspector, a performance readout,
  * and picture and video export.
  */
-import {
-  Shot,
-  View,
-  load,
-  type Camera,
-  type Gpu,
-  type Rect,
-  type Row,
-  type Scene,
-  type Value,
-} from 'latkit';
+import { Shot, View, load, type Gpu, type Rect, type Row, type Scene, type Value } from 'latkit';
 import { h } from './dom.js';
-import type { Action, Context, Opened, Page, Setting, Settings } from './page.js';
-import { Timeline, type TimelineOptions } from './timeline.js';
+import type {
+  Action,
+  Context,
+  Opened,
+  Page,
+  Setting,
+  Settings,
+  TimelineOptions,
+  ViewOptions,
+} from './page.js';
+import { Timeline } from './timeline.js';
 
 declare global {
   interface Window {
@@ -54,7 +53,12 @@ export function start(pages: readonly Entry[]): void {
   };
   const toggle = h(
     'button',
-    { type: 'button', class: 'controls-toggle', 'aria-expanded': 'true' },
+    {
+      type: 'button',
+      class: 'controls-toggle',
+      'aria-expanded': 'true',
+      'aria-controls': 'controls',
+    },
     'Controls',
   );
   toggle.addEventListener('click', () => {
@@ -95,7 +99,7 @@ export function start(pages: readonly Entry[]): void {
     try {
       const [{ default: page }] = await Promise.all([entry.load(), load()]);
       if (opened !== opening) return;
-      open = new OpenPage(page, regions, (error) => opened === opening && fail(error));
+      open = new OpenPage(entry, page, regions, (error) => opened === opening && fail(error));
       await open.start();
     } catch (error) {
       if (opened === opening) fail(error);
@@ -131,34 +135,41 @@ type Regions = {
 
 /** An open page, and the context it runs in. */
 class OpenPage implements Context<Record<string, unknown>> {
-  readonly id: string;
   readonly settings: Record<string, unknown> = {};
   readonly #abort = new AbortController();
   readonly signal = this.#abort.signal;
   readonly #views: { view: View; scene: (settings: never) => Scene; region: Rect }[] = [];
   /** The page's steps, run while it is live, and the shell's, run every frame. */
   readonly #steps: ((dt: number) => void)[] = [];
-  readonly #ticks: (() => void)[] = [];
+  readonly #narrow = matchMedia('(max-width: 700px)');
+  readonly #groups = new Map<string, HTMLElement>();
   readonly #keys = new Map<string, () => void>();
   readonly #actions = h('div');
   readonly #panel = h('div');
-  #canvas?: HTMLCanvasElement;
+  readonly canvas: HTMLCanvasElement;
   #timeline?: Timeline;
   #opened?: Opened<Record<string, unknown>>;
   #stepMs = 0;
 
   constructor(
+    private readonly entry: Entry,
     private readonly page: Page,
     private readonly regions: Regions,
     readonly fail: (error: unknown) => void,
   ) {
-    this.id = location.hash.slice(1).split('?')[0] ?? '';
+    this.canvas = h('canvas', { tabindex: 0, 'aria-label': entry.title });
     const given = new URLSearchParams(location.hash.split('?')[1]);
     for (const [name, setting] of Object.entries(page.settings ?? {})) {
       this.settings[name] = valueFrom(setting, given.get(name)) ?? setting.value;
     }
     regions.side.replaceChildren(this.#actions, this.#panel);
-    regions.side.hidden = false;
+    this.#narrow.addEventListener(
+      'change',
+      () => {
+        for (const { view, region } of this.#views) view.region = this.#fitted(region);
+      },
+      { signal: this.signal },
+    );
     this.#controls(page.settings ?? {});
     addEventListener(
       'keydown',
@@ -183,6 +194,8 @@ class OpenPage implements Context<Record<string, unknown>> {
       this.#meter(views[0]);
       this.#export(views[0]);
     }
+    if (this.regions.detail.textContent === 'Loading…') this.regions.detail.textContent = '';
+    if (!this.#steps.length && !this.#timeline) return;
     let last: number | undefined;
     const stop = views[0]?.gpu.on('frame', (now) => {
       const dt = last === undefined ? 0 : Math.min(0.1, (now - last) / 1000);
@@ -194,13 +207,11 @@ class OpenPage implements Context<Record<string, unknown>> {
           this.#stepMs = this.#stepMs * 0.9 + (performance.now() - start) * 0.1;
         }
         this.#timeline?.tick(dt);
-        for (const tick of this.#ticks) tick();
       } catch (error) {
         this.fail(error);
       }
     });
     if (stop) this.signal.addEventListener('abort', stop);
-    if (this.regions.detail.textContent === 'Loading…') this.regions.detail.textContent = '';
   }
 
   close(): void {
@@ -214,18 +225,21 @@ class OpenPage implements Context<Record<string, unknown>> {
 
   // The context a page runs in. Its functions are bound, so a page can destructure them.
 
-  view = async (
-    scene: (settings: never) => Scene,
-    options: { region?: Rect; camera?: Camera; label?: string } = {},
-  ): Promise<View> => {
-    this.#canvas ??= this.regions.main.appendChild(
-      h('canvas', { tabindex: 0, 'aria-label': options.label ?? this.page.title }),
-    );
+  view = async (scene: (settings: never) => Scene, options: ViewOptions = {}): Promise<View> => {
+    this.signal.throwIfAborted();
+    if (!this.canvas.isConnected) {
+      if (options.label) this.canvas.setAttribute('aria-label', options.label);
+      this.regions.main.append(this.canvas);
+    }
     const region = options.region ?? [0, 0, 1, 1];
-    const view = await View.create(this.#canvas, scene(this.settings as never), {
+    const view = await View.create(this.canvas, scene(this.settings as never), {
       region: this.#fitted(region),
       ...(options.camera ? { camera: options.camera } : {}),
     });
+    if (this.signal.aborted) {
+      view.destroy();
+      this.signal.throwIfAborted();
+    }
     view.on('error', (error) =>
       error.code === 'io' ? this.detail(error.message) : this.fail(error),
     );
@@ -236,6 +250,10 @@ class OpenPage implements Context<Record<string, unknown>> {
   };
 
   actions = (title: string, actions: readonly Action[]): void => {
+    this.#group(this.#actions, title).append(this.#buttons(actions));
+  };
+
+  #buttons(actions: readonly Action[]): HTMLElement {
     const row = h('div', { class: 'actions' });
     for (const action of actions) {
       const button = h('button', { type: 'button' }, action.label, ...kbd(action.key));
@@ -247,8 +265,8 @@ class OpenPage implements Context<Record<string, unknown>> {
       if (action.key) this.#keys.set(action.key.toLowerCase(), action.run);
       row.append(button);
     }
-    this.#actions.append(section(title, true, row));
-  };
+    return row;
+  }
 
   timeline = (options: TimelineOptions): Timeline => {
     this.#timeline = new Timeline(
@@ -276,24 +294,29 @@ class OpenPage implements Context<Record<string, unknown>> {
     this.regions.detail.textContent = text;
   };
 
-  credit = (text: string): void => {
-    const line = this.regions.main.querySelector('.credit') ?? h('p', { class: 'credit' });
+  caption = (text: string): void => {
+    const line = this.regions.main.querySelector('.caption') ?? h('p', { class: 'caption' });
     line.textContent = text;
     this.regions.main.append(line);
   };
 
   // What the shell adds to every page.
 
+  #group(parent: HTMLElement, title: string): HTMLElement {
+    let body = this.#groups.get(title);
+    if (!body) {
+      const group = parent.appendChild(section(title, true));
+      body = group.lastElementChild as HTMLElement;
+      this.#groups.set(title, body);
+    }
+    return body;
+  }
+
   /** Shows each setting as a control in its section, and applies changes. */
   #controls(settings: Settings): void {
-    const sections = new Map<string, HTMLElement>();
     for (const [name, setting] of Object.entries(settings)) {
       const title = setting.section ?? 'Settings';
-      let body = sections.get(title);
-      if (!body) {
-        const group = this.#panel.appendChild(section(title, true));
-        sections.set(title, (body = group.lastElementChild as HTMLElement));
-      }
+      const body = this.#group(this.#panel, title);
       const set = (value: unknown) => void this.#change(name, value);
       body.append(this.#control(setting, this.settings[name], set));
     }
@@ -359,7 +382,7 @@ class OpenPage implements Context<Record<string, unknown>> {
     const query = new URLSearchParams();
     for (const [key, setting] of Object.entries(this.page.settings ?? {}))
       if (this.settings[key] !== setting.value) query.set(key, String(this.settings[key]));
-    history.replaceState(null, '', `#${this.id}${query.size ? `?${query}` : ''}`);
+    history.replaceState(null, '', `#${this.entry.id}${query.size ? `?${query}` : ''}`);
     try {
       const after = await this.#opened?.change?.(this.settings, name);
       if (this.signal.aborted) return;
@@ -373,12 +396,13 @@ class OpenPage implements Context<Record<string, unknown>> {
   /** A view's region, with its axes swapped on narrow screens so side-by-side views stack. */
   #fitted(region: Rect): Rect {
     const [x, y, width, height] = region;
-    return matchMedia('(max-width: 700px)').matches ? [y, x, height, width] : region;
+    return this.#narrow.matches ? [y, x, height, width] : region;
   }
 
   /** The Inspect section: the fields of the row under the pointer, or of the last one clicked. */
   #inspector(): void {
-    const title = h('p', { class: 'note' }, 'Hover or click a row.');
+    const prompt = 'Hover or select a row to see its fields.';
+    const title = h('p', { class: 'note' }, prompt);
     const fields = h('dl', { class: 'fields' });
     this.#panel.append(section('Inspect', true, title, fields));
     let pinned: { view: View; row: Row } | undefined;
@@ -403,6 +427,10 @@ class OpenPage implements Context<Record<string, unknown>> {
       view.on('hovered', ({ hit }) => {
         if (hit) read(view, hit.row);
         else if (pinned) read(pinned.view, pinned.row);
+        else {
+          title.textContent = prompt;
+          fields.replaceChildren();
+        }
       });
       view.on('click', ({ hit }) => {
         pinned = { view, row: hit.row };
@@ -428,7 +456,7 @@ class OpenPage implements Context<Record<string, unknown>> {
       'change',
       () => (gpu.budget = { ...gpu.budget, bytes: Number(memory.value) }),
     );
-    this.#panel.append(
+    const group = this.#panel.appendChild(
       section(
         'Performance',
         false,
@@ -438,9 +466,8 @@ class OpenPage implements Context<Record<string, unknown>> {
     );
     let frames = 0;
     let since = performance.now();
-    this.#ticks.push(() => {
+    const sample = (now: number) => {
       frames++;
-      const now = performance.now();
       if (now - since < 500) return;
       const stats = view.stats;
       line.textContent = [
@@ -453,7 +480,19 @@ class OpenPage implements Context<Record<string, unknown>> {
       ].join('\n');
       frames = 0;
       since = now;
-    });
+    };
+    let stop: (() => void) | undefined;
+    group.addEventListener(
+      'toggle',
+      () => {
+        stop?.();
+        since = performance.now();
+        frames = 0;
+        stop = group.open ? gpu.on('frame', sample) : undefined;
+      },
+      { signal: this.signal },
+    );
+    this.signal.addEventListener('abort', () => stop?.());
   }
 
   /** The Export section: a PNG of the canvas, or six seconds of it as MP4. */
@@ -467,10 +506,13 @@ class OpenPage implements Context<Record<string, unknown>> {
     const scale = () => Math.min(2, devicePixelRatio);
     const picture = async () => {
       const image = await Shot.of(view, { scale: scale(), capture: 'now' }).image();
-      const png = await image.encode('png');
-      save('views.png', new Blob([png.slice()], { type: 'image/png' }));
-      status.textContent = `Saved views.png, ${image.width}×${image.height}`;
-      image.destroy();
+      try {
+        const png = await image.encode('png');
+        save('views.png', new Blob([png.slice()], { type: 'image/png' }));
+        status.textContent = `Saved views.png, ${image.width}×${image.height}`;
+      } finally {
+        image.destroy();
+      }
     };
     let recording = false;
     const video = async () => {
@@ -501,22 +543,16 @@ class OpenPage implements Context<Record<string, unknown>> {
       void act().catch(
         (error: unknown) => (status.textContent = `Could not export: ${String(error)}`),
       );
-    const row = h('div', { class: 'actions' });
-    for (const [label, key, act] of [
-      ['Picture', 'x', picture],
-      ['Video', 'v', video],
-    ] as const) {
-      const button = h('button', { type: 'button' }, label, ...kbd(key));
-      button.addEventListener('click', run(act), { signal: this.signal });
-      this.#keys.set(key, run(act));
-      row.append(button);
-    }
+    const row = this.#buttons([
+      { label: 'Picture', key: 'x', run: run(picture) },
+      { label: 'Video', key: 'v', run: run(video) },
+    ]);
     this.#panel.append(section('Export', false, row, status));
   }
 }
 
 /** A collapsible titled group of the side panel. */
-function section(title: string, open: boolean, ...children: Node[]): HTMLElement {
+function section(title: string, open: boolean, ...children: Node[]): HTMLDetailsElement {
   return h(
     'details',
     { class: 'section', open },

@@ -108,7 +108,7 @@ impl Host for Native {
     }
 
     fn spawn(&self, job: Job) -> Pending<Vec<u8>> {
-        self.work(move || Ok(job.run()))
+        self.work(move || job.run())
     }
 
     fn encode(&self, image: &Image, format: ImageFormat) -> Pending<Vec<u8>> {

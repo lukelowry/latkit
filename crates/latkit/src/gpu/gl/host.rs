@@ -91,6 +91,7 @@ impl AdapterInterface for Adapter {
         if !matches!(
             format,
             wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Rgba8UnormSrgb
                 | wgpu::TextureFormat::R8Unorm
                 | wgpu::TextureFormat::R32Uint
                 | wgpu::TextureFormat::Rgba32Uint
@@ -103,7 +104,10 @@ impl AdapterInterface for Adapter {
         }
         let flags = if matches!(
             format,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::R8Unorm | wgpu::TextureFormat::Depth32Float
+            wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Rgba8UnormSrgb
+                | wgpu::TextureFormat::R8Unorm
+                | wgpu::TextureFormat::Depth32Float
         ) {
             wgpu::TextureFormatFeatureFlags::FILTERABLE
                 | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4

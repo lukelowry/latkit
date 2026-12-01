@@ -64,7 +64,7 @@ Controls and menus share the small corner radius. Main regions meet edge to edge
 - Buttons and fields share raised backgrounds and stronger borders. Hover brightens the border and background; keyboard focus has a 2px accent outline. Disabled controls use half opacity.
 - Playback uses a compact button, range, and time readout. On mobile, the range occupies its own row.
 - Legends identify the data scale. Keep simulated data identified where shown.
-- Reuse `src/ui/controls.ts`, `src/ui/style.css`, and the canvas defaults in `src/ui/theme.ts`. Create views through `Stage`, which supplies plot title clearance and responsive panel layout.
+- Declare settings and actions with `src/shell/page.ts`. Create views through the page context so the shell manages responsive regions and cleanup. Shared control styles live in `src/shell/style.css`.
 
 ## Do's and Don'ts
 

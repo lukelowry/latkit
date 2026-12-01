@@ -51,7 +51,6 @@ function signals(n: number) {
 }
 
 export default page({
-  title: 'Telemetry',
   settings: {
     source: choice('Source', { Live: 'live', 'Recorded day': 'day' }),
     count: choice('Signals', { '500': 500, '2,000': 2000, '10,000': 10_000 }, { value: 2000 }),

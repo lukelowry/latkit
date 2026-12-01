@@ -150,14 +150,23 @@ fn turns(degrees: f64) -> f64 {
     degrees.signum() * ((degrees.abs() - 180.0) / 360.0).ceil().max(0.0)
 }
 
+/// The most degrees a piece of the earth spans in longitude and in latitude. Coordinates that span
+/// more are not degrees, as when a file in metres is drawn on the earth, so they are drawn as
+/// given: shaping them would take points or grid cells without bound.
+const EARTH_SPAN: [f64; 2] = [360.0, 180.0];
+
 /// Adds points every [`EARTH_STEP`] degrees along longer segments of `line`, interpolated linearly
-/// in longitude and latitude.
+/// in longitude and latitude. A segment is unwrapped, so it spans at most a half turn: one that
+/// spans more is not degrees and gains no points (see [`EARTH_SPAN`]).
 fn densified(line: &[Point]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(line.len());
     for (k, &p) in line.iter().enumerate() {
         if k > 0 {
             let a = line[k - 1];
-            let steps = ((p[0] - a[0]).abs().max((p[1] - a[1]).abs()) / EARTH_STEP).ceil() as usize;
+            let [lon, lat] = [(p[0] - a[0]).abs(), (p[1] - a[1]).abs()];
+            // False for a span that is not a number too, which then adds nothing.
+            let degrees = lon <= EARTH_SPAN[1] && lat <= EARTH_SPAN[1];
+            let steps = if degrees { (lon.max(lat) / EARTH_STEP).ceil() as usize } else { 0 };
             for s in 1..steps {
                 let t = s as f64 / steps as f64;
                 out.push([a[0] + (p[0] - a[0]) * t, a[1] + (p[1] - a[1]) * t]);
@@ -170,21 +179,24 @@ fn densified(line: &[Point]) -> Vec<Point> {
 
 /// Cuts triangle `t` along the [`EARTH_STEP`] grid and fans each cell's piece into triangles. A
 /// triangle within one cell is kept whole. Each crossing is computed from its edge's endpoints in a
-/// fixed order, so triangles sharing an edge get identical crossings and no cracks appear.
+/// fixed order, so triangles sharing an edge get identical crossings and no cracks appear. A
+/// triangle that spans more than the earth is kept whole too (see [`EARTH_SPAN`]).
 fn split(t: [Point; 3], out: &mut Vec<Point>) {
     let cell = |v: f64| (v / EARTH_STEP).floor();
     let lo = [0, 1].map(|k| cell(t[0][k].min(t[1][k]).min(t[2][k])));
     let hi = [0, 1].map(|k| cell(t[0][k].max(t[1][k]).max(t[2][k])));
-    if lo == hi || !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+    // False for cells that are not finite too.
+    let on_earth = (0..2).all(|k| hi[k] - lo[k] <= EARTH_SPAN[k] / EARTH_STEP);
+    if lo == hi || !on_earth {
         out.extend(t);
         return;
     }
     let mut piece: Vec<Point> = Vec::with_capacity(9);
     let mut next: Vec<Point> = Vec::with_capacity(9);
-    let mut x = lo[0];
-    while x <= hi[0] {
-        let mut y = lo[1];
-        while y <= hi[1] {
+    // At most 181 by 91 cells, as `on_earth` holds.
+    let cells = |k: usize| stepped(lo[k], 1.0, (hi[k] - lo[k]) as usize + 1);
+    for x in cells(0) {
+        for y in cells(1) {
             piece.clear();
             piece.extend(t);
             for (axis, at, keep_above) in [
@@ -202,10 +214,14 @@ fn split(t: [Point; 3], out: &mut Vec<Point>) {
             for k in 1..piece.len().saturating_sub(1) {
                 out.extend([piece[0], piece[k], piece[k + 1]]);
             }
-            y += 1.0;
         }
-        x += 1.0;
     }
+}
+
+/// `from + step * i` for each `i` below `count`. Counted, so it ends at any magnitude: a coordinate
+/// that adds `step` to itself stops moving once it outgrows `step`'s precision.
+fn stepped(from: f64, step: f64, count: usize) -> impl Iterator<Item = f64> + Clone {
+    (0..count).map(move |i| from + step * i as f64)
 }
 
 /// Clips convex polygon `piece` to one side of the line where coordinate `axis` equals `at`: at or
@@ -270,14 +286,12 @@ fn label_point(rings: &[Vec<Point>]) -> Point {
     let probe = |center: Point, half: f64| Cell::new(center, half, signed_distance(center, rings));
     let mut queue = BinaryHeap::new();
     let mut h = size / 2.0;
-    let mut x = lo[0];
-    while x < hi[0] {
-        let mut y = lo[1];
-        while y < hi[1] {
-            queue.push(probe([x + h, y + h], h));
-            y += size;
+    // At most 16 cells a side, as `size` is at least a sixteenth of the longer one.
+    let centers = |k: usize| stepped(lo[k] + h, size, ((hi[k] - lo[k]) / size).ceil() as usize);
+    for x in centers(0) {
+        for y in centers(1) {
+            queue.push(probe([x, y], h));
         }
-        x += size;
     }
     let mut best = probe(centroid(outer), 0.0);
     let middle = probe([lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])], 0.0);
@@ -481,5 +495,39 @@ mod tests {
         let flat = Projection::Mercator;
         assert_eq!(earth_parts(&across, flat), Some(vec![vec![[170.0, 10.0], [190.0, 10.0]]]));
         assert!(earth_parts(&[vec![[0.0, 0.0], [90.0, 40.0]]], flat).is_none(), "straight on a flat map");
+    }
+
+    #[test]
+    fn coordinates_that_are_not_degrees_are_drawn_as_given_on_the_globe() {
+        let globe = Projection::Globe;
+        // A file in metres, read as degrees: a segment and a triangle millions of "degrees" long.
+        let metres = vec![[0.0, 0.0], [10.0, 4.0e6], [20.0, f64::INFINITY], [30.0, f64::NAN], [40.0, 8.0e6]];
+        let parts = earth_parts(std::slice::from_ref(&metres), globe).expect("its segments bend");
+        assert_eq!(parts[0].len(), metres.len(), "no points along a segment that spans more than the earth");
+        let ring = vec![[0.0, 0.0], [2.0e7, 0.0], [0.0, 1.0e7], [0.0, 0.0]];
+        assert_eq!(triangles(&[vec![ring]], Some(globe)).len(), 1 + 3, "its one triangle, whole");
+        // The longest valid segment and triangles are still shaped: pole to pole, and half the earth.
+        let poles = earth_parts(&[vec![[0.0, -90.0], [0.0, 90.0]]], globe).expect("it bends");
+        assert_eq!(poles[0].len(), 91);
+        let half = vec![[0.0, -90.0], [180.0, -90.0], [180.0, 90.0], [0.0, 90.0], [0.0, -90.0]];
+        let points = triangles(&[vec![half]], Some(globe));
+        assert!((covered(&points) - 180.0 * 180.0).abs() < 1e-6, "{}", covered(&points));
+        assert!(points.len() > 1 + 6, "split along the grid");
+    }
+
+    #[test]
+    fn grids_end_where_a_coordinate_plus_one_is_the_same_coordinate() {
+        // Past 2^53 a step of one no longer moves a coordinate. The globe's grid and the label's
+        // are counted, so both end. They run on a thread, so a grid that does not fails in a second.
+        let (far, odd) = (2f64.powi(54), 2f64.powi(53));
+        let split = vec![[far, far], [far + 8.0, far], [far + 8.0, far + 8.0], [far, far]];
+        let label = vec![[odd - 1.0, odd - 1.0], [odd + 2.0, odd - 1.0], [odd + 2.0, odd], [odd - 1.0, odd]];
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let split = triangles(&[vec![split]], Some(Projection::Globe)).len();
+            done.send((split, triangles(&[vec![label]], None).len()))
+        });
+        let (split, label) = ended.recv_timeout(std::time::Duration::from_secs(1)).expect("both grids end");
+        assert!(split > 0 && label > 0, "{split} {label}");
     }
 }

@@ -114,7 +114,7 @@ Draw scenes of datasets into an image, image sequence, raw frames, or a video.
 
 {#cli-render-quality .member}
 **`--quality`** `<QUALITY>` [¶](#cli-render-quality){.headerlink}
-: JPEG quality, from 1 (smallest) to 100 (sharpest). Defaults to `90`.
+: JPEG quality, from 1 (smallest) to 100 (sharpest). Defaults to 90.
 
 {#cli-render-size .member}
 **`--size`** `<SIZE>` [¶](#cli-render-size){.headerlink}

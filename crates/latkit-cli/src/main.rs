@@ -16,6 +16,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use clap::error::{ContextKind, ContextValue};
 use latkit::{Error, Kind, Query, Values};
 use serde_json::{Value, json};
 
@@ -24,16 +25,16 @@ use report::Report;
 use sinks::{Output, written};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    if let Err(error) = cli.check() {
-        error.exit();
-    }
+    let cli = match Cli::try_parse().and_then(|cli| cli.check().map(|()| cli)) {
+        Ok(cli) => cli,
+        Err(error) => return usage(&error),
+    };
     let mut report = Report::new(cli.diagnostics);
     let result = match &cli.command {
         Command::Render(job) => render::render(job, &mut report),
         Command::Validate(job) => render::validate(job),
         Command::Inspect { data, deadline } => inspect(data, *deadline),
-        Command::Query { data, query, deadline } => self::query(data, query, *deadline),
+        Command::Query { data, query, deadline } => self::query(data, query, *deadline, &report),
         Command::Tile { data, output, chunk, deadline } => tile(data, output, *chunk, *deadline),
         Command::Schema { input } => schema(*input),
     };
@@ -44,6 +45,34 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Reports a usage error, and returns the exit code of one, 2. Help and the version are not
+/// errors, and print as clap prints them. So does a usage error for people. Asked for JSON
+/// diagnostics, it is one `error` line like any other failure, `invalid` at the argument at fault,
+/// so a program reads every failure the same way.
+fn usage(error: &clap::Error) -> ExitCode {
+    // The arguments did not parse, so the option is found in them as written.
+    let args: Vec<String> = std::env::args().collect();
+    let json = args.windows(2).any(|pair| pair[0] == "--diagnostics" && pair[1] == "json")
+        || args.iter().any(|arg| arg == "--diagnostics=json");
+    if !json || !error.use_stderr() {
+        error.exit();
+    }
+    // Clap's text is the error, then how to use the command: the first line says what is wrong.
+    let text = error.render().to_string();
+    let reason = text.lines().next().unwrap_or_default().trim_start_matches("error: ").to_owned();
+    // The argument as clap names it, such as `--size <SIZE>`, or the first of those a command is
+    // missing: its flag or name is the path.
+    let argument = match error.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(argument)) => Some(argument),
+        Some(ContextValue::Strings(arguments)) => arguments.first(),
+        _ => None,
+    };
+    let argument = argument.and_then(|argument| argument.split_whitespace().next());
+    let failure = Failure::from(Error::invalid(reason).at(argument.unwrap_or("arguments")));
+    Report::new(args::Diagnostics::Json).error(&failure);
+    ExitCode::from(2)
 }
 
 /// A command's failure: the library's error, and the input file at fault, if any. An output that
@@ -118,10 +147,12 @@ fn schema(input: Option<Input>) -> Result<(), Failure> {
 }
 
 /// Prints the rows `query` selects from the dataset as JSON Lines to stdout. Each line has `id`,
-/// then each field. A reference prints as its target's id, and a missing value as `null`.
-fn query(source: &Source, query: &str, deadline: Duration) -> Result<(), Failure> {
+/// then each field. A reference prints as its target's id, and a missing value as `null`. The
+/// report says how many rows passed the filter, of which these are a page.
+fn query(source: &Source, query: &str, deadline: Duration, report: &Report) -> Result<(), Failure> {
     let query: Query = inputs::json(query, "query")?;
-    let rows = inputs::dataset(source, &latkit::host::Native::new(), deadline)?.snapshot().query(&query)?.table;
+    let result = inputs::dataset(source, &latkit::host::Native::new(), deadline)?.snapshot().query(&query)?;
+    let (rows, total) = (result.table, result.total);
     let columns: Vec<(String, Values)> =
         rows.fields().map(|(name, _)| (name.to_string(), rows.values(name).expect("the field exists"))).collect();
     let mut out = Output::create(Path::new("-"))?;
@@ -137,7 +168,9 @@ fn query(source: &Source, query: &str, deadline: Duration) -> Result<(), Failure
         }
         out.json(&line, false)?;
     }
-    Ok(out.commit()?)
+    out.commit()?;
+    report.rows(rows.len(), total);
+    Ok(())
 }
 
 /// Writes the dataset as time tiles in directory `output`: the manifest, the dataset without the

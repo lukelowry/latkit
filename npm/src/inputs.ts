@@ -546,6 +546,8 @@ export interface EdgeTheme {
 export interface Edges extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   edges: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /** The reference fields naming each row's two vertices. */
   ends?: [from: string, to: string] | null;
   /** A path field whose points each row passes through between its ends. */
@@ -730,6 +732,24 @@ export type Gestures = {
    */
   [name: string]: Action;
 };
+
+/**
+ * Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
+ * block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
+ * draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
+ * mark with a shade or with another marker.
+ */
+export interface Glow {
+  /** Extent beyond the outline in CSS pixels, from 0 to 64. */
+  radius: number;
+  /**
+   * Each row's opacity, from 0 to 1. Values outside are clamped, and a missing value gives 0.
+   * Defaults to 0.25.
+   */
+  opacity?: ExprInput;
+  /** Tint. When omitted, inherits the row's rendered color. */
+  color?: Color | null;
+}
 
 /**
  * The grid on the ground of a plane or the earth, under the marks: `"off"`, `"lines"`, `"dots"`,
@@ -940,6 +960,8 @@ export interface LineTheme {
 export interface Lines extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   lines: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /**
    * The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
    * allowed on a plot.
@@ -1596,6 +1618,8 @@ export type Vertical =
 export interface Vertices extends MarkOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
   vertices: string | TableInput;
+  /** Soft light outside the row's outline. */
+  glow?: Glow | null;
   /**
    * Each row's x and y. Rows without a position are placed by the point field `geometry` names. The
    * scene's layout places rows that have neither.

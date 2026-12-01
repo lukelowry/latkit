@@ -18,7 +18,7 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; wgsl?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) }): Promise<void>`
+`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; wgsl?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
 
 Loads WebAssembly once per page and requests a WebGL2 device if a browser canvas is available.
 Concurrent calls share the load. Later calls can omit options or repeat the original values.
@@ -27,6 +27,14 @@ Conflicting options and failed loads reject with an `io` error. Failed loads can
 Assets default to the bundled files. When passing a `wasm` URL, also supply `jobs` from the
 same package version and, if workers are available, `worker`. Missing assets reject with an
 `invalid` error.
+
+A call waits as long as the assets take, or until `options.signal` aborts, when it rejects with
+a `timeout` or `cancelled` error as other waits do. The load itself goes on, shared with every
+other call, so a later call finds it done.
+
+```ts
+await load({ signal: AbortSignal.timeout(10_000) });
+```
 
 {#load-wasm .member}
 **`wasm`**`?: string | URL | WebAssembly.Module` [¶](#load-wasm){.headerlink}
@@ -111,6 +119,16 @@ The error latkit throws: an `Error` with a `code` that names the kind of failure
 {#latkiterror-path .member}
 **`path`**`?: string` [¶](#latkiterror-path){.headerlink}
 : On `invalid` errors, the invalid part of the input, such as `marks[2].color`.
+
+{#latkiterror-steps .member}
+**`steps`**`?: readonly (string | number)[]` [¶](#latkiterror-steps){.headerlink}
+: On `invalid` errors with a `path`, the path as its steps, each a name or an index into a list,
+  such as `['marks', 2, 'color']`: the mark and the option at fault, without parsing the path.
+
+{#latkiterror-reason .member}
+**`reason`**`: string` [¶](#latkiterror-reason){.headerlink}
+: Why it failed, without the path or the kind of failure that `message` starts with: what to show
+  beside the input at `path`.
 
 (readablebytes)=
 
@@ -1298,6 +1316,18 @@ its views and frame listeners. Other GPUs and datasets stay usable.
   with the rest. Loading and the request wait within `wait`. Rejects with an `unsupported` error
   when the browser has no WebGL2 device.
 
+{#gpu-shared .member}
+`static` **`shared`**`(wait?:` [`Wait`](#wait)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
+: Resolves to the GPU that views draw with unless given another, requesting it if there is none
+  or it is lost for good. Concurrent calls share one request, and an app that asks here for the
+  GPU its views use needs no copy of its own to keep. Waits within `wait`, and rejects as
+  [`Gpu.create()`](#gpu-create) does.
+
+  ```ts
+  const gpu = await Gpu.shared();
+  gpu.on('frame', (now) => tick(now));
+  ```
+
 {#gpu-on .member}
 **`on`**`(type: 'frame', listener: (now: number) => void): () => void` [¶](#gpu-on){.headerlink}
 : Calls `listener` every animation frame with the frame's timestamp in milliseconds. It runs
@@ -1838,8 +1868,10 @@ const png = await (await Shot.of(view, { scale: 2 }).image()).encode('png');
 {#shot-of .member}
 `static` **`of`**`(view:` [`View`](#view)`, options?:` [`ShotOptions`](#shotoptions)`): Shot` [¶](#shot-of){.headerlink}
 : Returns a shot of exactly what the canvas showing `view` shows: its views in their regions, at
-  the canvas's CSS size times `options.scale` in pixels. Throws an `invalid` error for a view on
-  no canvas. Give such a shot a size with the constructor.
+  the canvas's CSS size times `options.scale` in pixels. Without a scale it is the canvas's own,
+  so the picture is as sharp as the screen: twice the CSS size on a display of two pixels per
+  CSS pixel. Throws an `invalid` error for a view on no canvas. Give such a shot a size with the
+  constructor.
 
 {#shot-image .member}
 **`image`**`(wait?:` [`Wait`](#wait)`): Promise<`[`Image`](#image)`>` [¶](#shot-image){.headerlink}

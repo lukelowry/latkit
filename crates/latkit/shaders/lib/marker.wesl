@@ -91,6 +91,11 @@ fn premultiplied(m: MarkerColor) -> vec4f {
     return vec4f(m.color.rgb * m.color.a, m.color.a);
 }
 
+// Compact falloff outside the outline in CSS pixels. Radius must be positive.
+fn glow_falloff(d: f32, radius: f32) -> f32 {
+    return 1.0 - smoothstep(0.0, radius, max(d, 0.0));
+}
+
 // A premultiplied color with a glow around its shape for focus bits `focus`: the selection color
 // or the hover color. A row lit only as one reference from a selected or hovered row draws without
 // a glow, so many of them never merge into one.
@@ -102,6 +107,6 @@ fn glow(m: MarkerColor, focus: u32) -> vec4f {
     let own = vec4f(m.color.rgb, frame.selected.a);
     let selected = select(frame.selected, own, frame.selected.r < 0.0);
     let tint = select(frame.hover, selected, (focus & SELECTED) != 0u);
-    let halo = tint.a * (1.0 - smoothstep(0.0, frame.glow, max(m.distance, 0.0)));
+    let halo = tint.a * glow_falloff(m.distance, frame.glow);
     return base + vec4f(tint.rgb * halo, halo) * (1.0 - base.a);
 }

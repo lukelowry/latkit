@@ -42,7 +42,7 @@ impl Image {
     /// with the browser's encoder where it writes the file exactly and in a worker where not.
     pub fn encode(&self, format: &str, quality: Option<f64>) -> Result<Task, Error> {
         let quality = match quality {
-            None => 90,
+            None => latkit::ImageFormat::JPEG_QUALITY,
             Some(q) if (1.0..=100.0).contains(&q) => q.round() as u8,
             Some(_) => return Err(latkit::Error::invalid("expected 1 to 100").at("quality").into()),
         };

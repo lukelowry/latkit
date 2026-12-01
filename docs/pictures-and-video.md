@@ -2,7 +2,8 @@
 
 A [`Shot`](reference/api.md#shot) draws one or more views into an image of the requested
 size, even if the views have no canvas. Use `Shot.of(view)` to capture an existing canvas at
-its current size.
+its current size, as sharp as the screen shows it: at the canvas's pixels per CSS pixel, unless
+you give a `scale`.
 
 ```ts
 const shot = new Shot([3840, 2160], { scale: 2, views: [view] }); // 1920 by 1080 CSS pixels

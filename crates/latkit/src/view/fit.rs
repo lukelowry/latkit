@@ -262,7 +262,13 @@ impl View {
             if let Some(b) = self.known(&fit, ready) {
                 self.fitting.wanted = None;
                 self.fitting.stalled = None;
-                self.frame_fit([b[0], b[1], 0.0], [b[2], b[3], 0.0], 0.0, Some(&fit));
+                let margin = self
+                    .marks
+                    .iter()
+                    .filter(|m| m.mark.active_glow().is_some())
+                    .map(|m| self.visual_reach(&m.mark))
+                    .fold(0.0, f64::max);
+                self.frame_fit([b[0], b[1], 0.0], [b[2], b[3], 0.0], margin, Some(&fit));
                 self.applied();
                 return None;
             }
@@ -372,7 +378,7 @@ impl View {
             // A stroke reaches half its width from its path, its halo beyond that, and its markers
             // half their size, whether or not the fit measures its rows.
             if shown.drawable() {
-                margin = margin.max(self.stroke_reach(&shown.mark));
+                margin = margin.max(self.visual_reach(&shown.mark));
             }
             if !shown.measured() {
                 continue;
@@ -393,7 +399,12 @@ impl View {
                 hi[k] = hi[k].max(f64::from(crate::order::from_number32(e[3 + k])));
             }
             if e[6] != 0 {
-                margin = margin.max(f64::from(crate::order::from_number32(e[6])));
+                let glow = if shown.kind() == MarkKind::Vertices {
+                    shown.mark.active_glow().map_or(0.0, |g| g.radius)
+                } else {
+                    0.0
+                };
+                margin = margin.max(f64::from(crate::order::from_number32(e[6]) + glow));
             }
         }
         self.frame_fit(lo, hi, margin, fit);
@@ -411,16 +422,28 @@ impl View {
         measured().filter_map(|m| self.tiled_bounds(m)).reduce(union)
     }
 
-    /// How far the strokes of `mark` reach from their paths, in CSS pixels: half the width a stroke
-    /// has unless its row says otherwise, the theme's halo beyond that, and half the size of the
-    /// largest marker along it. Lengths in position units follow the zoom, so they count for
-    /// nothing here.
-    fn stroke_reach(&self, mark: &crate::Mark) -> f64 {
+    /// Known screen-space margin for fitting strokes and glowing points, including a stroke's
+    /// halo and its along-path markers. Measured point sizes can increase this margin.
+    fn visual_reach(&self, mark: &crate::Mark) -> f64 {
         use crate::Length::Px;
         let theme = &self.scene.theme;
+        let glow = mark.active_glow().map_or(0.0, |g| g.radius);
         let (width, halo) = match mark {
             crate::Mark::Edges(_) => (theme.edge.width, theme.edge.halo),
             crate::Mark::Lines(_) => (theme.line.width, theme.line.halo),
+            crate::Mark::Vertices(v) if glow > 0.0 => {
+                let px = |size: &crate::Size| match &*size.expr.0 {
+                    crate::expr::Node::Number(n) if !size.units => (*n as f32).clamp(size.px[0], size.px[1]),
+                    _ => size.px[0],
+                };
+                let half = if let Some(s) = &v.size {
+                    let [x, y] = s.each_ref().map(px);
+                    0.5 * if v.bearing.is_some() { x.hypot(y) } else { x.max(y) }
+                } else {
+                    v.radius.as_ref().map_or(theme.vertex.radius, px)
+                };
+                return f64::from(half + glow);
+            }
             crate::Mark::Vertices(_) | crate::Mark::Areas(_) => return 0.0,
         };
         let halo = if let Px(halo) = halo { halo.max(0.0) } else { 0.0 };
@@ -432,7 +455,12 @@ impl View {
             },
         };
         let markers = mark.stroke_markers().iter().map(marker).fold(0.0, f32::max);
-        f64::from((0.5 * width + halo).max(0.5 * markers))
+        let width = if glow > 0.0 {
+            mark.stroke().map(|stroke| stroke.widest(width)).filter(|w| w.is_finite()).unwrap_or(width)
+        } else {
+            width
+        };
+        f64::from((0.5 * width + halo.max(glow)).max(0.5 * markers))
     }
 
     /// Frames `lo..hi` as `fit` asks, keeping `margin` CSS pixels clear around it. With no fit, fits

@@ -818,6 +818,7 @@ const sections = {
         'Areas',
         'Marker',
         'Shape',
+        'Glow',
         'Shade',
         'Bitmap',
         'Route',

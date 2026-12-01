@@ -3,17 +3,8 @@
  * replayed, with playback controls under the canvas. When live, it follows the end of the data and
  * forgets frames older than the span it keeps.
  */
-import type { Data } from 'latkit';
 import { h } from './dom.js';
-import type { Timeline as Shown } from './page.js';
-
-export interface TimelineOptions {
-  data: Data;
-  keep?: number;
-  replay?: { seconds: number; rate: number };
-  show?(at: number): void;
-  change?(live: boolean): void;
-}
+import type { Timeline as Shown, TimelineOptions } from './page.js';
 
 export class Timeline implements Shown {
   mode: 'live' | 'playing' | 'paused' = 'live';

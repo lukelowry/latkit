@@ -87,9 +87,6 @@ pub async fn read(host: &impl Host, bytes: &[u8], name: Option<&str>, base: &str
     }
     let name = crate::data::geojson_name(name)?;
     let patch = host.spawn(Job::geojson(bytes)).await?;
-    if patch.is_empty() {
-        return Err(Error::invalid(format!("{name}: the GeoJSON could not be read")));
-    }
     Ok(Data::from(Snapshot::new(name).applied(Patch::from_bytes(&patch)?)?))
 }
 
@@ -99,10 +96,10 @@ pub trait Host: Send + Sync + 'static {
     /// fails.
     fn rasterize(&self, run: &TextRun) -> Result<Raster>;
 
-    /// Runs `job` in the background, resolving to the result of [`Job::run`]. The default
-    /// implementation runs it immediately on the calling thread.
+    /// Runs `job` in the background, resolving as [`Job::run`] returns: to its result, or to the
+    /// error that ended it. The default implementation runs it immediately on the calling thread.
     fn spawn(&self, job: Job) -> Pending<Vec<u8>> {
-        Pending::ready(Ok(job.run()))
+        Pending::ready(job.run())
     }
 
     /// Fetches `request`, resolving to its bytes. Resolves to no bytes if nothing exists at the

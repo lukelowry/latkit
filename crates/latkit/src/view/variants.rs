@@ -84,6 +84,7 @@ pub(super) struct MarkVariants {
     path: u32,
     projection: Projection,
     painted: bool,
+    glow: bool,
     marker: u32,
     along: [u32; STROKE_MARKERS as usize],
     options: Options,
@@ -97,6 +98,7 @@ impl MarkVariants {
             kind: mark.kind(),
             path: mark.path(&scene.space),
             projection: Projection::of(&scene.space),
+            glow: mark.active_glow().is_some(),
             // A stroke parts under its markers with the program that paints dashes and comets.
             painted: mark.measures_paths() || mark.marked(),
             marker: match mark {
@@ -153,10 +155,22 @@ impl MarkVariants {
         variant.path(self.path).projection(self.projection).options(self.options)
     }
 
+    /// Whether draw `draw` paints the mark's glow: only its rows draw does.
+    fn glows(&self, draw: Draw) -> bool {
+        self.glow && draw == Draw::Rows
+    }
+
+    /// A glowing stroke keeps two extra pairs of corners for its extended caps.
+    pub(super) fn corners(&self, draw: Draw) -> u32 {
+        let primitive = self.kind.primitive();
+        if primitive == Primitive::Strokes && self.glows(draw) { 8 } else { primitive.corners() }
+    }
+
     /// The pipeline for draw `draw`. The mark's hooks complete its shader.
     pub(super) fn draw(&self, draw: Draw, format: wgpu::TextureFormat, samples: u32) -> Asked {
         let variant = self
             .own(Variant::draw(self.shader(draw), format, samples).mode(draw))
+            .options(self.options | Options::GLOW.when(self.glows(draw)))
             .painted(self.painted)
             .marker(self.marker);
         if self.hooks.is_empty() { Asked::Shader(variant) } else { Asked::Hooked(self.hooks.clone(), variant) }
@@ -782,7 +796,10 @@ mod tests {
                 let label = if options { label.place(Place::Top) } else { label };
                 let raised = raised.label(label).legend(Legend::new("l")).color(field("c"));
                 let raised = if options { raised.bearing(field("b")) } else { raised };
-                scene = scene.draw(raised.clone()).draw(raised.shade(shade()));
+                scene = scene
+                    .draw(raised.clone().glow(crate::Glow::new(8.0)))
+                    .draw(raised.clone())
+                    .draw(raised.shade(shade()));
             }
             let along = || {
                 let pictures = [Marker::Icon { images: vec![], index: field("i") }, Marker::symbol(["M0 0V-1"], 0.0)];
@@ -794,11 +811,13 @@ mod tests {
             };
             for edges in [edges(), edges().poles(), edges().bends("p"), edges().joins("J", "j")] {
                 scene = scene
+                    .draw(edges.clone().glow(crate::Glow::new(8.0)))
                     .draw(edges.clone())
                     .draw(edges.clone().shade(shade()))
                     .draw(edges.flow(field("s")).dash(field("d")).label(Label::new(field("n"))));
             }
             scene = scene
+                .draw(Lines::of("g", "L").glow(crate::Glow::new(3.0)))
                 .draw(Lines::of("g", "L").markers(along()))
                 .draw(Lines::of("g", "L").markers(along()).flow(field("s")).shade(shade()))
                 .draw(Areas::of("g", "A"))

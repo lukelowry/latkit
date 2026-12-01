@@ -27,6 +27,8 @@ mark!(
 /// let percent = Lines::of("grid", "Bus").trace(field("vm") * 100.0);
 /// ```
 Lines("lines") + stroke {
+    /// Soft light outside the row's outline.
+    glow: Option<crate::Glow>,
     /// The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
     /// allowed on a plot.
     geometry: Option<Name>,
@@ -44,6 +46,7 @@ impl Lines {
     pub fn of(data: impl Into<Name>, table: impl Into<Name>) -> Lines {
         Lines {
             style: Style::new(data.into(), table.into()),
+            glow: None,
             stroke: Stroke::default(),
             geometry: None,
             trace: None,

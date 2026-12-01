@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const directory = process.env.LATKIT_TEST_PACKAGE ?? path.resolve(import.meta.dirname, '..');
-const { jobs } = await import(pathToFileURL(path.join(directory, 'dist/jobs.js')).href);
+const { compiled, jobs } = await import(pathToFileURL(path.join(directory, 'dist/jobs.js')).href);
 
 const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
 /** The jobs module, as the page loads it. */
@@ -124,4 +124,34 @@ test('concurrent jobs run on separate workers, fail alone, and reuse idle ones',
   assert.deepEqual(await again, new Uint8Array([3]));
   t.mock.timers.tick(30_000);
   assert(workers.every((worker) => worker.terminated));
+});
+
+test('a jobs module loads however slowly it arrives, fails once its server is silent, and loads again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  let body;
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    const stream = new ReadableStream({ start: (controller) => void (body = controller) });
+    signal.addEventListener('abort', () => body.error(signal.reason));
+    return new Response(stream);
+  });
+  const module = compiled('https://example.invalid/jobs.wasm');
+  let failed = false;
+  const loading = module();
+  loading.catch(() => (failed = true));
+  await settled();
+  // Half the module arrives after 29 seconds, so 29 seconds later its server was heard from.
+  t.mock.timers.tick(29_000);
+  body.enqueue(bytes.subarray(0, 4));
+  await settled();
+  t.mock.timers.tick(29_000);
+  await settled();
+  assert.equal(failed, false, 'a module that keeps arriving is waited for');
+  t.mock.timers.tick(2_000);
+  await assert.rejects(loading, { code: 'io' }, 'silent for 30 seconds');
+  const again = module();
+  await settled();
+  body.enqueue(bytes);
+  body.close();
+  assert((await again) instanceof WebAssembly.Module, 'a later call loads it again');
 });

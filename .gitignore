@@ -9,6 +9,7 @@ coverage/
 
 .impeccable/
 target/
+/outputs/
 /npm/pkg/
 # The docs' environment, made from docs/uv.lock by uv sync --project docs.
 /docs/.venv/

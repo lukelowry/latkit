@@ -43,7 +43,6 @@ function galaxy(n: number) {
 }
 
 export default page({
-  title: 'Orbits',
   inspect: false,
   settings: {
     bodies: choice(

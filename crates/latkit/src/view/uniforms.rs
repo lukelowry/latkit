@@ -311,6 +311,11 @@ pub(crate) fn mark(
         mark.reductions = program.domains.len() as u32;
         mark.units = program.units;
         mark.flags = drawing.flags;
+        if let Some(glow) = shown.mark.active_glow() {
+            mark.glow_radius = glow.radius;
+            mark.glow_opacity = drawing.glow_opacity;
+            mark.glow_color = glow.color.map_or(0, Color::packed);
+        }
         if let Some([records, points, rows, capacity, head]) = shown.tables.trace_layout(shown.offsets.columns) {
             mark.trace = records;
             mark.trace_points = points;

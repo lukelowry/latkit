@@ -101,8 +101,14 @@ fn usage_errors_exit_2_before_reading_or_drawing() {
         vec!["render", "missing.json", "--frames", "f.jsonl", "-o", "out.mp4", "--fps", "0"],
         vec!["render", "missing.json", "--frames", "f.jsonl", "-o", "out/%04d.y4m"],
         vec!["render", "a.json", "b.json", "-o", "out.png"],
+        vec!["render", "a.json", "-o", "out.png", "--quality", "80"],
+        vec!["render", "a.json", "-o", "out.webp", "--format", "png", "--quality", "80"],
+        vec!["render", "a.json", "-o", "out.png", "--bitrate", "100000"],
+        vec!["render", "a.json", "-o", "out.y4m", "--bitrate", "100000"],
         vec!["render", "a.json", "-o", "out.png", "--tiles", "base.pmtiles"],
         vec!["validate", "-", "-d", "-"],
+        vec!["validate", "a.json", "--format", "png", "--quality", "80"],
+        vec!["validate", "a.json", "--size", "640x", "--camera", "{}"],
     ] {
         assert_eq!(run(dir.path(), &args, None).status.code(), Some(2), "{args:?}");
     }
@@ -220,6 +226,46 @@ fn query_writes_one_json_line_per_row() {
     let output = run(dir.path(), &["query", "grid.json", r#"{"of":"Nope"}"#], None);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no such table"));
+    // A page of the rows says how many there are in all, for a program to page through them.
+    let page = r#"{"of":"Bus","limit":1}"#;
+    let output = run(dir.path(), &["--diagnostics", "json", "query", "grid.json", page], None);
+    ok(&output);
+    assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 1);
+    let said: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(said, serde_json::json!({ "type": "rows", "detail": { "rows": 1, "total": 2 } }));
+    assert_eq!(run(dir.path(), &["query", "grid.json", page], None).stderr, b"", "silent for people");
+}
+
+#[test]
+fn a_usage_error_is_a_failure_like_any_other_for_a_program() {
+    let dir = fixture();
+    let json = |args: &[&str]| {
+        let output = run(dir.path(), &[&["--diagnostics", "json"][..], args].concat(), None);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(output.stdout, b"", "nothing on stdout");
+        let line: serde_json::Value = serde_json::from_slice(&output.stderr).expect("one line of JSON");
+        assert_eq!((&line["type"], &line["detail"]["code"]), (&"error".into(), &"invalid".into()), "{line}");
+        line["detail"].clone()
+    };
+    // An argument clap refuses names the argument, and one the checks refuse says why.
+    let size = json(&["render", "scene.json", "-o", "out.png", "--size", "0x10"]);
+    assert_eq!((&size["path"], &size["steps"]), (&"--size".into(), &serde_json::json!(["--size"])), "{size}");
+    assert!(size["reason"].as_str().unwrap().contains("expected positive whole numbers"), "{size}");
+    let quality = json(&["render", "scene.json", "-o", "out.png", "--quality", "80"]);
+    assert_eq!(quality["path"], "--quality", "{quality}");
+    assert!(quality["reason"].as_str().unwrap().starts_with("--quality sets how a JPEG is written"), "{quality}");
+    // A command missing an argument names the first it lacks, and one that is no command names none.
+    assert_eq!(json(&["render"])["path"], "<SCENE>...");
+    assert_eq!(json(&["nonsense"])["path"], "arguments");
+    let joined = run(dir.path(), &["--diagnostics=json", "nonsense"], None);
+    assert!(serde_json::from_slice::<serde_json::Value>(&joined.stderr).is_ok(), "the option in one word");
+    // For people it stays clap's text, and help is no error either way.
+    let human = run(dir.path(), &["render", "scene.json", "-o", "out.png", "--size", "0x10"], None);
+    assert_eq!(human.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&human.stderr).starts_with("error: invalid value '0x10' for '--size"));
+    let help = run(dir.path(), &["--diagnostics", "json", "render", "--help"], None);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
 }
 
 #[test]

@@ -28,6 +28,16 @@ export interface LatkitError extends Error {
   code: Failure['code'] | 'unloaded' | 'destroyed' | 'stopped';
   /** On `invalid` errors, the invalid part of the input, such as `marks[2].color`. */
   path?: string;
+  /**
+   * On `invalid` errors with a `path`, the path as its steps, each a name or an index into a list,
+   * such as `['marks', 2, 'color']`: the mark and the option at fault, without parsing the path.
+   */
+  steps?: readonly (string | number)[];
+  /**
+   * Why it failed, without the path or the kind of failure that `message` starts with: what to show
+   * beside the input at `path`.
+   */
+  reason: string;
 }
 
 /** Options that bound how long a promise waits. */
@@ -111,18 +121,35 @@ export function wasm(): typeof Bindings {
   return bindings;
 }
 
-/** @internal Builds a {@link LatkitError}: a code, a message, and optionally a path and a cause. */
-export function thrown({
-  code,
-  message,
-  path,
-  cause,
-}: Pick<Failure, 'message' | 'path'> & {
-  code: LatkitError['code'];
-  cause?: unknown;
-}): LatkitError {
+/** A path's text, written from its steps as Rust writes it: `marks[2].color`, or `input` for none. */
+const written = (steps: readonly (string | number)[]): string =>
+  steps
+    .map((step, i) => (typeof step === 'number' ? `[${step}]` : i ? `.${step}` : step))
+    .join('') || 'input';
+
+/**
+ * @internal Builds a {@link LatkitError} from a failure the bindings report, or from what the
+ * package found: an `invalid` input by the `steps` to it and the `reason`, or any other kind by its
+ * `message`. An invalid input always has steps, none for the input whole, as in Rust. Its `path`
+ * is written from them, so a name with a dot or of digits stays one step, and its message is the
+ * path, then the reason.
+ */
+export function thrown(
+  failure:
+    | Failure
+    | { code: 'invalid'; steps: readonly (string | number)[]; reason: string; cause?: unknown }
+    | { code: Exclude<LatkitError['code'], 'invalid'>; message: string; cause?: unknown },
+): LatkitError {
+  const { code, steps, cause } = failure as {
+    code: LatkitError['code'];
+    steps?: readonly (string | number)[];
+    cause?: unknown;
+  };
+  const path = steps && written(steps);
+  const reason = 'reason' in failure ? failure.reason : failure.message;
+  const message = 'message' in failure ? failure.message : `${path}: ${reason}`;
   const error = new Error(message, cause === undefined ? undefined : { cause });
-  return Object.assign(error, path === undefined ? { code } : { code, path });
+  return Object.assign(error, steps ? { code, reason, path, steps } : { code, reason });
 }
 
 /** Each handle's bindings object, until the handle is destroyed, and the name its errors use. */
@@ -243,6 +270,41 @@ export async function bytesOf(
   return { bytes: await waited(collect(stream, due.signal), due, `reading ${what}`), base };
 }
 
+/**
+ * @internal Fetches `url`, one of the package's assets. An asset that keeps arriving takes as long
+ * as it takes. One whose server says nothing for 30 seconds, before its answer or within its body,
+ * fails, as an error status does, so what loads the asset fails and can load it again.
+ */
+export async function asset(url: string): Promise<Response> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = (): void => clearTimeout(timer);
+  const heard = (): void => {
+    settled();
+    timer = setTimeout(() => stop.abort(new Error(`${url} was silent for 30 seconds`)), 30_000);
+  };
+  heard();
+  try {
+    const response = await fetch(url, { signal: stop.signal });
+    if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}`);
+    if (!response.body) return (settled(), response);
+    // The body passes through unchanged, and each chunk of it says the server is there.
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          heard();
+          controller.enqueue(chunk);
+        },
+        flush: settled,
+      }),
+    );
+    return new Response(body, response);
+  } catch (cause) {
+    settled();
+    throw cause;
+  }
+}
+
 /** The bytes of `stream` in one array; see {@link chunks}. */
 async function collect(
   stream: ReadableBytes | AsyncIterable<Uint8Array>,
@@ -324,7 +386,9 @@ export async function waited<T>(
   // A task's work ends when latkit stops, so its wait rejects with the `stopped` error at once.
   const unstop = task ? onStop(halt) : undefined;
   try {
-    return await Promise.race([promise, aborted]);
+    // The abort comes first, so a signal that has aborted wins over work that is already done: a
+    // call given one rejects whether or not what it waits for was ready.
+    return await Promise.race([aborted, promise]);
   } catch (error) {
     // A fetch given the signal rejects with the abort's reason before the abort event fires.
     throw signal.aborted ? abortError(signal, what) : error;

@@ -357,3 +357,25 @@ fn rows_drawn_as_objects_read_as_built() {
     assert!(bad(r#"{ "vertices": ["g", "t"], "label": { "text": "$n", "place": "middle" } }"#), "a place is named");
     assert!(bad(r#"{ "edges": ["g", "t"], "meet": "corner" }"#));
 }
+
+#[test]
+fn glow_options_match_rust_and_apply_only_to_points_and_strokes() {
+    let g = Glow::new(6.0).color(Color::WHITE).opacity(field("load"));
+    let declared = scene(
+        r##"{"space":"plane","marks":[
+        {"vertices":"Bus","glow":{"radius":6,"color":"#fff","opacity":"$load"}},
+        {"edges":"Link","glow":{"radius":3}},
+        {"lines":"Path","glow":{"radius":3}}]}"##,
+    );
+    let built = Scene::new(Plane::default())
+        .draw(Vertices::local("Bus").glow(g))
+        .draw(Edges::local("Link").glow(Glow::new(3.0)))
+        .draw(Lines::local("Path").glow(Glow::new(3.0)));
+    assert_eq!(declared, built);
+    assert!(serde_json::from_str::<Areas>(r#"{"areas":"A","glow":{"radius":3}}"#).is_err());
+    for radius in [f32::NAN, -1.0, Glow::REACH + 1.0] {
+        assert!(Glow::new(radius).validate().is_err());
+    }
+    // The schema states the same reach as the check.
+    assert_eq!(crate::schema::<Glow>()["properties"]["radius"]["maximum"], Glow::REACH);
+}

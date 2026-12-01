@@ -6,8 +6,9 @@
  * comets' too, so the drawing zooms as one.
  */
 import { Data, field, reference, symbol, units, when, type StrokeMarker } from 'latkit';
-import { choice, page, toggle } from '../shell/page.js';
-import { random } from '../random.js';
+import { choice, page, toggle } from '../../shell/page.js';
+import { DEVICES, TRANSFORMER } from './symbols.js';
+import { random } from '../../random.js';
 
 /** Each voltage level, from the top row down, and its color. */
 const LEVELS = [345, 138, 69];
@@ -16,16 +17,6 @@ const COLORS = ['#e5486f', '#e6c84f', '#2fa49b'];
 const [ACROSS, DOWN] = [150, 190];
 /** How fast comets move for each megawatt, in position units a second. */
 const PACE = 0.6;
-
-/** A generator, a load, and a capacitor, as SVG path data in a box from -1 to 1. */
-const DEVICES = [
-  'M-1 0A1 1 0 1 0 1 0A1 1 0 1 0-1 0ZM-.55 0C-.4-.55-.15-.55 0 0S.4 .55 .55 0',
-  'M-.7-.6H.7L0 .9Z',
-  'M0-1V-.2M-.8-.2H.8M-.8 .2H.8M0 .2V1',
-];
-/** A transformer's two windings, one after the other along its line. */
-const TRANSFORMER =
-  'M0-.9A.5 .5 0 1 0 0 .1A.5 .5 0 1 0 0-.9ZM0-.1A.5 .5 0 1 0 0 .9A.5 .5 0 1 0 0-.1Z';
 
 /** How many buses each row of a station holds, from the top row down. */
 const ROWS = [4, 8, 12];
@@ -179,7 +170,6 @@ function along(breakers: boolean): StrokeMarker[] {
 const flow = (on: boolean) => (on ? field('mw').mul(PACE) : 0);
 
 export default page({
-  title: 'One-line',
   settings: {
     buses: choice('Buses', { '24': 24, '120': 120, '600': 600 }),
     breakers: toggle('Breakers', { value: true, key: 'b' }),

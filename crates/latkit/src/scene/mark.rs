@@ -433,6 +433,9 @@ pub(crate) struct Drawing {
     pub(crate) lane: u32,
     pub(crate) label: Option<Labeling>,
     pub(crate) shade: Option<Shading>,
+    /// The glow's opacity: the bits of the number every row shares, or the word of a row that
+    /// holds each row's own.
+    pub(crate) glow_opacity: u32,
     /// CSS pixel bounds on the mark's size: a vertex's half-size, or a stroke's width.
     pub(crate) size_px: [f32; 2],
 }
@@ -454,12 +457,76 @@ impl Drawing {
             lane: wgsl::NONE,
             label: None,
             shade: None,
+            glow_opacity: 0,
             size_px: crate::Size::ANY,
         }
     }
 }
 
 impl Mark {
+    pub(crate) fn glow(&self) -> Option<&crate::Glow> {
+        match self {
+            Mark::Vertices(m) => m.glow.as_ref(),
+            Mark::Lines(m) => m.glow.as_ref(),
+            Mark::Edges(m) => m.glow.as_ref(),
+            Mark::Areas(_) => None,
+        }
+    }
+
+    fn supports_glow(&self) -> bool {
+        match self {
+            Mark::Vertices(v) => match v.marker {
+                Marker::Shape(crate::Shape::Ellipse) => v.size.as_ref().is_none_or(|s| s[0] == s[1]),
+                Marker::Shape(crate::Shape::Rectangle | crate::Shape::Rounded) | Marker::Block { .. } => true,
+                _ => false,
+            },
+            Mark::Edges(_) | Mark::Lines(_) => true,
+            Mark::Areas(_) => false,
+        }
+    }
+
+    fn glow_mut(&mut self) -> Option<&mut Option<crate::Glow>> {
+        match self {
+            Mark::Vertices(m) => Some(&mut m.glow),
+            Mark::Lines(m) => Some(&mut m.glow),
+            Mark::Edges(m) => Some(&mut m.glow),
+            Mark::Areas(_) => None,
+        }
+    }
+
+    /// The glow the mark draws: `None` if it has none, or one that shows nothing, which asks
+    /// nothing of its mark. Errs with why the mark cannot draw the glow it has, at the option at
+    /// fault.
+    fn drawn_glow(&self) -> Result<Option<&crate::Glow>> {
+        let Some(glow) = self.glow() else { return Ok(None) };
+        glow.validate()?;
+        if !glow.active() {
+            return Ok(None);
+        }
+        if self.style().shade.is_some() {
+            return Err(Error::invalid("a mark with a shade draws no glow"));
+        }
+        if !self.supports_glow() {
+            return Err(Error::invalid("a glow needs a circle, rectangle, rounded rectangle, block, or stroke"));
+        }
+        Ok(Some(glow))
+    }
+
+    /// Leaves out a glow the mark cannot draw, and returns why, at its path from the mark. The mark
+    /// draws without it, as it does without any option a scene cannot use.
+    pub(crate) fn sanitize_glow(&mut self) -> Option<Error> {
+        let failure = self.drawn_glow().err()?;
+        *self.glow_mut()? = None;
+        Some(failure.at("glow"))
+    }
+
+    /// The glow the mark draws, if it draws one. A scene leaves out a glow its mark cannot draw
+    /// before its marks compile (see [`sanitize_glow`](Mark::sanitize_glow)), and a mark that was
+    /// not draws none either.
+    pub(crate) fn active_glow(&self) -> Option<&crate::Glow> {
+        self.drawn_glow().ok().flatten()
+    }
+
     pub(crate) fn style(&self) -> &Style {
         match self {
             Mark::Vertices(m) => &m.style,
@@ -599,6 +666,9 @@ impl Mark {
     /// Calls `f` with every expression in the mark's options.
     pub(crate) fn for_each_expr<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
         let style = self.style();
+        if let Some(glow) = self.active_glow() {
+            f(&glow.opacity);
+        }
         style.color.iter().chain([&style.visible]).chain(&style.priority).for_each(&mut *f);
         if let Some(label) = &style.label {
             let offset = label.offset.iter().flatten().map(|size| &size.expr);
@@ -692,6 +762,19 @@ impl Mark {
                 compiler.within("blend", |c| compile_blend(blend, c, &mut drawing))?;
             }
         }
+        if let Some(glow) = self.active_glow() {
+            compiler.within("glow", |c| {
+                let (opacity, by_row) = uniform_or_row(c, &mut drawing, "opacity", &glow.opacity)?;
+                drawing.glow_opacity = opacity;
+                if by_row {
+                    drawing.flags |= wgsl::GLOW_OPACITY_ROW;
+                }
+                if glow.color.is_some() {
+                    drawing.flags |= wgsl::GLOW_TINT;
+                }
+                Ok(())
+            })?;
+        }
         Ok(drawing)
     }
 }
@@ -717,8 +800,8 @@ fn extra_word(drawing: &mut Drawing) -> u32 {
     drawing.kind.stride() + drawing.extras - 1
 }
 
-/// Compiles `value` as a stroke mark's uniform holds it: its bits, when it is the same for every
-/// row, or with `true`, the row word that holds each row's (see `along_word` in `lib/along.wesl`).
+/// Compiles `value` as a mark's uniform holds it: its bits, when it is the same for every
+/// row, or with `true`, the row word that holds each row's (see `uniform_or_row_word` in `lib/state.wesl`).
 fn uniform_or_row(c: &mut Compiler<'_>, drawing: &mut Drawing, name: &str, value: &Expr) -> Result<(u32, bool)> {
     if let Node::Number(same) = &*value.0 {
         return Ok(((*same as f32).to_bits(), false));

@@ -66,6 +66,8 @@ wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
+    "AbortController",
+    "AbortSignal",
     "AddEventListenerOptions",
     "Blob",
     "CssStyleDeclaration",
@@ -91,6 +93,8 @@ web-sys = { workspace = true, optional = true, features = [
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2d",
     "PointerEvent",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "Request",
     "RequestInit",
     "ResizeObserver",

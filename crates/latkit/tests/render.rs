@@ -1905,3 +1905,150 @@ fn a_plane_whose_y_grows_down_draws_greater_y_lower() {
     assert!(close(at(&pixels, c, c + 30), [255; 4]), "below the middle: {:?}", at(&pixels, c, c + 30));
     assert!(close(at(&pixels, c, c - 30), [0, 0, 0, 255]), "and not above it");
 }
+
+#[test]
+fn glow_changes_only_the_exterior_and_tracks_row_updates() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    let nodes = |level| Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0]).field("level", vec![level]);
+    data.apply(nodes(1.0)).unwrap();
+    let base =
+        Vertices::of("d", "Bus").position(field("x"), field("y")).radius(6.0).color(Color::rgba(0.0, 0.2, 1.0, 0.5));
+    let scene = |mark| Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(mark);
+    let mut view = View::new(&gpu, scene(base.clone()));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(camera());
+    let before = frame(&gpu, &mut view);
+    let mid = SIZE / 2;
+    view.set_scene(scene(base.glow(latkit::Glow::new(12.0).opacity(field("level")).color(Color::rgb(1.0, 0.0, 0.0)))));
+    let after = frame(&gpu, &mut view);
+    assert_eq!(at(&before, mid, mid), at(&after, mid, mid));
+    assert!(at(&after, mid + 10, mid)[0] > at(&before, mid + 10, mid)[0] + 20);
+    assert_eq!(at(&after, mid + 20, mid), at(&before, mid + 20, mid));
+    let picked = view.pick([(mid + 12) as f32, mid as f32], 0.0);
+    assert_eq!(answer(&gpu, &mut view, picked), Vec::<latkit::Hit>::new());
+    data.apply(nodes(0.0)).unwrap();
+    assert_eq!(before, frame(&gpu, &mut view));
+}
+
+#[test]
+fn stroke_glow_respects_dash_gaps_and_row_color() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    let path = vec![[-50.0, 0.0], [0.0, 0.0], [50.0, 0.0]];
+    data.apply(Table::columns("Path").field("geometry", vec![path])).unwrap();
+    let mark = Lines::of("d", "Path").width(4.0).dash(true).color(Color::rgb(0.0, 1.0, 0.0));
+    let scene = |line| Scene::new(plane()).theme(plain_theme()).draw(line);
+    let mut view = View::new(&gpu, scene(mark.clone()));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(camera());
+    let before = frame(&gpu, &mut view);
+    view.set_scene(scene(mark.glow(latkit::Glow::new(9.0).opacity(0.8))));
+    let after = frame(&gpu, &mut view);
+    let y = SIZE / 2;
+    let mut ink = 0;
+    let mut gap = 0;
+    for x in y - 36..y + 36 {
+        assert_eq!(at(&before, x, y), at(&after, x, y));
+        if at(&before, x, y)[1] > 245 {
+            assert!(at(&after, x, y + 5)[1] > at(&before, x, y + 5)[1] + 20);
+            ink += 1;
+        } else if at(&before, x, y)[1] == 0 {
+            assert_eq!(at(&before, x, y + 5), at(&after, x, y + 5));
+            gap += 1;
+        }
+    }
+    assert!(ink > 0 && gap > 0);
+}
+
+#[test]
+fn glowing_sloped_edges_keep_their_depth_and_endpoint_gradient() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    data.apply(
+        Patch::new()
+            .set(
+                Table::columns("Bus")
+                    .field("x", vec![-45.0, 45.0])
+                    .field("y", vec![0.0, 0.0])
+                    .field("z", vec![0.0, 24.0])
+                    .field("end", vec![0.0, 1.0]),
+            )
+            .set(Table::columns("Link").reference("from", "Bus", [0_u64]).reference("to", "Bus", [1_u64])),
+    )
+    .unwrap();
+    let nodes = Vertices::of("d", "Bus")
+        .position(field("x"), field("y"))
+        .elevation(field("z"))
+        .color(latkit::when(field("end").gt(0.5)).then(Color::rgb(1.0, 0.0, 0.0)).otherwise(Color::rgb(0.0, 0.0, 1.0)));
+    let edges = Edges::of("d", "Link").ends("from", "to").width(5.0);
+    let scene = |mark: Edges| Scene::new(plane()).theme(plain_theme()).draw(nodes.clone()).draw(mark);
+    let mut view = View::new(&gpu, scene(edges.clone()));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(over_crossing(12.0, 35.0));
+    let before = frame(&gpu, &mut view);
+    view.set_scene(scene(edges.glow(latkit::Glow::new(16.0).color(Color::WHITE).opacity(0.8))));
+    let after = frame(&gpu, &mut view);
+    let mut gradient = 0;
+    for (&a, &b) in before.iter().zip(&after) {
+        if a[0] > 20 && a[2] > 20 && u16::from(a[0]) + u16::from(a[2]) >= 254 {
+            assert!(close(a, b), "interior color {a:?} became {b:?}");
+            gradient += 1;
+        }
+    }
+    assert!(gradient > 50);
+    assert_ne!(before, after);
+}
+
+#[test]
+fn a_glow_brighter_than_its_mark_meets_the_outline_without_a_dark_seam() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    data.apply(Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0])).unwrap();
+    // A light gray disc under a white glow at full opacity: from the disc out through its
+    // antialiased outline into the glow, nothing is darker than the disc.
+    let gray = Color::rgb(0.6, 0.6, 0.6);
+    let disc = Vertices::of("d", "Bus").position(field("x"), field("y")).radius(10.5).color(gray);
+    let scene = |mark| Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(mark);
+    let mut view = View::new(&gpu, scene(disc.clone()));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(camera());
+    let mid = SIZE / 2;
+    let core = at(&frame(&gpu, &mut view), mid, mid)[1];
+    view.set_scene(scene(disc.glow(latkit::Glow::new(12.0).opacity(1.0).color(Color::WHITE))));
+    let lit = frame(&gpu, &mut view);
+    let across: Vec<u8> = (0..14).map(|d| at(&lit, mid + d, mid)[1]).collect();
+    assert_eq!(across[0], core, "the disc keeps its color");
+    assert!(across.iter().all(|&g| g + 2 >= core), "darker than the disc along its outline: {across:?}");
+    assert!(across[12] > core, "the glow is brighter than the disc: {across:?}");
+}
+
+#[test]
+fn a_glow_its_mark_cannot_draw_is_left_out_and_the_mark_still_draws() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    data.apply(Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0])).unwrap();
+    let disc = Vertices::of("d", "Bus").position(field("x"), field("y")).radius(6.0);
+    let scene = |mark| Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(mark);
+    let mut view = View::new(&gpu, scene(disc.clone()));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(camera());
+    let plain = frame(&gpu, &mut view);
+    assert!(at(&plain, SIZE / 2, SIZE / 2)[3] > 0, "the disc draws");
+    // A radius out of range, and a marker with no outline a glow follows.
+    let diamond = disc.clone().marker(latkit::Marker::Shape(latkit::Shape::Diamond));
+    let cases = [
+        (disc.clone().glow(latkit::Glow::new(-1.0)), disc.clone(), "marks[0].glow.radius"),
+        (diamond.clone().glow(latkit::Glow::new(8.0)), diamond, "marks[0].glow"),
+    ];
+    for (glowing, without, path) in cases {
+        view.set_scene(scene(glowing));
+        let drawn = frame(&gpu, &mut view);
+        let failures: Vec<String> = view.failures().map(|failure| failure.to_string()).collect();
+        assert!(matches!(&failures[..], [only] if only.starts_with(path)), "{failures:?}");
+        // The same picture as the mark without the glow, not an empty one.
+        assert!(at(&drawn, SIZE / 2, SIZE / 2)[3] > 0, "{path}: the mark draws");
+        view.set_scene(scene(without));
+        assert_eq!(frame(&gpu, &mut view), drawn, "{path}");
+    }
+}

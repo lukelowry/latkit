@@ -6,6 +6,7 @@ pub(crate) mod compile;
 mod controls;
 mod edges;
 mod form;
+mod glow;
 mod guide;
 mod label;
 mod layout;
@@ -28,6 +29,7 @@ pub(crate) use controls::Control;
 pub use controls::{Action, Controls, Gestures, Motion, Reach};
 pub use edges::{Edges, Meet};
 pub(crate) use form::seconds;
+pub use glow::Glow;
 pub use guide::{Legend, Place, Title};
 pub use label::Label;
 pub use layout::{Direction, Interpolation, Layered, Layout, Route, Stress};
@@ -201,6 +203,11 @@ impl Scene {
         self
     }
 
+    /// What the scene's marks compile against: its theme, space, and layout.
+    pub(crate) fn mark_context(&self) -> mark::Context<'_> {
+        mark::Context { theme: &self.theme, space: &self.space, layout: &self.layout }
+    }
+
     /// Sets the theme.
     #[must_use]
     pub fn theme(mut self, theme: Theme) -> Scene {
@@ -254,7 +261,7 @@ impl Scene {
             })
             .chain(scene.local.iter().cloned())
             .collect();
-        let context = mark::Context { theme: &scene.theme, space: &scene.space, layout: &scene.layout };
+        let context = scene.mark_context();
         for (i, mark) in scene.marks.iter().enumerate() {
             let at = |error: Error| error.at(i).at("marks");
             let style = mark.style();
@@ -284,7 +291,8 @@ impl Scene {
     }
 
     /// Resets each option the scene can't use to its default, and returns why, each at its path: a
-    /// plot's layout, comet lengths in two units, and legends without a colormap to show.
+    /// plot's layout, a glow out of range or one its mark cannot draw, comet lengths in two units,
+    /// and legends without a colormap to show.
     pub(crate) fn sanitize(&mut self) -> Vec<Error> {
         let mut failures = Vec::new();
         if matches!(self.space, Space::Plot(_)) && self.layout != Layout::None {
@@ -304,6 +312,9 @@ impl Scene {
             failures.push(Error::invalid("frames a second must be a positive number").at("fps").at("controls"));
         }
         for (i, mark) in self.marks.iter_mut().enumerate() {
+            if let Some(failure) = mark.sanitize_glow() {
+                failures.push(failure.at(i).at("marks"));
+            }
             let style = mark.style_mut();
             if style.legend.is_some() && style.color.as_ref().and_then(crate::Expr::colormap_of).is_none() {
                 style.legend = None;

@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
-use latkit::{ImageFormat, Pixels, Shot};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use latkit::{Error, ImageFormat, Pixels, Shot, Step};
 
 #[derive(Parser)]
 #[command(name = "latkit", version, about = "Render scenes of JSON or binary data to images and videos")]
@@ -97,9 +98,9 @@ pub(crate) struct Job {
     /// Output format. Defaults to the format of the output's extension, or PNG
     #[arg(long, value_enum)]
     pub(crate) format: Option<Format>,
-    /// JPEG quality, from 1 (smallest) to 100 (sharpest)
-    #[arg(long, default_value = "90", value_parser = clap::value_parser!(u8).range(1..=100))]
-    pub(crate) quality: u8,
+    /// JPEG quality, from 1 (smallest) to 100 (sharpest). Defaults to 90
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub(crate) quality: Option<u8>,
     /// The picture's width and height in pixels, such as `1920x1080`. With one side, as `1920x`
     /// or `x1080`, the other follows what the scene's fit frames, with the same room around it. A
     /// video rounds its width down to a multiple of 4 and its height to an even number
@@ -213,6 +214,21 @@ impl std::str::FromStr for Source {
 }
 
 impl Format {
+    /// The format a file `extension` names, ignoring case: an image's (see
+    /// [`ImageFormat::of_extension`]), or `mp4`, `y4m`, or `rgba`.
+    fn of_extension(extension: &str) -> Option<Format> {
+        Some(match extension.to_ascii_lowercase().as_str() {
+            "mp4" => Format::Mp4,
+            "y4m" => Format::Y4m,
+            "rgba" => Format::Rgba,
+            _ => match ImageFormat::of_extension(extension)? {
+                ImageFormat::Png => Format::Png,
+                ImageFormat::Jpeg { .. } => Format::Jpeg,
+                ImageFormat::WebP => Format::Webp,
+            },
+        })
+    }
+
     /// Whether it is a video: MP4 or YUV4MPEG2.
     pub(crate) fn video(self) -> bool {
         matches!(self, Format::Mp4 | Format::Y4m)
@@ -226,11 +242,12 @@ impl Format {
         }
     }
 
-    /// The image format it writes, with `quality` for JPEG. `None` for raw frames and video.
-    pub(crate) fn image(self, quality: u8) -> Option<ImageFormat> {
+    /// The image format it writes, with `quality` for JPEG, or the library's when none is given.
+    /// `None` for raw frames and video.
+    pub(crate) fn image(self, quality: Option<u8>) -> Option<ImageFormat> {
         match self {
             Format::Png => Some(ImageFormat::Png),
-            Format::Jpeg => Some(ImageFormat::Jpeg { quality }),
+            Format::Jpeg => Some(ImageFormat::Jpeg { quality: quality.unwrap_or(ImageFormat::JPEG_QUALITY) }),
             Format::Webp => Some(ImageFormat::WebP),
             Format::Rgba | Format::Y4m | Format::Mp4 => None,
         }
@@ -238,19 +255,14 @@ impl Format {
 }
 
 impl Job {
+    /// The format the output's extension names, if it names one.
+    fn named(&self) -> Option<Format> {
+        self.output.as_deref().and_then(Path::extension).and_then(|e| e.to_str()).and_then(Format::of_extension)
+    }
+
     /// The output format: `--format`, else the one the output's extension names, else PNG.
     pub(crate) fn format(&self) -> Format {
-        self.format.unwrap_or_else(|| {
-            let extension = self.output.as_deref().and_then(Path::extension).and_then(|e| e.to_str());
-            match extension.map(str::to_ascii_lowercase).as_deref() {
-                Some("mp4") => Format::Mp4,
-                Some("y4m") => Format::Y4m,
-                Some("rgba") => Format::Rgba,
-                Some("jpg" | "jpeg") => Format::Jpeg,
-                Some("webp") => Format::Webp,
-                _ => Format::Png,
-            }
-        })
+        self.format.or_else(|| self.named()).unwrap_or(Format::Png)
     }
 
     /// The job's shot of `size` pixels: its scale, panels, transparency, and deadline.
@@ -287,81 +299,113 @@ pub(crate) fn pattern(path: &Path) -> Option<(std::ops::Range<usize>, usize)> {
 
 impl Cli {
     /// Checks clap cannot express, reported as usage errors: at most one input reads stdin, the
-    /// output is one a render can write, and each scene has a panel.
+    /// output is one a render can write, and each scene has a panel. A validation is checked as its
+    /// render would be, as far as its arguments say what is written.
     pub(crate) fn check(&self) -> clap::error::Result<()> {
-        let invalid = |message: &str| Self::command().error(ErrorKind::InvalidValue, message);
+        // A usage error at `flag`, the argument JSON diagnostics name as the one at fault.
+        let refused = |kind: ErrorKind, flag: &str, message: &str| {
+            let mut error = Self::command().error(kind, message);
+            error.insert(ContextKind::InvalidArg, ContextValue::String(flag.into()));
+            error
+        };
+        let invalid = |flag: &str, message: &str| refused(ErrorKind::InvalidValue, flag, message);
+        let stdin = || Self::command().error(ErrorKind::ArgumentConflict, "only one input can read stdin");
         let job = match &self.command {
             Command::Render(job) | Command::Validate(job) => job,
             Command::Inspect { data, .. } => {
                 if data.iter().filter(|s| is_stdio(&s.path)).count() > 1 {
-                    return Err(Self::command().error(ErrorKind::ArgumentConflict, "only one input can read stdin"));
+                    return Err(stdin());
                 }
                 return Ok(());
             }
             Command::Schema { .. } | Command::Tile { .. } => return Ok(()),
             Command::Query { data, query, .. } => {
                 if is_stdio(&data.path) && query == "-" {
-                    return Err(Self::command().error(ErrorKind::ArgumentConflict, "only one input can read stdin"));
+                    return Err(stdin());
                 }
                 return Ok(());
             }
         };
         let files = job.scenes.iter().chain(job.data.iter().map(|s| &s.path)).chain(&job.frames).map(PathBuf::as_path);
         if files.chain(job.camera.iter().map(Path::new)).filter(|path| is_stdio(path)).count() > 1 {
-            return Err(Self::command().error(ErrorKind::ArgumentConflict, "only one input can read stdin"));
+            return Err(stdin());
         }
         if job.tiles.iter().any(|t| t.name.is_none()) {
-            return Err(invalid("--tiles takes NAME=FILE"));
+            return Err(invalid("--tiles", "--tiles takes NAME=FILE"));
         }
         if job.scenes.len() > 1 && job.panel.len() != job.scenes.len() {
-            return Err(invalid("several scenes need one --panel each"));
+            return Err(invalid("--panel", "several scenes need one --panel each"));
         }
         if job.scenes.len() == 1 && job.panel.len() > 1 {
-            return Err(invalid("one scene takes at most one --panel"));
+            return Err(invalid("--panel", "one scene takes at most one --panel"));
         }
         if job.camera.len() > job.scenes.len() {
-            return Err(invalid("at most one --camera per scene"));
+            return Err(invalid("--camera", "at most one --camera per scene"));
         }
-        let Some(output) = &job.output else {
-            if matches!(self.command, Command::Render(_)) {
-                return Err(Self::command().error(ErrorKind::MissingRequiredArgument, "render takes --output"));
+        if job.size.contains(&None) {
+            if job.scenes.len() > 1 {
+                return Err(invalid("--size", "a --size with one side takes one scene"));
             }
-            return Ok(());
-        };
+            if !job.camera.is_empty() {
+                return Err(invalid("--size", "a --size with one side follows a fit, so it takes no --camera"));
+            }
+        }
+        if job.output.is_none() {
+            if matches!(self.command, Command::Render(_)) {
+                return Err(refused(ErrorKind::MissingRequiredArgument, "--output", "render takes --output"));
+            }
+            // A validation that names no format either says nothing of what is written, so the
+            // options that depend on it have nothing to be checked against.
+            if job.format.is_none() {
+                return Ok(());
+            }
+        }
         let format = job.format();
-        let extension = output.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-        let known = matches!(extension.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "mp4" | "y4m" | "rgba"));
-        if job.format.is_none() && !is_stdio(output) && !known {
-            return Err(invalid(
-                "--output must end in .png, .jpg, .webp, .mp4, .y4m, or .rgba, unless --format is set",
-            ));
+        if job.format.is_none() && job.named().is_none() && !job.output.as_deref().is_some_and(is_stdio) {
+            let message = "--output must end in .png, .jpg, .webp, .mp4, .y4m, or .rgba, unless --format is set";
+            return Err(invalid("--output", message));
+        }
+        // An option that would change nothing is a mistake about what is written, as `--rate` is
+        // below, so it is refused rather than left out silently.
+        if job.quality.is_some() && format != Format::Jpeg {
+            let message = "--quality sets how a JPEG is written: give a .jpg output, or --format jpeg";
+            return Err(invalid("--quality", message));
+        }
+        if job.bitrate.is_some() && format != Format::Mp4 {
+            let message = "--bitrate sets how an MP4 is written: give an .mp4 output, or --format mp4";
+            return Err(invalid("--bitrate", message));
         }
         if job.span.is_some() && !(format.video() || job.sequence() || format == Format::Rgba) {
-            return Err(invalid("--span plays a video, an image sequence, or raw frames"));
+            return Err(invalid("--span", "--span plays a video, an image sequence, or raw frames"));
         }
         if job.plays() && (job.at.is_some() || job.elapsed.is_some()) {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "a span sets each frame's axis coordinate and time, so it takes no --at or --elapsed",
-            ));
+            let flag = if job.at.is_some() { "--at" } else { "--elapsed" };
+            let message = "a span sets each frame's axis coordinate and time, so it takes no --at or --elapsed";
+            return Err(refused(ErrorKind::ArgumentConflict, flag, message));
         }
         if job.rate.is_some() && !job.plays() {
-            return Err(invalid("--rate sets how fast a span plays: give --span, or no --frames"));
+            return Err(invalid("--rate", "--rate sets how fast a span plays: give --span, or no --frames"));
         }
-        if job.sequence() && (format.image(job.quality).is_none() || is_stdio(output)) {
-            return Err(invalid("a %d pattern needs an image format: png, jpeg, or webp"));
+        // A pattern is a file's name, so it is never stdout.
+        if job.sequence() && format.image(job.quality).is_none() {
+            return Err(invalid("--output", "a %d pattern needs an image format: png, jpeg, or webp"));
         }
         // A size with one side is checked once the render knows the other.
-        match job.size {
-            [Some(width), Some(height)] => {
-                job.shot([width, height]).check(format.pixels()).map_err(|e| invalid(&e.to_string()))
-            }
-            _ if job.scenes.len() > 1 => Err(invalid("a --size with one side takes one scene")),
-            _ if !job.camera.is_empty() => {
-                Err(invalid("a --size with one side follows a fit, so it takes no --camera"))
-            }
-            _ => Ok(()),
-        }
+        let [Some(width), Some(height)] = job.size else { return Ok(()) };
+        job.shot([width, height]).check(format.pixels()).map_err(|error| {
+            // The shot names its option at fault, and each has a flag.
+            let option = match &error {
+                Error::Invalid { path, .. } => path.0.first(),
+                _ => None,
+            };
+            let flag = match option {
+                Some(Step::Name(option)) if &**option == "panels" => "--panel",
+                Some(Step::Name(option)) if &**option == "scale" => "--scale",
+                Some(Step::Name(option)) if &**option == "transparent" => "--transparent",
+                _ => "--size",
+            };
+            invalid(flag, &error.to_string())
+        })
     }
 }
 

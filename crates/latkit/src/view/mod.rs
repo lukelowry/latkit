@@ -62,7 +62,6 @@ use crate::gpu::pipelines::Urgency;
 
 use crate::derive::Derivations;
 use crate::expr::compile::Deps;
-use crate::scene::mark::Context;
 use crate::{Error, Gpu, Name, Patch, Pending, Result, Row, Rows, Scene, Snapshot, Source, Space};
 
 /// A frame to draw: the target texture view, its format and size, the pixel ratio, and the time.
@@ -486,7 +485,7 @@ impl View {
         let context_changed = scene.theme != self.scene.theme
             || kind_changed
             || matches!(scene.layout, crate::Layout::None) != matches!(self.scene.layout, crate::Layout::None);
-        let context = Context { theme: &scene.theme, space: &scene.space, layout: &scene.layout };
+        let context = scene.mark_context();
         let mut fresh = Vec::with_capacity(scene.marks.len());
         for (i, mark) in scene.marks.iter().enumerate() {
             if scene.twin(i) {
@@ -830,7 +829,7 @@ impl View {
                 i
             }
         };
-        let context = Context { theme: &self.scene.theme, space: &self.scene.space, layout: &self.scene.layout };
+        let context = self.scene.mark_context();
         let mut compiled = false;
         for (i, shown) in self.marks.iter_mut().enumerate() {
             if shown.stale(&self.snapshots[at]) {
@@ -848,7 +847,7 @@ impl View {
         if let Some(incoming) = &mut self.incoming {
             let scene = &incoming.scene;
             let snapshots = scene_snapshots(&self.snapshots, &self.scene, scene);
-            let context = Context { theme: &scene.theme, space: &scene.space, layout: &scene.layout };
+            let context = scene.mark_context();
             for shown in incoming.fresh.iter_mut().flatten() {
                 if shown.stale(&self.snapshots[at]) {
                     compiled = true;

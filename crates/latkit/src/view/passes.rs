@@ -57,6 +57,19 @@ pub(super) struct PreparedFrame {
 }
 
 impl PreparedFrame {
+    /// Begins a pass that ends in `target`: drawn into it, or where the frame multisamples, into
+    /// the frame's color and resolved into it.
+    fn pass<'e>(
+        &self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        background: [f64; 4],
+        depth: wgpu::Operations<f32>,
+    ) -> wgpu::RenderPass<'e> {
+        let (view, resolve) = self.color.as_ref().map_or((target, None), |ms| (ms, Some(target)));
+        main_pass(encoder, view, resolve, &self.depth, background, depth)
+    }
+
     pub(super) fn locate_uniforms(&self, uniforms: &mut [u8]) {
         // Every copy of a mark's uniform uses the same base, including along-marker draws.
         let at = std::mem::offset_of!(wgsl::Mark, screen_first);
@@ -172,6 +185,10 @@ struct Marks<'a> {
     count: usize,
     /// Whether depth varies, so opaque pixels draw first.
     layered: bool,
+    /// How many of the overlay's sprites draw under the marks.
+    under: u32,
+    /// The scissor rectangle marks and their labels draw within, if guides take room on a side.
+    clip: Option<[u32; 4]>,
     /// Where each mark's records start in the screen store, for a recorded stroke mark this frame
     /// draws, for its draws and for its lit draw (see [`View::place`]).
     firsts: &'a [Vec<Option<u32>>; 2],
@@ -181,6 +198,52 @@ struct Marks<'a> {
 }
 
 impl Marks<'_> {
+    /// The bind group of pass shader `shader`, which the frame listed.
+    fn group(&self, shader: Shader) -> &wgpu::BindGroup {
+        &self.passes.iter().find(|(s, _)| *s == shader).expect("listed").1
+    }
+
+    /// Draws the overlay's sprites `sprites`.
+    fn overlay(&self, pass: &mut wgpu::RenderPass<'_>, drawn: &mut Drawn, inner: &mut Inner, sprites: Range<u32>) {
+        let variant = Variant::draw(Shader::Overlay, self.format, self.samples);
+        pass.set_pipeline(&inner.pipelines.render(self.device, variant));
+        pass.set_bind_group(2, self.group(Shader::Overlay), &[]);
+        drawn.draw_range(pass, 4, sprites);
+    }
+
+    // Where depth varies, opaque pixels draw first and keep their depth: those of points and
+    // strokes, and areas whole. Every other pixel then blends over them in mark order,
+    // only in front of what is drawn: antialiased edges, marks too thin to cover a pixel, and
+    // translucent rows, such as those a selection dims. Within a mark whose rows stand at
+    // different heights, they blend lowest first, which is farthest first where they overlap.
+    // So the nearest opaque pixel shows whatever the order of the marks, a partly covered pixel
+    // blends over what lies behind it, never over the background, and a nearer thin row blends
+    // over the rows behind it. Each mark's comets draw after its rows, while they show. Marks and
+    // their labels draw only where no guide on a side takes room. `start` draws the opaque pixels
+    // of the marks before `opaque`, and the rows of those before `rows`, with their comets where
+    // `comets` says.
+    fn start(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        drawn: &mut Drawn,
+        inner: &mut Inner,
+        marks: &[super::marks::Shown],
+        [opaque, rows]: [usize; 2],
+        comets: bool,
+    ) {
+        self.backdrop(pass, drawn, inner, false);
+        if self.under > 0 {
+            self.overlay(pass, drawn, inner, 0..self.under);
+        }
+        if let Some([x, y, w, h]) = self.clip {
+            pass.set_scissor_rect(x, y, w, h);
+        }
+        if self.layered {
+            self.opaque(pass, drawn, inner, marks, 0..opaque);
+        }
+        self.rows(pass, drawn, inner, marks, 0..rows, comets);
+    }
+
     /// Draws the backdrop: whole, or with `depth`, only its depth, under a still that holds its
     /// color.
     fn backdrop(&self, pass: &mut wgpu::RenderPass<'_>, drawn: &mut Drawn, inner: &mut Inner, depth: bool) {
@@ -188,7 +251,7 @@ impl Marks<'_> {
         let variant = Variant::draw(Shader::Backdrop, self.format, self.samples)
             .mode(draw)
             .projection(Projection::of(&self.scene.space));
-        let group = &self.passes.iter().find(|(shader, _)| *shader == Shader::Backdrop).expect("listed").1;
+        let group = self.group(Shader::Backdrop);
         pass.set_bind_group(0, &self.groups.view, &[]);
         pass.set_bind_group(1, &self.groups.mark, &[0]);
         pass.set_bind_group(2, group, &[]);
@@ -199,7 +262,7 @@ impl Marks<'_> {
     /// Draws the still over the whole target. It reads neither shared group, so the empty group
     /// stands in for both, and the shared groups are set again after it.
     fn still(&self, pass: &mut wgpu::RenderPass<'_>, drawn: &mut Drawn, inner: &mut Inner) {
-        let group = &self.passes.iter().find(|(shader, _)| *shader == Shader::Still).expect("listed").1;
+        let group = self.group(Shader::Still);
         pass.set_bind_group(0, &inner.pipelines.empty, &[]);
         pass.set_bind_group(1, &inner.pipelines.empty, &[]);
         pass.set_bind_group(2, group, &[]);
@@ -384,7 +447,7 @@ impl Marks<'_> {
             Asked::Kernel(source, variant) => Some(inner.pipelines.kernel(self.device, &source, variant)),
         };
         let Some(pipeline) = pipeline else { return };
-        let corners = shown.kind().primitive().corners();
+        let corners = variants.corners(draw);
         // An opaque draw and a comets draw share the rows' program and bind the copy of the uniform
         // that says which they are.
         let at = match draw {
@@ -1128,19 +1191,16 @@ impl View {
         let clip = self.drawn_area().map(|area| scissor(area, frame)).filter(|s| s[2] > 0 && s[3] > 0);
         let samples = self.samples(frame.pixel_ratio);
         let (unplaced, layered) = (self.unplaced(), self.layered());
-        let PreparedFrame { color, depth, still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
+        let PreparedFrame { still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
         let (from, made) = (*from, *made);
+        let marker_uniforms = self.marker_uniforms();
+        let lit = self.can_use(Stage::Lit);
         let resources = self.resources.as_mut().expect("created before passes");
         let groups = resources.groups(&gpu.0, inner);
         let passes: Vec<(Shader, wgpu::BindGroup)> = pass_shaders(&self.marks, &self.scene, still.is_some())
             .into_iter()
             .map(|shader| (shader, resources.pass(device, inner, shader)))
             .collect();
-        let group = |shader: Shader| &passes.iter().find(|(s, _)| *s == shader).expect("listed").1;
-        let (view, resolve) = match color {
-            Some(color) => (color, Some(frame.target)),
-            None => (frame.target, None),
-        };
         let marks = Marks {
             scene: &self.scene,
             device,
@@ -1151,82 +1211,51 @@ impl View {
             count: self.marks.len(),
             layered,
             firsts,
-            markers: &self.marker_uniforms(),
+            markers: &marker_uniforms,
+            under,
+            clip,
         };
         // Until a fit places the camera, the replayed depth only clears.
         if let Some((targets, read)) = pick_targets {
             let read = if unplaced { [0; 4] } else { *read };
             marks.replay(encoder, targets, read, clip, drawn, inner, &self.marks);
         }
-        let overlay = |pass: &mut wgpu::RenderPass<'_>, drawn: &mut Drawn, inner: &mut Inner, sprites: Range<u32>| {
-            pass.set_pipeline(&inner.pipelines.render(device, Variant::draw(Shader::Overlay, frame.format, samples)));
-            pass.set_bind_group(2, group(Shader::Overlay), &[]);
-            drawn.draw_range(pass, 4, sprites);
-        };
-        // Where depth varies, opaque pixels draw first and keep their depth: those of points and
-        // strokes, and areas whole. Every other pixel then blends over them in mark order,
-        // only in front of what is drawn: antialiased edges, marks too thin to cover a pixel, and
-        // translucent rows, such as those a selection dims. Within a mark whose rows stand at
-        // different heights, they blend lowest first, which is farthest first where they overlap.
-        // So the nearest opaque pixel shows whatever the order of the marks, a partly covered pixel
-        // blends over what lies behind it, never over the background, and a nearer thin row blends
-        // over the rows behind it. Each mark's comets draw after its rows, while they show. Marks and
-        // their labels draw only where no guide on a side takes room. `start` draws the opaque pixels
-        // of the marks before `opaque`, and the rows of those before `rows`, with their comets where
-        // `comets` says.
         let count = self.marks.len();
         let comets = self.comets_shown > 0.0;
-        let start = |pass: &mut wgpu::RenderPass<'_>,
-                     drawn: &mut Drawn,
-                     inner: &mut Inner,
-                     [opaque, rows]: [usize; 2],
-                     comets: bool| {
-            marks.backdrop(pass, drawn, inner, false);
-            if under > 0 {
-                overlay(pass, drawn, inner, 0..under);
-            }
-            if let Some([x, y, w, h]) = clip {
-                pass.set_scissor_rect(x, y, w, h);
-            }
-            if layered {
-                marks.opaque(pass, drawn, inner, &self.marks, 0..opaque);
-            }
-            marks.rows(pass, drawn, inner, &self.marks, 0..rows, comets);
-        };
         // The still holds what its cut's frames draw first, with its depth: the first frame from a cut
         // draws it in a pass of its own. Until a fit places the camera, frames show only the
         // background.
         if let (Some(cut), Some((still, _))) = (made, still) {
-            let (target, resolved) = color.as_ref().map_or((still, None), |color| (color, Some(still)));
-            let mut pass = main_pass(encoder, target, resolved, depth, background, depth_ops(false, true));
+            let mut pass = prepared.pass(encoder, still, background, depth_ops(false, true));
             // The still holds no comets: frames draw those over it.
-            start(&mut pass, drawn, inner, [if cut.opaque { count } else { cut.rows }, cut.rows], false);
+            let rows = [if cut.opaque { count } else { cut.rows }, cut.rows];
+            marks.start(&mut pass, drawn, inner, &self.marks, rows, false);
         }
         self.still.drew(made);
         // A still holding every opaque pixel keeps its depth for the frames after it, as it does for
         // probes.
         let keeps = from.is_some_and(|cut| cut.opaque);
-        let mut pass = main_pass(encoder, view, resolve, depth, background, depth_ops(keeps, keeps || *keep_depth));
+        let mut pass = prepared.pass(encoder, frame.target, background, depth_ops(keeps, keeps || *keep_depth));
         if unplaced {
             return;
         }
         match from {
             Some(cut) => marks.over_still(&mut pass, drawn, inner, &self.marks, cut, comets, clip),
-            None => start(&mut pass, drawn, inner, [count, count], comets),
+            None => marks.start(&mut pass, drawn, inner, &self.marks, [count, count], comets),
         }
         // Lit rows draw again, glowing, over every mark but labels, and where depth varies, over all
         // but the opaque rows nearer than them. They draw once their pipelines have compiled.
-        if self.can_use(Stage::Lit) {
+        if lit {
             marks.lit(&mut pass, drawn, inner, &self.marks);
         }
         if texts {
-            self.draw_labels(&mut pass, drawn, inner, frame.format, samples, &groups, group(Shader::Glyphs));
+            self.draw_labels(&mut pass, drawn, inner, frame.format, samples, &groups, marks.group(Shader::Glyphs));
         }
         if clip.is_some() {
             pass.set_scissor_rect(0, 0, frame.size[0], frame.size[1]);
         }
         if sprites > under {
-            overlay(&mut pass, drawn, inner, under..sprites);
+            marks.overlay(&mut pass, drawn, inner, under..sprites);
         }
     }
 

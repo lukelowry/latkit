@@ -5,7 +5,9 @@
 //!
 //! A job is bytes in and bytes out, so a thread, or a worker with a module of its own, can run it
 //! with nothing shared. Only [`Job::run`] reaches the code that does a job's work, so a module
-//! that never calls it, as the browser's drawing module does not, carries none of that code.
+//! that never calls it, as the browser's drawing module does not, carries none of that code. A job
+//! that fails says why: [`Job::run`] returns the error, and where the result crosses back as bytes,
+//! [`Job::answer`] carries it and [`Job::answered`] reads it.
 //! Layout, tile, and GeoJSON jobs return a [`Patch`] of rows by id. Other jobs return their own
 //! format: lane words, shape columns, each table's pyramid (order and tiles), or an image file.
 
@@ -22,12 +24,13 @@ use crate::geo::tiles::{Decoded, decode};
 use crate::layout::{graph::Graph, layered::layered, stress::stress};
 use crate::tiles::TileKey;
 use crate::wire::{In, Out, codes};
-use crate::{Direction, Layered, Layout, Projection};
+use crate::{Direction, Error, Layered, Layout, Projection, Result};
 
 /// Work latkit hands its [`Host`](super::Host) to run in the background: bytes in, bytes out.
 ///
 /// A host that runs jobs elsewhere sends the job's [`into_bytes`](Job::into_bytes) there, rebuilds
-/// it with [`from_bytes`](Job::from_bytes), and returns the result of [`run`](Job::run).
+/// it with [`from_bytes`](Job::from_bytes), runs it with [`answer`](Job::answer), sends those bytes
+/// back, and resolves the job with what [`answered`](Job::answered) reads from them.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Job(Vec<u8>);
 
@@ -160,21 +163,54 @@ impl Job {
     }
 
     /// Runs the job and returns its result: a patch of rows by id, lane words, shape columns, a
-    /// pyramid's order and tiles, or an image file. Returns no bytes if the job is malformed or
-    /// fails.
-    pub fn run(self) -> Vec<u8> {
+    /// pyramid's order and tiles, or an image file. Errors if the job's input cannot be read, as
+    /// GeoJSON or a tile that is not one, with where and why, or if its bytes are not a job.
+    pub fn run(self) -> Result<Vec<u8>> {
         let mut input = In::new(&self.0);
-        let Some(kind) = input.u32().and_then(Kind::from_code) else { return Vec::new() };
-        let answer = match kind {
-            Kind::Image => return run_image(&mut input).unwrap_or_default(),
-            Kind::Lanes => return run_lanes(&mut input).unwrap_or_default(),
-            Kind::Pyramid => return run_pyramid(&mut input).unwrap_or_default(),
-            Kind::Shapes => return run_shapes(&mut input).unwrap_or_default(),
-            Kind::Layered | Kind::Stress => run_layout(kind, &mut input),
-            Kind::Tile => run_tile(&mut input),
-            Kind::GeoJson => run_geojson(&mut input),
+        let kind = input.u32().and_then(Kind::from_code).ok_or_else(unread)?;
+        match kind {
+            Kind::Image => run_image(&mut input),
+            Kind::Lanes => run_lanes(&mut input).ok_or_else(unread),
+            Kind::Pyramid => run_pyramid(&mut input).ok_or_else(unread),
+            Kind::Shapes => run_shapes(&mut input).ok_or_else(unread),
+            Kind::Layered | Kind::Stress => {
+                run_layout(kind, &mut input).ok_or_else(unread).map(|patch| patch.to_bytes())
+            }
+            Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
+            Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
+        }
+    }
+
+    /// Runs the job and returns its answer as bytes, for a host that runs jobs elsewhere, as in a
+    /// worker. [`answered`](Job::answered) reads it.
+    pub fn answer(self) -> Vec<u8> {
+        let (mut answer, ended) = match self.run() {
+            Ok(result) => (result, DONE),
+            Err(error) => {
+                let mut out = Out::default();
+                error.write(&mut out);
+                (out.0, FAILED)
+            }
         };
-        answer.map(|patch| patch.to_bytes()).unwrap_or_default()
+        // The version and the ending come last, so `answered` shortens a large result in place.
+        answer.extend_from_slice(VERSION.as_bytes());
+        answer.extend_from_slice(&[VERSION.len() as u8, ended]);
+        answer
+    }
+
+    /// Reads an [`answer`](Job::answer): the job's result, or the error that ended it. Errors as
+    /// unsupported if another version of latkit ran the job.
+    pub fn answered(mut answer: Vec<u8>) -> Result<Vec<u8>> {
+        let (result, version, ended) = parts(&answer).ok_or_else(|| mismatched(None))?;
+        if version != VERSION.as_bytes() {
+            return Err(mismatched(std::str::from_utf8(version).ok()));
+        }
+        let result = result.len();
+        answer.truncate(result);
+        match ended {
+            DONE => Ok(answer),
+            _ => Err(Error::read(&mut In::new(&answer)).unwrap_or_else(|| mismatched(None))),
+        }
     }
 
     /// A job laying out `placement` with `layout` (layered or stress). Its result sets each keyed
@@ -243,8 +279,8 @@ impl Job {
     }
 
     /// A job encoding `image` as a PNG or lossless WebP file, for a host that cannot write that
-    /// file exactly itself, as the browser's cannot. Its result is the file's bytes, or no bytes if
-    /// the image cannot be encoded. No job writes JPEG, which a host's own encoder does.
+    /// file exactly itself, as the browser's cannot. Its result is the file's bytes. No job writes
+    /// JPEG, which a host's own encoder does.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn encode(image: &crate::Image, format: crate::ImageFormat) -> Job {
         let mut out = job(Kind::Image, 12 + image.rgba.len());
@@ -256,7 +292,7 @@ impl Job {
     }
 
     /// A job that reads GeoJSON `bytes`, since GeoJSON can be large. Its result is the patch that
-    /// builds the dataset's tables, or no bytes if the GeoJSON is invalid.
+    /// builds the dataset's tables.
     pub(crate) fn geojson(bytes: &[u8]) -> Job {
         let mut out = job(Kind::GeoJson, bytes.len());
         out.bytes(bytes);
@@ -328,6 +364,36 @@ impl Job {
         }
         Job(out.0)
     }
+}
+
+/// The version of latkit, which a job's two ends must share.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How an answer's job ended, as the answer's last byte.
+const DONE: u8 = 0;
+const FAILED: u8 = 1;
+
+/// The parts of an [`answer`](Job::answer): its result or error, the version that wrote it, and
+/// how the job ended. `None` if the bytes are too few to be one.
+fn parts(answer: &[u8]) -> Option<(&[u8], &[u8], u8)> {
+    let (&ended, rest) = answer.split_last()?;
+    let (&version, rest) = rest.split_last()?;
+    let (result, version) = rest.split_at_checked(rest.len().checked_sub(usize::from(version))?)?;
+    Some((result, version, ended))
+}
+
+/// The error for an answer another version of latkit wrote, `theirs` if it says which.
+#[cold]
+fn mismatched(theirs: Option<&str>) -> Error {
+    let theirs = theirs.filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()));
+    let ran = theirs.map_or_else(|| "another version of latkit".to_owned(), |v| format!("latkit {v}"));
+    Error::Unsupported(format!("{ran} ran a job of latkit {VERSION}: load latkit's jobs from the same version").into())
+}
+
+/// The error for bytes that are not a job. A job is made and run by the same version of latkit,
+/// so its bytes are never read by code that did not write them.
+#[cold]
+fn unread() -> Error {
+    Error::Io("a job's bytes could not be read".into())
 }
 
 /// A job's bytes so far: its kind, with room for the `rest` bytes after it. A large job's input
@@ -408,36 +474,36 @@ fn run_shapes(input: &mut In<'_>) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
-fn run_tile(input: &mut In<'_>) -> Option<Patch> {
-    let key = TileKey { z: u8::try_from(input.u32()?).ok()?, x: input.u32()?, y: input.u32()? };
-    let count = input.u32()?;
-    let tables = (0..count)
-        .map(|_| {
+fn run_tile(input: &mut In<'_>) -> Result<Patch> {
+    let mut asked = || {
+        let key = TileKey { z: u8::try_from(input.u32()?).ok()?, x: input.u32()?, y: input.u32()? };
+        let count = input.u32()?;
+        let tables = (0..count).map(|_| {
             let layer = input.str()?.to_owned();
             let kind = Geometry::from_code(input.u32()?)?;
             let table = input.str()?.into();
             let shapes = (0..input.u32()?).map(|_| Shaping::from_code(input.u32()?)).collect::<Option<Vec<_>>>()?;
             Some(Decoded { layer, kind, table, shapes })
-        })
-        .collect::<Option<Vec<_>>>()?;
+        });
+        Some((key, tables.collect::<Option<Vec<_>>>()?))
+    };
+    let (key, tables) = asked().ok_or_else(unread)?;
+    let TileKey { z, x, y } = key;
     decode(input.rest(), key, &tables)
+        .ok_or_else(|| Error::invalid("not a vector tile").at(format!("{z}/{x}/{y}").as_str()))
 }
 
-fn run_image(input: &mut In<'_>) -> Option<Vec<u8>> {
-    let format = crate::ImageFormat::from_code(input.u32()?)?;
-    let size = [input.u32()?, input.u32()?];
-    let image = crate::Image::new(size, input.rest()).ok()?;
+fn run_image(input: &mut In<'_>) -> Result<Vec<u8>> {
+    let mut asked = || Some((crate::ImageFormat::from_code(input.u32()?)?, [input.u32()?, input.u32()?]));
+    let (format, size) = asked().ok_or_else(unread)?;
+    let image = crate::Image::new(size, input.rest())?;
     let mut file = Vec::new();
     match format {
-        crate::ImageFormat::Png => image.write_png(&mut file).ok()?,
-        crate::ImageFormat::WebP => image.write_webp(&mut file).ok()?,
-        crate::ImageFormat::Jpeg { .. } => return None,
+        crate::ImageFormat::Png => image.write_png(&mut file)?,
+        crate::ImageFormat::WebP => image.write_webp(&mut file)?,
+        crate::ImageFormat::Jpeg { .. } => return Err(Error::Unsupported("no job writes JPEG pictures".into())),
     }
-    Some(file)
-}
-
-fn run_geojson(input: &mut In<'_>) -> Option<Patch> {
-    crate::geo::geojson_patch(input.rest()).ok()
+    Ok(file)
 }
 
 fn run_pyramid(input: &mut In<'_>) -> Option<Vec<u8>> {
@@ -470,9 +536,9 @@ fn run_pyramid(input: &mut In<'_>) -> Option<Vec<u8>> {
 fn run_lanes(input: &mut In<'_>) -> Option<Vec<u8>> {
     let rows = input.u32()? as usize;
     let (from, to) = (input.pod::<u32>(rows)?, input.pod::<u32>(rows)?);
-    let words = crate::derive::lane_words(&from, &to)?;
+    // No two rows share endpoints: no lanes, which is a result, not a failure.
     let mut out = Out::default();
-    out.pod(&words);
+    out.pod(&crate::derive::lane_words(&from, &to).unwrap_or_default());
     Some(out.0)
 }
 
@@ -543,11 +609,12 @@ mod tests {
         let keys = [Some(key("V", 7)), None, Some(key("V", 9))];
         let links = [[0, 1], [1, 2]];
         let placement = Placement { pinned: &pinned, links: &links, keys: &keys };
-        let answer = Job::from_bytes(Job::layout(&Layout::Layered(Layered::default()), &placement).into_bytes()).run();
+        let layered_job = Job::layout(&Layout::Layered(Layered::default()), &placement);
+        let answer = Job::from_bytes(layered_job.into_bytes()).run().expect("a layout");
         let ranked = layered(&Graph { pinned: &pinned, links: &links }, &Layered::default());
         assert_eq!(answered(&answer, "V", 9, "x"), Some(Value::Number(ranked[2][0])));
         assert_eq!(answered(&answer, "V", 7, "y"), Some(Value::Number(ranked[0][1])));
-        let stress = Job::layout(&Layout::Stress(crate::Stress::default()), &placement).run();
+        let stress = Job::layout(&Layout::Stress(crate::Stress::default()), &placement).run().expect("a layout");
         assert!(matches!(answered(&stress, "V", 7, "x"), Some(Value::Number(_))), "stress layouts return rows too");
     }
 
@@ -555,14 +622,57 @@ mod tests {
     fn an_image_job_writes_the_files_a_canvas_cannot_write_exactly() {
         let image = crate::Image::new([2, 1], vec![255, 0, 0, 128, 0, 0, 255, 255]).expect("an image");
         assert!(!image.opaque());
-        let png = Job::from_bytes(Job::encode(&image, crate::ImageFormat::Png).into_bytes()).run();
+        let png = Job::from_bytes(Job::encode(&image, crate::ImageFormat::Png).into_bytes()).run().expect("a PNG");
         assert_eq!(crate::Image::from_png(&png).expect("a PNG"), image, "colors under alpha are kept");
-        assert_eq!(&Job::encode(&image, crate::ImageFormat::WebP).run()[..4], b"RIFF");
+        assert_eq!(&Job::encode(&image, crate::ImageFormat::WebP).run().expect("a WebP")[..4], b"RIFF");
+        let jpeg = Job::encode(&image, crate::ImageFormat::Jpeg { quality: 90 }).run();
+        assert_eq!(jpeg.unwrap_err().code(), "unsupported");
     }
 
     #[test]
-    fn bytes_that_are_not_a_job_return_nothing() {
-        assert_eq!(Job::from_bytes(vec![1, 0, 0, 0, 9]).run(), Vec::<u8>::new());
-        assert_eq!(Job::from_bytes(Vec::new()).run(), Vec::<u8>::new());
+    fn bytes_that_are_not_a_job_fail() {
+        assert_eq!(Job::from_bytes(vec![1, 0, 0, 0, 9]).run(), Err(unread()));
+        assert_eq!(Job::from_bytes(Vec::new()).run(), Err(unread()));
+    }
+
+    #[test]
+    fn a_job_says_why_it_failed_wherever_it_ran() {
+        let geojson = |text: &str| Job::geojson(text.as_bytes());
+        let here = geojson("{\"type\": \"Feature\", \"geometry\": 3}").run().unwrap_err();
+        assert_eq!(here.code(), "invalid");
+        assert!(here.to_string().contains("not GeoJSON"), "{here}");
+        // Run elsewhere, the same error crosses back in the answer.
+        let elsewhere = Job::from_bytes(geojson("{\"type\": \"Feature\", \"geometry\": 3}").into_bytes()).answer();
+        assert_eq!(Job::answered(elsewhere), Err(here));
+        let tile = Job::tile(TileKey { z: 3, x: 1, y: 2 }, &[], &[0xff; 9]).run().unwrap_err();
+        assert_eq!(tile.to_string(), "3/1/2: not a vector tile");
+    }
+
+    #[test]
+    fn an_answer_reads_back_as_the_result_without_its_trailer() {
+        let point = "{\"type\": \"Point\", \"coordinates\": [1, 2]}";
+        let result = Job::geojson(point.as_bytes()).run().expect("a patch");
+        let answer = Job::geojson(point.as_bytes()).answer();
+        assert_eq!(answer.len(), result.len() + VERSION.len() + 2);
+        assert_eq!(Job::answered(answer), Ok(result));
+        // A job with nothing to say answers with a result of no bytes, which is no failure.
+        let mut no_rows = job(Kind::Lanes, 4);
+        no_rows.len(0);
+        assert_eq!(Job::answered(Job(no_rows.0).answer()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn an_answer_from_another_version_is_refused() {
+        let mut other = Job::geojson(b"{\"type\": \"Point\", \"coordinates\": [1, 2]}").answer();
+        let at = other.len() - 2 - VERSION.len();
+        other.splice(at..other.len() - 2, *b"0.0.1");
+        *other.iter_mut().nth_back(1).expect("a length") = 5;
+        let refused = Job::answered(other).unwrap_err();
+        assert_eq!(refused.code(), "unsupported");
+        assert!(refused.to_string().contains("latkit 0.0.1 ran a job of latkit"), "{refused}");
+        // Bytes with no trailer, as a module from before answers had one returns.
+        for bytes in [Vec::new(), vec![7], vec![1, 2, 3, 250, 0]] {
+            assert_eq!(Job::answered(bytes).unwrap_err().code(), "unsupported");
+        }
     }
 }

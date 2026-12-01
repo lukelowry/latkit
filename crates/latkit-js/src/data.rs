@@ -38,7 +38,8 @@ impl TableBatch {
 }
 
 pub(crate) fn scene(text: &str, tables: Option<TableBatch>) -> Result<latkit::Scene, Error> {
-    let scene = json("scene", text)?;
+    // A scene's paths start at the scene, as those of its failures do: `marks[2].color`.
+    let scene = latkit::from_json(text)?;
     match tables {
         Some(batch) => Ok(latkit::web::with_tables(scene, batch.0)?),
         None => Ok(scene),

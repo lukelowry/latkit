@@ -1,7 +1,8 @@
 //! Diagnostics on stderr. As JSON, one `{ "type", "detail" }` object per line, the shape of a
-//! view's events in JavaScript: `progress` after each frame, `stats` when done, and `error` with
-//! the library's `{ code, message, path }` and the source file. For people, one line per error,
-//! and on a terminal a progress line that rewrites itself.
+//! view's events in JavaScript: `progress` after each frame, `stats` when done, `rows` after a
+//! query, and `error` with the library's failure, `{ code, message, reason, path, steps }`, and
+//! the source file. A usage error is an `error` too, `invalid` at its argument. For people, one
+//! line per error, and on a terminal a progress line that rewrites itself.
 
 use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
@@ -56,6 +57,13 @@ impl Report {
             let _ =
                 writeln!(io::stderr().lock(), "\rlatkit: {frames} frames in {seconds:.1} s, {rate:.1} a second    ");
             self.showing = false;
+        }
+    }
+
+    /// Reports that a query wrote `rows` rows, a page of the `total` that passed its filter.
+    pub(crate) fn rows(&self, rows: usize, total: usize) {
+        if self.json {
+            Report::line(&json!({"type": "rows", "detail": {"rows": rows, "total": total}}));
         }
     }
 
