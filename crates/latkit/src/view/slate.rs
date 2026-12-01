@@ -508,11 +508,12 @@ impl Slate {
             self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
             self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
         } else {
-            // The layer shown keeps up with the trace's newest end while the next one draws.
-            if shown.basis.look == basis.look {
-                let within = shown.held.start..wanted.end.min(shown.held.start + basis.look.ring());
-                self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
-            }
+            // The layer shown keeps up with the trace's newest end while the next one draws, in its
+            // own columns, whatever look it was drawn at: the newest frames never wait for a whole
+            // layer.
+            let end = shown.showing(&wanted, &planning.look).end;
+            let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
+            self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
             let mut next = match self.next.take() {
                 Some(next) if next.basis == basis || shows(&next) => next,
                 Some(next) => {
