@@ -190,6 +190,8 @@ pub(crate) struct Shown {
     pub(crate) shape: super::lists::Shape,
     /// The rows its focus draw lights.
     pub(crate) lit: super::focus::Lit,
+    /// The picture a trace on a plot draws its rows into (see `view/picture.rs`).
+    pub(crate) picture: Option<Box<super::picture::Picture>>,
     /// Why its options, or the whole mark when it is not compiled, do not fit the data, kept until
     /// the data fits again. `told` holds those the view last reported.
     pub(crate) failures: Vec<Error>,
@@ -256,6 +258,7 @@ impl Shown {
             focused: false,
             shape: super::lists::Shape::default(),
             lit: super::focus::Lit::default(),
+            picture: None,
             failures: Vec::new(),
             told: Vec::new(),
             twin: false,
@@ -489,8 +492,14 @@ impl Shown {
         self.channels_named(&["position", "radius", "width", "height", "elevation", "visible", "text"])
     }
 
+    /// A bit mask of the channels that set where its rows draw and how they are stroked: those
+    /// that place them, and a stroke's dash.
+    pub(crate) fn shaping_channels(&self) -> u32 {
+        self.placing_channels() | self.channels_named(&["dash"])
+    }
+
     /// A bit mask of its channels named any of `names`.
-    fn channels_named(&self, names: &[&str]) -> u32 {
+    pub(crate) fn channels_named(&self, names: &[&str]) -> u32 {
         let Some(compiled) = &self.compiled else { return 0 };
         compiled
             .program

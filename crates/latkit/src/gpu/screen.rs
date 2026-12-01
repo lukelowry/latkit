@@ -16,7 +16,6 @@ pub(crate) enum StrokeRead {
     Segments(u32),
     Anchors(u32),
     One(u32),
-    Trace(u32),
 }
 
 impl StrokeRead {
@@ -26,7 +25,7 @@ impl StrokeRead {
             Self::Segments(first) => (first, shaders::READ_SEGMENTS),
             Self::Anchors(first) => (first, shaders::READ_ANCHORS),
             Self::One(first) => (first, shaders::READ_ONE),
-            Self::Trace(_) | Self::Empty => (0, shaders::READ_EMPTY),
+            Self::Empty => (0, shaders::READ_EMPTY),
         }
     }
 }
@@ -63,8 +62,8 @@ impl Screen {
     }
 
     /// Reserves four texels per paint record, two per query span and one per trace sample.
-    pub(crate) fn fit(&mut self, device: &wgpu::Device, records: u32, spans: u32, samples: u32) {
-        let records = records + (spans * 2 + samples).div_ceil(4);
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, records: u32, spans: u32) {
+        let records = records + (spans * 2).div_ceil(4);
         if records <= self.capacity() {
             return;
         }
@@ -98,13 +97,7 @@ impl Screen {
         (scratch, page_bytes): (&mut Words, u32),
     ) {
         let shader = variant.shader();
-        let stride = if shader == shaders::Shader::TracePoints {
-            1
-        } else if mode < shaders::PLACE_SPANS {
-            4
-        } else {
-            2
-        };
+        let stride = if mode < shaders::PLACE_SPANS { 4 } else { 2 };
         let per = self.per_layer() / stride;
         let mut first = 0;
         while first < count {

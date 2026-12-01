@@ -700,6 +700,14 @@ it for the tiles they fetched.
   decoded from them. Tiles a view draws always stay. Past this, the tiles no view draws are
   dropped, least recently drawn first, and fetched again if drawn again. Defaults to 256 MiB.
 
+{#budget-drawperframe .member}
+**`drawPerFrame`**`?: number` [¶](#budget-drawperframe){.headerlink}
+: The most trace segments drawn per frame into the pictures plots show their traces from. A plot
+  draws only the columns that changed, so this bounds the frames that draw every column again:
+  after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the traces it
+  has, stretched to the new range, and draws the newest columns first over the next frames. A
+  frame drawn for a picture or a video always draws them whole. Defaults to 250,000.
+
 ## Themes
 
 How a scene looks: a group of options for each kind of thing it draws, and the lengths those options take.
@@ -950,6 +958,11 @@ Defaults for lines.
 **`halo`**`?:` [`Length`](#length) [¶](#linetheme-halo){.headerlink}
 : The width of a band of the background's color beside each line, as an edge's `halo`. Defaults to
   0, which draws none.
+
+{#linetheme-fill .member}
+**`fill`**`?: number` [¶](#linetheme-fill){.headerlink}
+: The opacity of the area a line on a plot fills (see [`lines.fill`](#lines-fill)), of its row's color. Defaults
+  to 0.25.
 
 (areatheme)=
 
@@ -1379,6 +1392,13 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
 : How each row runs between its samples on a plot. Defaults to `linear`.
 
+{#lines-fill .member}
+**`fill`**`?: string | number` [¶](#lines-fill){.headerlink}
+: What each row fills to on a plot, from its trace: another sampled field's name, or a value. The
+  area between takes the row's color at the theme's `line.fill` opacity, and draws under the
+  mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed only on a
+  plot.
+
 {#lines-markers .member}
 **`markers`**`?:` [`StrokeMarker`](#strokemarker)`[]` [¶](#lines-markers){.headerlink}
 : Markers along each row's path, such as a breaker's square or a transformer's symbol: at most
@@ -1400,6 +1420,15 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 
 A sampled field's name, with or without `$`, or an expression that multiplies the field by a
 number and adds one.
+
+(fill)=
+
+### `Fill`
+
+{.signature}
+`type Fill = number | string`
+
+What a line on a plot fills to, from its trace: another sampled field of its table, or a value.
 
 (areas)=
 

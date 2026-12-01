@@ -23,7 +23,6 @@ import package::lib::state::{row_at, edge_at, line_at, end_vertex, same_vertex, 
 import package::lib::project::{world, clip_of, plot_clip, shows, to_screen, geographic, PROJECTION};
 import package::lib::read::{missing_bits, bits_value, points_of, point_bits, Points};
 import package::lib::trace::{trace_sample, trace_pair, trace_cursor, trace_read, projected_sample};
-import package::lib::atlas::record_word;
 import package::lib::focus::{faded, growth};
 import package::lib::mark::{px, px_per_length};
 import package::lib::points::vertex_half;
@@ -829,7 +828,6 @@ fn screen_length(ca: vec4f, cb: vec4f) -> f32 {
 // Segment `s` on screen (see `OnScreen`).
 fn trace_screen(s: Segment) -> OnScreen {
     var out: OnScreen;
-    let cached = mark.screen_first != NONE;
     let count = mark.trace_points;
     let first = s.index == 0u;
     let start = max(s.index, 1u) - 1u;
@@ -842,18 +840,12 @@ fn trace_screen(s: Segment) -> OnScreen {
         wanted = 2u;
     }
     let n = min(wanted, count - min(head, count));
-    var base = vec3u(0u);
-    if !cached { base = trace_cursor(s.row); }
+    let base = trace_cursor(s.row);
     var before = vec3f(0.0);
     var after = vec3f(0.0);
     for (var i = 0u; i < n; i++) {
         let k = head + i;
-        var bits: vec4u;
-        if cached {
-            bits = record_word(mark.screen_first + s.item * count + k, 0u, 1u);
-        } else {
-            bits = projected_sample(trace_read(base, k));
-        }
+        let bits = projected_sample(trace_read(base, k));
         let valid = !missing_bits(bits.w);
         let clip = vec4f(bitcast<vec2f>(bits.xy), eye.clip_from_world[3].zw);
         let at = to_screen(clip);

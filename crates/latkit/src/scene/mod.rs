@@ -33,7 +33,7 @@ pub use glow::Glow;
 pub use guide::{Legend, Place, Title};
 pub use label::Label;
 pub use layout::{Direction, Interpolation, Layered, Layout, Route, Stress};
-pub use lines::{Lines, Trace};
+pub use lines::{Fill, Lines, Trace};
 pub use mark::Mark;
 pub use marker::{Marker, Shape, StrokeMarker};
 pub use shade::Shade;

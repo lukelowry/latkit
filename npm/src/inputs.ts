@@ -120,6 +120,14 @@ export interface Budget {
    * dropped, least recently drawn first, and fetched again if drawn again. Defaults to 256 MiB.
    */
   tiles?: number;
+  /**
+   * The most trace segments drawn per frame into the pictures plots show their traces from. A plot
+   * draws only the columns that changed, so this bounds the frames that draw every column again:
+   * after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the traces it
+   * has, stretched to the new range, and draws the newest columns first over the next frames. A
+   * frame drawn for a picture or a video always draws them whole. Defaults to 250,000.
+   */
+  drawPerFrame?: number;
 }
 
 /**
@@ -649,6 +657,10 @@ export interface FieldNode {
   step?: boolean;
 }
 
+/** What a line on a plot fills to, from its trace: another sampled field of its table, or a value. */
+export type Fill =
+  /** A value, in the trace's field's units. */ number | /** A sampled field's name. */ string;
+
 /** The target of a view's fit. */
 export type Fit =
   | /** Everything drawn. */ 'all'
@@ -968,6 +980,11 @@ export interface LineTheme {
    * 0, which draws none.
    */
   halo?: Length;
+  /**
+   * The opacity of the area a line on a plot fills (see `lines.fill`), of its row's color. Defaults
+   * to 0.25.
+   */
+  fill?: number;
 }
 
 /**
@@ -994,6 +1011,13 @@ export interface Lines extends MarkOptions, StrokeOptions {
   trace?: string | ExprInput;
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
   interpolation?: Interpolation;
+  /**
+   * What each row fills to on a plot, from its trace: another sampled field's name, or a value. The
+   * area between takes the row's color at the theme's `line.fill` opacity, and draws under the
+   * mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed only on a
+   * plot.
+   */
+  fill?: string | number;
   /**
    * Markers along each row's path, such as a breaker's square or a transformer's symbol: at most
    * four. A shape's name alone, as `"rectangle"`, sits at the path's end.

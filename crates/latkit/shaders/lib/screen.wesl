@@ -1,7 +1,7 @@
 // Network strokes share paint records across drawing and picking. Each record holds four
 // texels and follows the source segment even when height sorting changes the draw order.
-// Focused rows have separate records. Traces use projected samples when the visible window
-// fits the cache. Points project their marker directly.
+// Focused rows have separate records. A trace's draws place its segments themselves, and points
+// project their marker directly.
 
 import package::lib::types::{NONE, STROKE_MARKED, STROKE_BLENDED, ALONG_UNITS, FLOW_UNITS, PATH_TRACE, STATUS};
 import package::lib::state::{row_at, edge_at, end_vertex};

@@ -237,6 +237,20 @@ macro_rules! binary {
 }
 
 impl Expr {
+    /// The greatest number it gives for any row, where its form alone says: a number, the greater
+    /// branch of a choice, or the lesser or greater of two such.
+    pub(crate) fn most(&self) -> Option<f64> {
+        match &*self.0 {
+            Node::Number(n) => Some(*n),
+            Node::When(_, a, b) | Node::Binary(Binary::Max, a, b) => Some(a.most()?.max(b.most()?)),
+            Node::Binary(Binary::Min, a, b) => match (a.most(), b.most()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (one, other) => one.or(other),
+            },
+            _ => None,
+        }
+    }
+
     /// A missing value, `null` in JSON. An option that evaluates to missing uses the theme's value.
     pub fn missing() -> Expr {
         node(Node::Missing)

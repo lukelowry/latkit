@@ -6,8 +6,8 @@ mod common;
 
 use common::{SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
-    Axis, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Follow, Ids, Input, Lines, Modifiers,
-    Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
+    Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input, Lines,
+    Modifiers, Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
 };
 
 #[test]
@@ -918,6 +918,190 @@ fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_fo
     view.set_at(8.0);
     assert_eq!(*view.camera(), limits([4.0, 8.0], Some(Follow::Trail)));
     assert!(view.events().all(|event| !matches!(event, Event::Camera(_))), "following is no event");
+}
+
+#[test]
+fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
+    let Some(gpu) = gpu() else { return };
+    // A line a frame, pixel columns of many frames each, and dashes, which run on across the seam
+    // of the picture's ring of columns. The dashed traces take the color of the value shown, so
+    // their picture keeps rows where the others keep colors.
+    for (per, dashed) in [(1_u32, false), (9, false), (1, true)] {
+        let rows = 5_u32;
+        let data = Data::new("signals");
+        data.apply(Table::new("Signal", Ids::count(rows)).field("hue", (0..rows).map(f64::from).collect::<Vec<_>>()))
+            .expect("valid");
+        let mut frames = 0_u32;
+        let mut append = |count: u32| {
+            for _ in 0..count {
+                let values: Vec<f64> =
+                    (0..rows).map(|row| 0.5 + 0.4 * (f64::from(frames * (row + 3)) * 0.37).sin()).collect();
+                data.apply(Patch::new().append("Signal", [f64::from(frames) / f64::from(per)], [("v", values)]))
+                    .expect("frame");
+                frames += 1;
+            }
+            f64::from(frames - 1) / f64::from(per)
+        };
+        let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+        let scene = || {
+            // A width that a selection changes still bounds how far a stroke reaches.
+            let width = latkit::when(latkit::selected()).then(3.0).otherwise(2.0);
+            let lines = Lines::of("signals", "Signal").trace("v").width(width).dash(dashed);
+            let of = if dashed { field("v") } else { field("hue") };
+            let color = of.colormap(Colormap::GRAYS).domain(-2.0..=f64::from(rows));
+            Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+                .theme(plain_theme())
+                .draw(lines.color(color))
+        };
+        let limits = |end: f64| Camera::Plot { x: [end - 40.0, end], y: Some([0.0, 1.0]), follow: None };
+        let mut live = View::new(&gpu, scene());
+        live.set_sources([&data]).expect("a source");
+        live.set_camera(limits(append(60 * per)));
+        let mut pixels = frame(&gpu, &mut live);
+        let whole = live.stats().instances;
+        // The range slides three times its width as frames arrive, 3.2 pixel columns a step.
+        for _ in 0..120 {
+            let end = append(per);
+            live.set_at(end);
+            live.set_camera(limits(end));
+            pixels = frame(&gpu, &mut live);
+        }
+        assert!(live.stats().instances * 2 < whole, "a frame draws {} of {whole}", live.stats().instances);
+        let mut fresh = View::new(&gpu, scene());
+        fresh.set_camera(*live.camera());
+        fresh.set_at(live.at());
+        fresh.set_sources([&data]).expect("a source");
+        let drawn_whole = frame(&gpu, &mut fresh);
+        let differ = pixels.iter().zip(&drawn_whole).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "{per} frames a unit, dashed {dashed}: pixels differ");
+        assert!(pixels.iter().any(|&p| p != pixels[0]), "the traces draw");
+    }
+}
+
+#[test]
+fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again() {
+    let Some(gpu) = gpu() else { return };
+    gpu.set_budget(Budget { draw_per_frame: 64, ..gpu.budget() });
+    let rows = 4_u32;
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");
+    for t in 0..200_u32 {
+        let values: Vec<f64> = (0..rows).map(|row| 0.5 + 0.4 * (f64::from(t * (row + 2)) * 0.11).sin()).collect();
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", values)])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = || {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(2.0))
+    };
+    let limits = |x: [f64; 2]| Camera::Plot { x, y: Some([0.0, 1.0]), follow: None };
+    let drawn = |pixels: &[[u8; 4]]| pixels.iter().filter(|p| p[0] > 128).count();
+    let mut view = View::new(&gpu, scene());
+    view.set_camera(limits([0.0, 199.0]));
+    view.set_sources([&data]).expect("a source");
+    // The first frame draws the newest columns, and the frames after it the rest.
+    let first = step(&gpu, &mut view);
+    assert!(view.needs_render() && !view.complete(), "columns are still to draw");
+    let whole = frame(&gpu, &mut view);
+    assert!(drawn(&first) > 0 && drawn(&first) * 2 < drawn(&whole), "{} of {}", drawn(&first), drawn(&whole));
+    // At another range, the traces show at once, stretched from the picture drawn, and every
+    // column then draws again at the new range.
+    view.set_camera(limits([40.0, 120.0]));
+    let stretched = step(&gpu, &mut view);
+    assert!(view.needs_render(), "columns are still to draw");
+    let settled = frame(&gpu, &mut view);
+    assert!(drawn(&stretched) * 2 > drawn(&settled), "{} of {}", drawn(&stretched), drawn(&settled));
+    assert!(stretched != settled, "the stretched picture gives way to one drawn at the range");
+    let mut fresh = View::new(&gpu, scene());
+    fresh.set_camera(*view.camera());
+    fresh.set_sources([&data]).expect("a source");
+    assert!(settled == frame(&gpu, &mut fresh), "drawn over several frames, it equals one drawn whole");
+}
+
+#[test]
+fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
+    let Some(gpu) = gpu() else { return };
+    // Two traces that cross: one rises as the other falls.
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(2))).expect("valid");
+    for t in 0..=10 {
+        let v = f64::from(t) / 10.0;
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![v, 1.0 - v])])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = || {
+        let color = field("v").colormap(Colormap::GRAYS).domain(0.0..=1.0);
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace("v").color(color).width(4.0))
+    };
+    let shown = |at: f64| {
+        let mut view = View::new(&gpu, scene());
+        view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([-0.2, 1.2]), follow: None });
+        view.set_at(at);
+        view.set_sources([&data]).expect("a source");
+        view
+    };
+    let mut view = shown(2.0);
+    let early = frame(&gpu, &mut view);
+    // The rising trace, a quarter of the way across, well clear of where the two cross.
+    let (x, y) = (SIZE / 4, (0.95 / 1.4 * f64::from(SIZE)).round() as u32);
+    assert!(at(&early, x, y)[3] == 255 && at(&early, x, y) != at(&early, 2, 2), "the trace draws");
+    view.set_at(8.0);
+    let late = frame(&gpu, &mut view);
+    assert!(view.stats().instances < 8, "a new color draws {} instances", view.stats().instances);
+    assert_ne!(at(&late, x, y), at(&early, x, y), "the trace takes the color of the value shown");
+    assert!(late == frame(&gpu, &mut shown(8.0)), "colored when shown, it equals a view drawn at that coordinate");
+}
+
+#[test]
+fn a_line_on_a_plot_fills_to_another_field_or_a_value() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
+    let append = |t: u32| {
+        let fields = [("high", vec![0.8]), ("low", vec![0.4])];
+        data.apply(Patch::new().append("Signal", [f64::from(t)], fields)).expect("frame");
+    };
+    (0..=10).for_each(append);
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = |fill: Fill| {
+        let mut theme = plain_theme();
+        theme.line.fill = 0.5;
+        let lines = Lines::of("signals", "Signal").trace("high").fill(fill).color(Color::rgb(1.0, 0.0, 0.0));
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() }).theme(theme).draw(lines.width(2.0))
+    };
+    let shown = |fill: Fill, x: [f64; 2]| {
+        let mut view = View::new(&gpu, scene(fill));
+        view.set_camera(Camera::Plot { x, y: Some([0.0, 1.0]), follow: None });
+        view.set_sources([&data]).expect("a source");
+        view
+    };
+    // The rows of the target where values 0.9, 0.6, and 0.2 lie, and whether each is filled: half
+    // the row's red over the black background.
+    let filled = |pixels: &[[u8; 4]], value: f64| {
+        let [r, g, b, _] = at(pixels, SIZE / 2, ((1.0 - value) * f64::from(SIZE)) as u32);
+        assert!(g == 0 && b == 0 && (r == 0 || (110..=145).contains(&r)), "at {value}: {r} {g} {b}");
+        r > 0
+    };
+    let mut band = shown("low".into(), [0.0, 10.0]);
+    let pixels = frame(&gpu, &mut band);
+    assert_eq!([0.9, 0.6, 0.2].map(|v| filled(&pixels, v)), [false, true, false], "between the two fields");
+    let pixels = frame(&gpu, &mut shown(0.0.into(), [0.0, 10.0]));
+    assert_eq!([0.9, 0.6, 0.2].map(|v| filled(&pixels, v)), [false, true, true], "down to the value");
+    // As frames arrive and the range slides, the area keeps up column by column.
+    for t in 11..=40 {
+        append(t);
+        band.set_camera(Camera::Plot { x: [f64::from(t) - 10.0, f64::from(t)], y: Some([0.0, 1.0]), follow: None });
+        frame(&gpu, &mut band);
+    }
+    let slid = frame(&gpu, &mut band);
+    assert!(
+        slid == frame(&gpu, &mut shown("low".into(), [30.0, 40.0])),
+        "drawn column by column, it equals one drawn whole"
+    );
+    assert!(filled(&slid, 0.6));
 }
 
 #[test]

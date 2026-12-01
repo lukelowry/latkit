@@ -349,7 +349,10 @@ impl View {
                     return Some([lo, hi]);
                 };
                 let ends = [lo * scale + offset, hi * scale + offset];
-                Some(if lo > hi { [lo, hi] } else { [ends[0].min(ends[1]), ends[0].max(ends[1])] })
+                let drawn = if lo > hi { [lo, hi] } else { [ends[0].min(ends[1]), ends[0].max(ends[1])] };
+                // A line that fills to a value shows the value too.
+                let filled = m.compiled.as_ref().and_then(|c| c.drawing.fill_value).map(|v| v as f32 * scale + offset);
+                Some(filled.filter(|_| lo <= hi).map_or(drawn, |v| crate::data::widen(drawn, [v, v])))
             })
             .try_fold(crate::data::NO_EXTENT, |values, traced| Some(crate::data::widen(values, traced?)))
     }

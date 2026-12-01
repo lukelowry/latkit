@@ -102,8 +102,9 @@ for (const patch of await view.arrange()) if (patch.data === grid.name) grid.app
 
 ## Memory
 
-`gpu.budget = { bytes, uploadPerFrame }` caps the GPU memory that data uses and the bytes uploaded
-per frame. Set it before data draws, on a `Gpu` created before any view or on `view.gpu`. All views
+`gpu.budget = { bytes, uploadPerFrame, drawPerFrame }` caps the GPU memory that data uses, the
+bytes uploaded per frame, and the trace segments a plot draws per frame (see
+[What a plot draws each frame](time-series.md#what-a-plot-draws-each-frame)). Set it before data draws, on a `Gpu` created before any view or on `view.gpu`. All views
 of one GPU share the budget. A view that needs less than an even split gets all it needs, and the
 other views divide the rest. A table too large for its view's share is split into pages, and the
 view draws only the pages on screen. A patch re-evaluates only the pages it wrote.

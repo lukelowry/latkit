@@ -68,13 +68,15 @@ impl Still {
 }
 
 impl View {
-    /// Chooses the frame's work (`[measure, travel, input]`, see `View::work`), lays out its marks'
-    /// uniforms, and chooses whether it starts from the still, and at which cut, from those and the
+    /// Chooses the frame's work (`[measure, travel, input]`, see `View::work`), plans its pictures,
+    /// lays out its marks' uniforms, and chooses whether it starts from the still, and at which cut, from those and the
     /// view's `uniform`, `eye`, and the overlay sprites drawn `under` the marks. First drops what the
     /// still holds once it no longer shows what this frame would draw. Returns the work and the
     /// marks' uniforms.
     pub(super) fn choose_still(
         &mut self,
+        inner: &mut crate::gpu::Inner,
+        frame: &super::Frame<'_>,
         [measure, travel, input]: [bool; 3],
         uniform: &wgsl::Frame,
         eye: &wgsl::Eye,
@@ -82,6 +84,7 @@ impl View {
     ) -> (Work, Vec<u8>) {
         let work = self.work(measure, travel, input);
         self.reveal();
+        self.plan_pictures(inner, frame, uniform, &work, input);
         let marks = self.mark_uniforms();
         let changed = self.changed_marks(&work, &marks);
         let view = view_stamp(uniform, eye, under, self.drawn_area(), self.scene_version);
@@ -151,6 +154,8 @@ impl View {
                 let shading = shown.compiled.as_ref().and_then(|c| c.drawing.shade.as_ref());
                 let focused = std::mem::take(&mut shown.focused);
                 let rows = (std::mem::replace(&mut shown.drawn, drawn) != drawn) | work.redraws(i) | focused;
+                // A mark that draws through a picture draws as the frame shows its picture.
+                let rows = shown.picture.as_ref().map_or(rows, |picture| picture.changed);
                 (rows, shading.is_some_and(|shading| shading.timed || shading.pointed))
             })
             .unzip();

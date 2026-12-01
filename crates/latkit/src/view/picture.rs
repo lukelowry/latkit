@@ -1,0 +1,1037 @@
+//! Pictures: how a plot draws its traces. Each trace mark draws its rows into a texture of its own,
+//! and frames show that texture, so a frame costs the columns that changed, not every segment of
+//! every row.
+//!
+//! A picture is a ring of pixel columns along the plot's axis. Column `c` counts target pixels from
+//! the axis's zero at the picture's scale, and lives at texture column `c` modulo the texture's
+//! width, so it stays where it was drawn while the plot's range slides past it. The columns of one
+//! width are a page, which draws through a camera of its own: a column's pixels then depend on the
+//! scale, the value range, and the page, never on where the range lies, and a picture brought up
+//! to date column by column equals one drawn whole.
+//!
+//! Each frame draws the columns the range newly shows, and those whose segments changed: where the
+//! trace's plan differs from the plan they were drawn from. A strip of columns draws the segments
+//! that reach into it, clipped to it, and one segment more at each side so every joint in it has
+//! both its neighbors.
+//!
+//! When the scale, the value range, the size, or what the rows draw from changes, every column
+//! draws again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
+//! frames: the picture shown stays, stretched to the new range, while the next one fills newest
+//! column first, and takes its place once whole.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use super::camera::{Area, Camera, Projected};
+use super::passes::{Drawn, Work, offset};
+use super::resources::{MARK_STRIDE, Resources};
+use super::sync::{Course, Plan};
+use super::variants::{Draw, MarkVariants};
+use super::{Frame, View};
+use crate::Space;
+use crate::derive::stamp_of;
+use crate::expr::compile::{Deps, Reads};
+use crate::gpu::Inner;
+use crate::gpu::pipelines::{Asked, Projection, Variant};
+use crate::gpu::shaders::{self as wgsl, Shader};
+use crate::scene::mark::MarkKind;
+
+/// The widest a row in a picture strokes, in CSS pixels. A strip draws the segments within a
+/// stroke's reach of its columns, so the reach has a bound.
+pub(super) const WIDEST: f32 = 64.0;
+
+/// How many of a plan's first points may start the run it shares with the plan before it.
+const FIRST: u32 = 8;
+
+/// The most frames a picture takes to draw every column again: each frame draws at least this
+/// fraction of them, however little the frame's allowance leaves.
+const SPREAD: i64 = 32;
+
+/// The projection a picture's columns draw through: target pixels per axis unit, the value range,
+/// where marks draw and the view's size in CSS pixels, and the pixel ratio.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Look {
+    scale: f64,
+    y: [f64; 2],
+    area: Area,
+    size: [f64; 2],
+    ratio: f32,
+}
+
+impl Look {
+    /// The look of a plot showing `x` and `y` in `area` of a view of `size` CSS pixels. The scale
+    /// is rounded to an `f32`, so rounding in the range's ends as it slides leaves it alone.
+    /// `None` when the range or the area has no width.
+    pub(super) fn of(x: [f64; 2], y: [f64; 2], area: Area, size: [f64; 2], ratio: f32) -> Option<Look> {
+        let room = (area[2] - area[0]) * f64::from(ratio);
+        let scale = f64::from((room / (x[1] - x[0])) as f32);
+        let whole = scale.is_finite() && scale > 0.0 && room >= 1.0 && x[0].is_finite() && size[0] >= 1.0;
+        whole.then_some(Look { scale, y, area, size, ratio })
+    }
+
+    /// The target's size in pixels. A picture's ring is as long as the target is wide.
+    fn pixels(&self) -> [u32; 2] {
+        self.size.map(|css| (css * f64::from(self.ratio)).round().max(1.0) as u32)
+    }
+
+    fn ring(&self) -> i64 {
+        i64::from(self.pixels()[0])
+    }
+
+    /// Target pixels from the target's left edge to where marks draw.
+    fn left(&self) -> f64 {
+        self.area[0] * f64::from(self.ratio)
+    }
+
+    /// The column at the target's left edge when the range starts at `x0`: the nearest whole one.
+    pub(super) fn first(&self, x0: f64) -> i64 {
+        (x0 * self.scale - self.left()).round() as i64
+    }
+
+    /// The camera whose target shows column `first` at its left edge.
+    pub(super) fn camera(&self, first: i64) -> Camera {
+        let x0 = (first as f64 + self.left()) / self.scale;
+        let across = (self.area[2] - self.area[0]) * f64::from(self.ratio) / self.scale;
+        Camera::Plot { x: [x0, x0 + across], y: Some(self.y), follow: None }
+    }
+
+    /// The target row of value 0 and the target pixels per value, counted down the target.
+    fn rows(&self) -> [f64; 2] {
+        let ratio = f64::from(self.ratio);
+        let per = (self.area[3] - self.area[1]) * ratio / (self.y[1] - self.y[0]);
+        [self.area[1] * ratio + self.y[1] * per, -per]
+    }
+}
+
+/// A single span of columns.
+fn only(columns: Range<i64>) -> Vec<Range<i64>> {
+    std::iter::once(columns).collect()
+}
+
+impl Course {
+    fn segments(&self) -> u32 {
+        self.plan.points.saturating_sub(1)
+    }
+
+    /// The columns segment `k` can paint at `scale`, a stroke reaching `reach` columns from its
+    /// line. `None` for a segment that draws nothing.
+    fn span(&self, k: u32, scale: f64, reach: i64) -> Option<Range<i64>> {
+        let (a, b) = (self.across[k as usize] * scale, self.across[k as usize + 1] * scale);
+        (a.is_finite() && b.is_finite()).then(|| a.min(b).floor() as i64 - reach..a.max(b).floor() as i64 + reach + 1)
+    }
+
+    /// The columns segments `segments` can paint.
+    fn over(&self, segments: Range<u32>, scale: f64, reach: i64) -> Option<Range<i64>> {
+        segments.filter_map(|k| self.span(k, scale, reach)).reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    }
+
+    /// The greatest coordinate any point draws at, NaN when it draws none.
+    fn end(&self) -> f64 {
+        self.across.iter().copied().filter(|x| x.is_finite()).fold(f64::NAN, f64::max)
+    }
+
+    /// The runs of points whose segments draw `columns` in full: every segment that can paint
+    /// them, and one more at each side, whose joint with it then has both its neighbors. The
+    /// outer segments' own far joints lie outside the columns.
+    fn pieces(&self, columns: &Range<i64>, scale: f64, reach: i64) -> Vec<Range<u32>> {
+        let mut pieces: Vec<Range<u32>> = Vec::new();
+        for k in 0..self.segments() {
+            let paints = self.span(k, scale, reach).is_some_and(|s| s.start < columns.end && columns.start < s.end);
+            if !paints {
+                continue;
+            }
+            let points = k.saturating_sub(1)..(k + 3).min(self.plan.points);
+            match pieces.last_mut() {
+                Some(last) if points.start <= last.end => last.end = points.end,
+                _ => pieces.push(points),
+            }
+        }
+        pieces
+    }
+
+    /// The columns that draw differently from `before`, under samples of the same lineage: those
+    /// its changed segments can paint, and those the segments of `before` it no longer draws
+    /// could. A segment draws the same when its points and the points beside them are the same
+    /// points in both. The plans share one run of points at most: what a slide or an append keeps.
+    fn changed(&self, before: &Course, scale: f64, reach: i64) -> Vec<Range<i64>> {
+        if Arc::ptr_eq(&self.plan, &before.plan) {
+            return Vec::new();
+        }
+        let (now, old) = (&self.plan, &before.plan);
+        // Where the shared run starts in each: at one of the first points of either. A plan's very
+        // first points can be its own, as a pixel column the range's end cuts short is.
+        let find = |in_plan: &Plan, of: &Plan, k: u32| {
+            let id = of.identity(k)?;
+            (0..in_plan.points).find(|&j| in_plan.identity(j).as_ref() == Some(&id))
+        };
+        let first = |points: u32| 0..points.min(FIRST);
+        let anchor = first(now.points)
+            .find_map(|k| find(old, now, k).map(|j| (k, j)))
+            .or_else(|| first(old.points).find_map(|j| find(now, old, j).map(|k| (k, j))));
+        let Some((k0, j0)) = anchor else { return only(i64::MIN..i64::MAX) };
+        let most = (now.points - k0).min(old.points - j0);
+        let shared = (0..most).take_while(|&i| now.identity(k0 + i) == old.identity(j0 + i)).count() as u32;
+        // The segments both draw alike: those whose four points lie in the shared run, and at an
+        // end both plans share, those beside it.
+        let from = if k0 == 0 && j0 == 0 { 0 } else { k0 + 1 };
+        let ends = k0 + shared == now.points && j0 + shared == old.points;
+        let to = if ends { (k0 + shared).saturating_sub(1) } else { (k0 + shared).saturating_sub(2) };
+        let (from, to) = (from.min(to), to);
+        let moved = |k: u32| k + j0 - k0;
+        let spans = [
+            self.over(0..from, scale, reach),
+            self.over(to..self.segments(), scale, reach),
+            before.over(0..if from == to { before.segments() } else { moved(from) }, scale, reach),
+            before.over(if from == to { 0 } else { moved(to) }..before.segments(), scale, reach),
+        ];
+        spans.into_iter().flatten().collect()
+    }
+}
+
+/// What a picture keeps for each pixel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Content {
+    /// The color its rows painted there, as any draw leaves it. Drawing it is exact, and a row
+    /// that changes color draws every column again.
+    Colors,
+    /// Which rows cover it, and how much (see `draw/rows.wesl`): the frame colors them from what
+    /// they hold now, so a row that changes color draws nothing. What lies beneath a pixel's top
+    /// row shows in the next row's color.
+    Rows,
+}
+
+/// The format of the textures a picture of rows keeps: a row's name survives only bytes stored as
+/// written.
+pub(super) const ROWS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// What a layer's pixels were drawn from: the look, a stamp of how the mark paints its rows, the
+/// samples' lineage, and what it keeps for each pixel.
+#[derive(Clone, Copy, PartialEq)]
+struct Basis {
+    look: Look,
+    paint: u64,
+    lineage: u64,
+    content: Content,
+}
+
+/// A texture rows draw into. One of colors has the group that shows it. One of rows has a second
+/// texture, for the row beneath each pixel's top one.
+struct Canvas {
+    view: wgpu::TextureView,
+    group: Option<wgpu::BindGroup>,
+    under: Option<wgpu::TextureView>,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+}
+
+/// One drawing of a mark's rows: the columns `held` of its ring, drawn from `basis` and `course`.
+struct Layer {
+    canvas: Canvas,
+    basis: Basis,
+    course: Option<Course>,
+    held: Range<i64>,
+    /// The columns it holds that its course draws differently, which wait to draw again.
+    stale: Vec<Range<i64>>,
+    /// The greatest axis coordinate it drew a point at.
+    tail: f64,
+    /// Whether its texture holds nothing yet: its first pass clears it.
+    blank: bool,
+}
+
+/// How a layer is brought up to date.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    /// Every column it holds draws as the course draws it.
+    Exact,
+    /// It follows the trace's newest end, and draws no column it holds before that again.
+    Newest,
+}
+
+/// Columns of one page that a frame draws, and the runs of points whose segments draw them.
+struct Strip {
+    columns: Range<i64>,
+    pieces: Vec<Range<u32>>,
+}
+
+impl Layer {
+    fn scale(&self) -> f64 {
+        self.basis.look.scale
+    }
+
+    /// The columns of this layer's ring that show the axis span columns `columns` of `look` do,
+    /// the newest ring's length of them at most.
+    fn showing(&self, columns: &Range<i64>, look: &Look) -> Range<i64> {
+        let ratio = self.scale() / look.scale;
+        let end = (columns.end as f64 * ratio).ceil() as i64;
+        let start = (columns.start as f64 * ratio).floor() as i64;
+        start.max(end - self.basis.look.ring())..end
+    }
+
+    /// Brings columns `wanted` up to `course`, and returns the strips to draw: first the columns it
+    /// holds that the course draws differently, newest first, then those newer than it holds, then
+    /// those older. It draws the segments `left` allows, and at least a [`SPREAD`]th of the columns.
+    /// The columns it holds that still wait stay stale, and show as they were drawn. Each row
+    /// draws a strip's segments, so `rows` rows cost that many times its segments.
+    fn update(
+        &mut self,
+        course: &Course,
+        wanted: Range<i64>,
+        keep: Keep,
+        reach: i64,
+        rows: u64,
+        left: &mut u64,
+    ) -> Vec<Strip> {
+        let (scale, ring) = (self.scale(), self.basis.look.ring());
+        self.stale.extend(match (&self.course, keep) {
+            (Some(before), Keep::Exact) => course.changed(before, scale, reach),
+            (Some(_), Keep::Newest) if self.tail.is_finite() => {
+                only((self.tail * scale).floor() as i64 - reach..i64::MAX)
+            }
+            (Some(_), Keep::Newest) => Vec::new(),
+            (None, _) => only(i64::MIN..i64::MAX),
+        });
+        self.held = self.held.start.max(wanted.start)..self.held.end.min(wanted.end);
+        if self.held.end <= self.held.start {
+            self.held = wanted.end..wanted.end;
+        }
+        let held = self.held.clone();
+        let mut stale: Vec<Range<i64>> = std::mem::take(&mut self.stale)
+            .into_iter()
+            .map(|s| s.start.max(held.start)..s.end.min(held.end))
+            .filter(|s| s.end > s.start)
+            .collect();
+        stale.sort_unstable_by_key(|s| s.start);
+        let mut merged: Vec<Range<i64>> = Vec::new();
+        for span in stale {
+            match merged.last_mut() {
+                Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                _ => merged.push(span),
+            }
+        }
+        // Each span to draw, and whether it draws from its older end: a stale span and the older
+        // columns draw newest first, and the newer ones from the columns held.
+        let spans = merged.into_iter().rev().map(|s| (s, false)).chain([(held.end..wanted.end, true)]);
+        let spans = spans.chain([(wanted.start..held.start, false)]);
+        let mut least = ((wanted.end - wanted.start + SPREAD - 1) / SPREAD).max(1);
+        let mut strips = Vec::new();
+        for (columns, oldest) in spans.filter(|(columns, _)| columns.end > columns.start) {
+            let part = |n: i64| if oldest { columns.start..columns.start + n } else { columns.end - n..columns.end };
+            let cost = |n: i64| {
+                let pieces = course.pieces(&part(n), scale, reach);
+                (pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows, pieces)
+            };
+            let all = columns.end - columns.start;
+            let (mut low, mut high) = (all, all);
+            if cost(all).0 > *left {
+                low = 0;
+                while low < high {
+                    let middle = low + (high - low + 1) / 2;
+                    if cost(middle).0 <= *left { low = middle } else { high = middle - 1 }
+                }
+            }
+            let n = low.max(least.min(all));
+            least -= n.min(least);
+            if n > 0 {
+                *left = left.saturating_sub(cost(n).0);
+                // A strip lies in one page, and draws only the segments that reach its columns.
+                let drawn = part(n);
+                let mut start = drawn.start;
+                while start < drawn.end {
+                    let end = drawn.end.min((start.div_euclid(ring) + 1) * ring);
+                    strips.push(Strip { columns: start..end, pieces: course.pieces(&(start..end), scale, reach) });
+                    start = end;
+                }
+            }
+            match (columns.start >= held.start && columns.end <= held.end, oldest) {
+                // What is left of a stale span waits.
+                (true, _) if n < all => self.stale.push(columns.start..columns.end - n),
+                (true, _) => {}
+                (false, true) => self.held.end += n,
+                (false, false) => self.held.start -= n,
+            }
+        }
+        self.course = Some(course.clone());
+        if !strips.is_empty() {
+            self.tail = course.end();
+        }
+        strips
+    }
+
+    /// Whether it holds every column of `wanted` as its course draws them.
+    fn whole(&self, wanted: &Range<i64>) -> bool {
+        self.held == *wanted && self.stale.is_empty()
+    }
+}
+
+/// A plot trace mark's picture: the layer frames show, and while every column draws again over
+/// several frames, the layer that will replace it.
+#[derive(Default)]
+pub(crate) struct Picture {
+    shown: Option<Layer>,
+    next: Option<Layer>,
+    spare: Option<Canvas>,
+    /// This frame's strips for the layer shown, and for the next one.
+    work: [Vec<Strip>; 2],
+    /// Its first uniform among the marks', and how many it takes: the one that shows it, then one
+    /// for each page and piece of each strip.
+    block: usize,
+    blocks: usize,
+    /// How the frame shows it (see `draw/picture.wesl`), or `None` when it shows nothing.
+    place: Option<[[f32; 4]; 2]>,
+    placed: u64,
+    /// Whether it shows other than it did last frame.
+    pub(crate) changed: bool,
+    /// Whether columns are still to draw.
+    pub(crate) building: bool,
+    /// The versions of its rows' state, and of what places them, that its layers last drew from,
+    /// and how many times its rows have painted anew.
+    pub(crate) version: u64,
+    pub(crate) shaped: u64,
+    repaints: u64,
+    /// The length of a dash, in CSS pixels.
+    dash: f32,
+    /// Frames in a row that left the spare canvas unused.
+    idle: u32,
+}
+
+/// The frames a spare canvas stays unused before it goes.
+const SPARE_UNUSED: u32 = 120;
+
+/// What a frame gives each picture it plans.
+struct Planning<'a> {
+    look: Look,
+    /// The column at the target's left edge, and the columns marks draw in.
+    first: i64,
+    wanted: Range<i64>,
+    format: wgpu::TextureFormat,
+    device: &'a wgpu::Device,
+    layout: &'a wgpu::BindGroupLayout,
+    /// The picture's opacity: a selection dims it, and the lit draw then draws the lit rows over it.
+    opacity: f32,
+}
+
+impl Canvas {
+    fn new(planning: &Planning<'_>, look: &Look, content: Content) -> Canvas {
+        let size = look.pixels();
+        let format = planning.format(content);
+        let texture = || {
+            let texture = planning.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("latkit picture"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let view = texture();
+        let group = (content == Content::Colors).then(|| {
+            planning.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("latkit picture"),
+                layout: planning.layout,
+                entries: &[wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&view) }],
+            })
+        });
+        Canvas { view, group, under: (content == Content::Rows).then(texture), size, format }
+    }
+}
+
+impl Planning<'_> {
+    /// The format of a canvas of `content`: the frame's for colors, which it shows as stored.
+    fn format(&self, content: Content) -> wgpu::TextureFormat {
+        match content {
+            Content::Colors => self.format,
+            Content::Rows => ROWS,
+        }
+    }
+}
+
+impl Picture {
+    /// A layer drawn from `basis`, holding nothing: on the spare canvas if it fits.
+    fn layer(&mut self, planning: &Planning<'_>, basis: Basis) -> Layer {
+        let rows = basis.content == Content::Rows;
+        let fits = |canvas: &Canvas| {
+            canvas.size == basis.look.pixels()
+                && canvas.format == planning.format(basis.content)
+                && canvas.under.is_some() == rows
+        };
+        let canvas =
+            self.spare.take().filter(fits).unwrap_or_else(|| Canvas::new(planning, &basis.look, basis.content));
+        Layer { canvas, basis, course: None, held: 0..0, stale: Vec::new(), tail: f64::NAN, blank: true }
+    }
+
+    /// Plans this frame's draws from `course`, and how the frame shows the picture.
+    fn plan(&mut self, planning: &Planning<'_>, course: &Course, basis: Basis, reach: i64, rows: u64, left: &mut u64) {
+        let wanted = planning.wanted.clone();
+        self.work = [Vec::new(), Vec::new()];
+        // A layer that shows none of the range draws again in place: there is nothing to keep
+        // showing meanwhile.
+        let shows = |layer: &Layer| {
+            let within = layer.showing(&wanted, &planning.look);
+            layer.held.start < within.end && within.start < layer.held.end
+        };
+        // So does one that every column fits the frame's allowance to draw.
+        let whole = |course: &Course| {
+            let pieces = course.pieces(&wanted, basis.look.scale, reach);
+            pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows
+        };
+        let stays =
+            self.shown.as_ref().is_some_and(|shown| shown.basis == basis || (shows(shown) && whole(course) > *left));
+        if !stays {
+            self.spare = self.shown.take().map(|old| old.canvas).or(self.spare.take());
+            let layer = self.layer(planning, basis);
+            self.shown = Some(layer);
+        }
+        let shown = self.shown.as_mut().expect("just made");
+        if shown.basis == basis {
+            self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
+            self.spare = self.next.take().map(|next| next.canvas).or(self.spare.take());
+        } else {
+            // The layer shown keeps up with the trace's newest end while the next one draws.
+            if shown.basis.look == basis.look {
+                let within = shown.held.start..wanted.end.min(shown.held.start + basis.look.ring());
+                self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
+            }
+            let mut next = match self.next.take() {
+                Some(next) if next.basis == basis || shows(&next) => next,
+                Some(next) => {
+                    self.spare = Some(next.canvas);
+                    self.layer(planning, basis)
+                }
+                None => self.layer(planning, basis),
+            };
+            // A layer started at another look finishes at it, so a range that keeps changing
+            // still gets a whole picture every few frames.
+            let (within, keep) = if next.basis == basis {
+                (wanted.clone(), Keep::Exact)
+            } else {
+                (next.showing(&wanted, &planning.look), Keep::Newest)
+            };
+            self.work[1] = next.update(course, within.clone(), keep, reach, rows, left);
+            if next.whole(&within) {
+                let old = self.shown.replace(next).expect("shown");
+                self.spare = Some(old.canvas);
+                self.work.swap(0, 1);
+                // The old layer's strips drew into a canvas no frame shows now.
+                self.work[1].clear();
+            } else {
+                self.next = Some(next);
+            }
+        }
+        let shown = self.shown.as_ref().expect("shown");
+        self.building = self.next.is_some() || shown.basis != basis || !shown.whole(&wanted);
+        self.place = (shown.held.end > shown.held.start).then(|| shown.placed(planning));
+        let placed = stamp_of(self.place.map(|words| words.map(|w| w.map(f32::to_bits))));
+        self.changed = self.work.iter().any(|strips| !strips.is_empty()) || placed != self.placed;
+        self.placed = placed;
+        self.idle = if self.spare.is_some() && self.next.is_none() { self.idle + 1 } else { 0 };
+        if self.idle > SPARE_UNUSED {
+            self.spare = None;
+        }
+    }
+
+    /// Shows nothing this frame, and keeps nothing drawn.
+    fn clear(&mut self) {
+        let shown = self.shown.take().map(|layer| layer.canvas);
+        *self = Picture { spare: shown.or(self.spare.take()), changed: self.place.is_some(), ..Picture::default() };
+    }
+}
+
+impl Layer {
+    /// How a frame of `planning` shows this layer: the words of `draw/picture.wesl`.
+    fn placed(&self, planning: &Planning<'_>) -> [[f32; 4]; 2] {
+        let (look, now) = (&self.basis.look, &planning.look);
+        let ring = look.ring();
+        let exact = look == now;
+        // Columns count from a whole number of rings, near the range's start, so they keep their
+        // digits as `f32`.
+        let across = look.scale / now.scale;
+        let base = ((planning.first as f64 * across) / ring as f64).floor() as i64 * ring;
+        let ([zero, per], [now_zero, now_per]) = (look.rows(), now.rows());
+        let down = per / now_per;
+        let place = [across, planning.first as f64 * across - base as f64, down, zero - now_zero * down];
+        let held = [(self.held.start - base) as f32, (self.held.end - base) as f32];
+        // A picture of rows dims each row where it colors it.
+        let opacity = if self.basis.content == Content::Rows { 1.0 } else { planning.opacity };
+        [place.map(|v| v as f32), [held[0], held[1], opacity, f32::from(u8::from(exact))]]
+    }
+}
+
+impl View {
+    /// The look of this frame's pictures: `None` unless the view is a plot with a range to show.
+    pub(super) fn look(&self) -> Option<Look> {
+        let Space::Plot(_) = &self.scene.space else { return None };
+        let Camera::Plot { x, y, .. } = self.camera else { return None };
+        let y = y.or(self.plot_y).unwrap_or([0.0, 1.0]);
+        Look::of(x, y, self.edges(), self.size, self.pixel_ratio)
+    }
+
+    /// Whether mark `shown` draws through a picture: a trace on a plot.
+    pub(super) fn pictured(&self, shown: &super::marks::Shown) -> bool {
+        matches!(self.scene.space, Space::Plot(_))
+            && shown.kind() == MarkKind::Lines
+            && shown.path() == wgsl::PATH_TRACE
+            && shown.mark.draws_rows()
+    }
+
+    /// How many target columns a stroke of `shown` reaches from its line: half its widest width,
+    /// its halo and glow, a pixel of antialiased edge, and the pixel a segment runs past a joint.
+    fn stroke_reach(&self, shown: &super::marks::Shown, projected: &Projected) -> i64 {
+        let theme = &self.scene.theme;
+        let width = shown.mark.stroke().map_or(theme.line.width, |stroke| stroke.widest(theme.line.width));
+        let halo = super::uniforms::px(theme.line.halo, &self.scene, projected).max(0.0);
+        let glow = shown.mark.active_glow().map_or(0.0, |glow| glow.radius);
+        let css = 0.5 * width.clamp(0.75, WIDEST) + halo + glow + 1.0;
+        (f64::from(css * self.pixel_ratio)).ceil() as i64 + 2
+    }
+
+    /// Whether mark `shown` draws a picture of rows: its color reads what moves while its rows stay
+    /// where they are (the clock, the pointer, the selection, the camera, a fitted domain, or
+    /// sampled values at the coordinate shown), and nothing it draws needs each pixel's own color:
+    /// no glow, halo, shade, marker, or blend along its strokes.
+    pub(super) fn rowed(&self, shown: &super::marks::Shown) -> bool {
+        let Some(compiled) = shown.compiled.as_ref().filter(|_| self.pictured(shown)) else { return false };
+        let mark = &shown.mark;
+        let fills = compiled.drawing.fill != wgsl::NONE || compiled.drawing.fill_value.is_some();
+        let plain = !fills
+            && mark.active_glow().is_none()
+            && self.scene.theme.line.halo.value() <= 0.0
+            && compiled.drawing.shade.is_none()
+            && mark.hooks().is_empty()
+            && !mark.marked()
+            && !mark.blended();
+        let moving = Deps::SAMPLES | Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::DOMAIN | Deps::CAMERA;
+        let colors = shown.channels_named(&["color"]);
+        let channels = compiled.program.channels.iter().enumerate();
+        plain && channels.filter(|(k, _)| colors & (1 << k) != 0).any(|(_, c)| c.reads.deps.intersects(moving))
+    }
+
+    /// A stamp of how mark `i` paints its rows into a picture of `content`, apart from where its
+    /// trace runs: its uniform but for the trace and focus words, its program's code, the tables of
+    /// the columns it reads beside the trace, and the frame's theme and lengths. A picture of
+    /// colors takes the program's constants too, and one of rows only the tables that the channels
+    /// shaping its rows read.
+    fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content) -> u64 {
+        let shown = &self.marks[i];
+        let Some(compiled) = &shown.compiled else { return 0 };
+        let mut mark = super::uniforms::mark(i, shown, &self.labels, &self.clock, &self.scene, projected);
+        (mark.mask, mark.remap, mark.focus, mark.focused, mark.pieces) = (0, 0, 0, 0, 0);
+        (mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head) = (0, 0, 0, 0, 0);
+        (mark.per_row, mark.fill, mark.fill_head) = (0, 0, 0);
+        (mark.runs, mark.label_metadata, mark.label_positions) = (0, 0, 0);
+        let columns = &compiled.program.columns;
+        let shaping = shown.shaping_channels();
+        let shapes = |c: usize| {
+            let channels = compiled.program.channels.iter().enumerate();
+            channels.filter(|(k, _)| shaping & (1 << k) != 0).any(|(_, ch)| ch.reads.columns & Reads::column(c) != 0)
+        };
+        let tables: Vec<u64> = (0..columns.len())
+            .filter(|&c| !columns[c].trace && (content == Content::Colors || shapes(c)))
+            .map(|c| shown.tables.column_generation(c as u32))
+            .collect();
+        let constants: &[u32] = if content == Content::Colors { &shown.constants } else { &[] };
+        let scale = compiled.drawing.scale.map(f64::to_bits);
+        // What moves and paints no row differently: the clock and pointer, whose marks paint anew
+        // instead, comets, and the grid, which follows the camera.
+        let frame = page_frame(uniform, [0.0; 2], [0.0; 2], [0.0; 2]);
+        let frame = wgsl::Frame {
+            elapsed: 0.0,
+            pointer: [0.0; 2],
+            flow: [0.0; 4],
+            grid_phase: [0.0; 4],
+            grid_step: [0.0; 2],
+            grid_fade: 0.0,
+            ..frame
+        };
+        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, bytemuck::bytes_of(&frame)))
+    }
+
+    /// Whether mark `i` paints its rows anew into a picture of `content` this frame: the frame
+    /// writes them, they were written since its picture last drew, or its shade reads the clock or
+    /// the pointer. A picture of rows paints anew only when what shapes its rows is written.
+    fn repaints(&self, i: usize, work: &Work, content: Content) -> bool {
+        let shown = &self.marks[i];
+        let Some(picture) = &shown.picture else { return false };
+        if content == Content::Rows {
+            return work.reshapes(i, shown) || picture.shaped != shown.place_version;
+        }
+        let shading = shown.compiled.as_ref().and_then(|compiled| compiled.drawing.shade.as_ref());
+        work.redraws(i)
+            || picture.version != shown.version
+            || shading.is_some_and(|shading| shading.timed || shading.pointed)
+    }
+
+    /// Plans every picture's draws for this frame, and how the frame shows each (see the module).
+    /// `uniform` is the frame's, `work` the row work it does, and `input` whether it is drawn for
+    /// the screen: a frame drawn for a picture or a video draws every column at once.
+    pub(super) fn plan_pictures(
+        &mut self,
+        inner: &mut Inner,
+        frame: &Frame<'_>,
+        uniform: &wgsl::Frame,
+        work: &Work,
+        input: bool,
+    ) {
+        let gpu = self.gpu.clone();
+        let device = &gpu.0.device;
+        let look = self.look().filter(|_| !self.unplaced());
+        for i in 0..self.marks.len() {
+            let pictured = look.is_some() && self.pictured(&self.marks[i]);
+            match (&mut self.marks[i].picture, pictured) {
+                (picture @ None, true) => *picture = Some(Box::default()),
+                (Some(picture), false) => picture.clear(),
+                _ => {}
+            }
+        }
+        let Some(look) = look else { return };
+        let Camera::Plot { x, .. } = self.camera else { return };
+        let [w, h] = self.size;
+        let [left, _, across, _] = super::passes::scissor(self.drawn_area().unwrap_or([0.0, 0.0, w, h]), frame);
+        let first = look.first(x[0]);
+        let layout = inner.pipelines.pass_layout(device, Shader::Picture);
+        let planning = Planning {
+            look,
+            first,
+            wanted: first + i64::from(left)..first + i64::from(left + across),
+            format: frame.format,
+            device,
+            layout: &layout,
+            opacity: if uniform.selecting != 0 { uniform.dim } else { 1.0 },
+        };
+        let projected = self.projected();
+        let mut allowance = if input { inner.frame.draw } else { u64::MAX };
+        let mut block = self.uniform_blocks() * self.marks.len() + self.stroke_markers();
+        // Each frame starts at another mark, so one that takes the whole allowance starves none.
+        let count = self.marks.len();
+        self.picture_turn = self.picture_turn.wrapping_add(1);
+        for i in (0..count).map(|k| (k + self.picture_turn) % count) {
+            if self.marks[i].picture.is_none() {
+                continue;
+            }
+            let content = if self.rowed(&self.marks[i]) { Content::Rows } else { Content::Colors };
+            let paint = self.paint(i, uniform, &projected, content);
+            let repaints = self.repaints(i, work, content);
+            let reach = self.stroke_reach(&self.marks[i], &projected);
+            let shown = &mut self.marks[i];
+            let rows = u64::from(shown.rows + shown.exits);
+            let course = shown.tables.course().filter(|_| shown.drawable() && rows > 0);
+            let picture = shown.picture.as_mut().expect("checked");
+            let Some(course) = course else {
+                picture.clear();
+                continue;
+            };
+            picture.repaints += u64::from(repaints);
+            picture.dash = uniform.dash;
+            let paint = stamp_of((paint, picture.repaints));
+            let basis = Basis { look, paint, lineage: course.lineage, content };
+            picture.plan(&planning, &course, basis, reach, rows, &mut allowance);
+        }
+        if input {
+            inner.frame.draw = allowance;
+        }
+        for shown in &mut self.marks {
+            let Some(picture) = &mut shown.picture else { continue };
+            picture.blocks = 1 + picture.work.iter().flatten().map(|strip| strip.pieces.len()).sum::<usize>();
+            picture.block = block;
+            block += picture.blocks;
+        }
+        self.resources.as_mut().expect("created").fit_marks(device, block as u64);
+    }
+
+    /// Whether any picture still has columns to draw.
+    pub(super) fn pictures_building(&self) -> bool {
+        self.marks.iter().any(|shown| shown.picture.as_ref().is_some_and(|picture| picture.building))
+    }
+
+    /// Writes the pictures' uniforms into `marks`, the marks' uniforms, which holds each mark's own
+    /// first: the copy that shows each picture, then a copy for each piece of each strip in each
+    /// page it lies in, whose trace is the piece's points.
+    pub(super) fn picture_uniforms(&self, marks: &mut Vec<u8>) {
+        let size = size_of::<wgsl::Mark>();
+        let stride = MARK_STRIDE as usize;
+        for (i, shown) in self.marks.iter().enumerate() {
+            let Some(picture) = &shown.picture else { continue };
+            marks.resize(marks.len().max((picture.block + picture.blocks) * stride), 0);
+            let base: wgsl::Mark = bytemuck::pod_read_unaligned(&marks[i * stride..i * stride + size]);
+            let mut write = |at: usize, uniform: &wgsl::Mark| {
+                marks[at * stride..at * stride + size].copy_from_slice(bytemuck::bytes_of(uniform));
+            };
+            let mut showing = base;
+            if let Some(place) = picture.place {
+                showing.markers[0] = place[0].map(f32::to_bits);
+                showing.markers[1] = place[1].map(f32::to_bits);
+            }
+            write(picture.block, &showing);
+            let mut at = picture.block + 1;
+            let layers = [picture.shown.as_ref(), picture.next.as_ref()];
+            for (layer, strips) in layers.into_iter().zip(&picture.work) {
+                let Some(layer) = layer else { continue };
+                for (page, _, strip) in paged(strips, layer.basis.look.ring()) {
+                    for piece in &strip.pieces {
+                        let mut uniform = base;
+                        uniform.trace_head = base.trace_head.wrapping_add(piece.start);
+                        uniform.fill_head = base.fill_head.wrapping_add(piece.start);
+                        uniform.trace_points = piece.end - piece.start;
+                        uniform.per_row = uniform.trace_points - 1;
+                        uniform.focus = wgsl::NONE;
+                        uniform.phase = layer.phase(page, picture.dash);
+                        write(at, &uniform);
+                        at += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws this frame's strips into the pictures' layers, each layer in passes of its own, before
+    /// any pass shows them. A strip clears its columns, then draws its pieces' segments through its
+    /// page's camera. A picture of colors takes one pass. One of rows takes two: each pixel's top
+    /// row, then into its second texture, that row's coverage and the row beneath it.
+    pub(super) fn draw_pictures(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        inner: &mut Inner,
+        drawn: &mut Drawn,
+        uniform: &wgsl::Frame,
+    ) {
+        let gpu = self.gpu.clone();
+        let device = &gpu.0.device;
+        let Camera::Plot { x, .. } = self.camera else { return };
+        let mut slot = 0;
+        for i in 0..self.marks.len() {
+            let shown = &self.marks[i];
+            let Some(picture) = shown.picture.as_ref().filter(|picture| picture.work.iter().any(|s| !s.is_empty()))
+            else {
+                continue;
+            };
+            let variants = MarkVariants::shown(shown, &self.scene);
+            let resources = self.resources.as_mut().expect("created before passes");
+            let groups = resources.groups(&gpu.0, inner);
+            // The area a line fills draws under its strokes.
+            let drawing = shown.compiled.as_ref().map(|compiled| &compiled.drawing);
+            let field = shown.tables.fill_layout(shown.offsets.columns).is_some();
+            let fills = drawing.is_some_and(|d| (d.fill != wgsl::NONE && field) || d.fill_value.is_some());
+            let projection = Projection::of(&self.scene.space);
+            let mut block = picture.block + 1;
+            let layers = [picture.shown.as_ref(), picture.next.as_ref()];
+            for (layer, strips) in layers.into_iter().zip(&picture.work) {
+                let Some(layer) = layer.filter(|_| !strips.is_empty()) else { continue };
+                let (look, canvas) = (&layer.basis.look, &layer.canvas);
+                let first = block;
+                block += strips.iter().map(|strip| strip.pieces.len()).sum::<usize>();
+                let fills = fills.then(|| Variant::draw(Shader::Fills, canvas.format, 1).projection(projection));
+                let Some(draws) = passes(inner, resources, device, &variants, canvas, fills) else { continue };
+                // Each page's camera, written before the passes that draw through it.
+                let mut cameras: Vec<(i64, wgpu::BindGroup)> = Vec::new();
+                for (page, _, _) in paged(strips, look.ring()) {
+                    if cameras.iter().any(|(drawn, _)| *drawn == page) {
+                        continue;
+                    }
+                    let camera = look.camera(page * look.ring());
+                    let projected = Projected::new(&self.scene.space, &camera, look.size, look.area, 0.0);
+                    let (cx, cy) =
+                        (super::camera::split(projected.center[0]), super::camera::split(projected.center[1]));
+                    // The pointer, as a shade reads it, where the page shows it.
+                    let shift = (look.first(x[0]) - page * look.ring()) as f32 / look.ratio;
+                    let through = page_frame(uniform, [cx.0, cy.0], [cx.1, cy.1], [shift, 0.0]);
+                    let eye = super::uniforms::eye(&projected, look.size, look.ratio);
+                    cameras.push((page, resources.page(&gpu.0, inner, slot, &through, &eye)));
+                    slot += 1;
+                }
+                let depth = resources.picture_depth(device, canvas.size);
+                let wipe = inner.pipelines.render(device, Variant::draw(Shader::Wipe, canvas.format, 1));
+                let targets = [Some(&canvas.view), canvas.under.as_ref()];
+                for (target, draws) in targets.into_iter().flatten().zip(&draws) {
+                    let pass = StripPass {
+                        target,
+                        depth: &depth,
+                        blank: layer.blank,
+                        wipe: &wipe,
+                        empty: &inner.pipelines.empty,
+                        draws,
+                        cameras: &cameras,
+                        marks: &groups.mark,
+                        first,
+                        rows: shown.rows + shown.exits,
+                    };
+                    pass.draw(encoder, drawn, strips, look.ring());
+                }
+            }
+        }
+        for shown in &mut self.marks {
+            if let Some(picture) = &mut shown.picture {
+                for (layer, strips) in [picture.shown.as_mut(), picture.next.as_mut()].into_iter().zip(&picture.work) {
+                    if let Some(layer) = layer.filter(|_| !strips.is_empty()) {
+                        layer.blank = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// For each mark whose picture shows this frame: the uniform, the shader, and the group that
+    /// show it.
+    pub(super) fn picture_shows(&mut self, inner: &mut Inner) -> Vec<Option<(usize, Shader, wgpu::BindGroup)>> {
+        let gpu = self.gpu.clone();
+        let resources = self.resources.as_ref().expect("created before passes");
+        let shows = |shown: &super::marks::Shown| {
+            let picture = shown.picture.as_ref()?;
+            let canvas = &picture.place.and(picture.shown.as_ref())?.canvas;
+            Some(match (&canvas.group, &canvas.under) {
+                (Some(group), _) => (picture.block, Shader::Picture, group.clone()),
+                (None, under) => {
+                    let under = under.as_ref().expect("a picture of rows");
+                    let group = resources.bind(&gpu.0.device, inner, Shader::Rows, &[(17, &canvas.view), (18, under)]);
+                    (picture.block, Shader::Rows, group)
+                }
+            })
+        };
+        self.marks.iter().map(shows).collect()
+    }
+}
+
+impl Layer {
+    /// How far along the axis page `page` starts, in CSS pixels, within one dash of length `dash`:
+    /// what keeps dashes whole across the seam between two pages.
+    fn phase(&self, page: i64, dash: f32) -> f32 {
+        let look = &self.basis.look;
+        let start = (page * look.ring()) as f64 / f64::from(look.ratio);
+        start.rem_euclid(f64::from(dash.max(1.0))) as f32
+    }
+}
+
+/// What each pass over `canvas` draws with, for a mark of `variants`: one pass for a picture of
+/// colors, the area the mark fills (through `fills`) under its strokes, and two for one of rows.
+/// `None` until every pipeline has landed.
+fn passes(
+    inner: &mut Inner,
+    resources: &mut Resources,
+    device: &wgpu::Device,
+    variants: &MarkVariants,
+    canvas: &Canvas,
+    fills: Option<Variant>,
+) -> Option<Vec<Vec<Drawing>>> {
+    let corners = variants.corners(Draw::Rows);
+    let pipeline = |inner: &mut Inner, draw: Draw| match variants.draw(draw, canvas.format, 1) {
+        Asked::Shader(variant) => Some(inner.pipelines.render(device, variant)),
+        Asked::Hooked(hooks, variant) => inner.pipelines.hooked(device, &hooks, variant),
+        Asked::Kernel(source, variant) => Some(inner.pipelines.kernel(device, &source, variant)),
+    };
+    if canvas.under.is_none() {
+        let rows = pipeline(inner, Draw::Rows)?;
+        let group = resources.pass(device, inner, variants.shader(Draw::Rows));
+        let fills =
+            fills.map(|fills| (inner.pipelines.render(device, fills), resources.pass(device, inner, Shader::Fills), 4));
+        return Some(vec![fills.into_iter().chain([(rows, group, corners)]).collect()]);
+    }
+    let top = resources.pass(device, inner, Shader::StrokesTop);
+    let over = resources.bind(device, inner, Shader::StrokesCover, &[(17, &canvas.view)]);
+    let first = (pipeline(inner, Draw::Top)?, top, corners);
+    let beneath =
+        [(pipeline(inner, Draw::Cover)?, over.clone(), corners), (pipeline(inner, Draw::Second)?, over, corners)];
+    Some(vec![vec![first], beneath.into()])
+}
+
+/// One pass of a layer's strips into one of its textures: what it draws into and tests depth
+/// against, whether the texture holds nothing yet, the pipelines that clear a strip and draw its
+/// pieces, each page's camera, and the marks' uniforms, of which the strips' pieces take those
+/// from `first` on, in order.
+struct StripPass<'a> {
+    target: &'a wgpu::TextureView,
+    depth: &'a wgpu::TextureView,
+    blank: bool,
+    wipe: &'a wgpu::RenderPipeline,
+    empty: &'a wgpu::BindGroup,
+    draws: &'a [Drawing],
+    cameras: &'a [(i64, wgpu::BindGroup)],
+    marks: &'a wgpu::BindGroup,
+    first: usize,
+    rows: u32,
+}
+
+/// What draws a strip's pieces: a pipeline, its shader's pass group, and the corners of each
+/// instance it draws.
+type Drawing = (wgpu::RenderPipeline, wgpu::BindGroup, u32);
+
+impl StripPass<'_> {
+    /// Records the pass over `strips` of a ring `ring` columns long, counting its draws in `drawn`.
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, drawn: &mut Drawn, strips: &[Strip], ring: i64) {
+        let load = if self.blank { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("latkit picture"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: self.target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: self.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let height = self.target.texture().height();
+        let mut at = self.first;
+        for (page, columns, strip) in paged(strips, ring) {
+            // Every row of the columns draws: the frame clips the picture to where marks show.
+            pass.set_scissor_rect(columns.start, 0, columns.end - columns.start, height);
+            if !self.blank {
+                pass.set_bind_group(0, self.empty, &[]);
+                pass.set_bind_group(1, self.empty, &[]);
+                pass.set_pipeline(self.wipe);
+                drawn.draw(&mut pass, 3, 1);
+            }
+            let camera = &self.cameras.iter().find(|(drawn, _)| *drawn == page).expect("written").1;
+            pass.set_bind_group(0, camera, &[]);
+            for (pipeline, group, corners) in self.draws {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(2, group, &[]);
+                for (k, piece) in strip.pieces.iter().enumerate() {
+                    pass.set_bind_group(1, self.marks, &[offset(at + k)]);
+                    drawn.draw(&mut pass, *corners, self.rows * (piece.end - piece.start - 1));
+                }
+            }
+            at += strip.pieces.len();
+        }
+    }
+}
+
+/// Each of `strips` by the pages of a ring `ring` columns long it lies in: the page, the texture
+/// columns its part of that page takes, and the strip.
+fn paged(strips: &[Strip], ring: i64) -> impl Iterator<Item = (i64, Range<u32>, &Strip)> {
+    strips.iter().flat_map(move |strip| {
+        let pages = strip.columns.start.div_euclid(ring)..=(strip.columns.end - 1).div_euclid(ring);
+        pages.map(move |page| {
+            let from = strip.columns.start.max(page * ring) - page * ring;
+            let to = strip.columns.end.min((page + 1) * ring) - page * ring;
+            (page, from as u32..to as u32, strip)
+        })
+    })
+}
+
+/// The frame uniform a page draws through: `uniform` centered at `hi` and `lo`, with no selection,
+/// probe, or fit, so rows paint as themselves, and the pointer moved by `shift` to where the page
+/// shows it.
+fn page_frame(uniform: &wgsl::Frame, hi: [f32; 2], lo: [f32; 2], shift: [f32; 2]) -> wgsl::Frame {
+    let mut frame = *uniform;
+    (frame.center_hi, frame.center_lo) = (hi, lo);
+    frame.pointer = [uniform.pointer[0] + shift[0], uniform.pointer[1] + shift[1]];
+    frame.probe = [-1e9, -1e9];
+    frame.query = [0.0; 4];
+    frame.probe_radius = 0.0;
+    frame.probe_area = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+    frame.probe_cover = [[0.0; 4]; 4];
+    frame.probe_way = [0.0; 2];
+    frame.probe_skip = [wgsl::NONE; 2];
+    frame.probe_covers = 0;
+    (frame.selecting, frame.fitting) = (0, 0);
+    (frame.flow_step, frame.flow_time) = (0.0, 0.0);
+    frame
+}

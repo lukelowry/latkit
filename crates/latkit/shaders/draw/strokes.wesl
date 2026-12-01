@@ -153,7 +153,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     let comet_units = frame.flow_unit == FLOW_UNITS;
     var phase = select(s.along, s.along * px_per_length(), units);
     if PATH == PATH_TRACE {
-        phase = select(vec2f(0.0), vec2f(s.a.x, s.a.x + pixels), PAINTED & (s.dash | (s.flow != 0.0)));
+        phase = select(vec2f(0.0), mark.phase + vec2f(s.a.x, s.a.x + pixels), PAINTED & (s.dash | (s.flow != 0.0)));
     }
     // Comets move on from where their row's travel was last written, at its flow.
     let travel = select(0.0, s.travel + s.flow * frame.flow_time, PAINTED);
@@ -339,7 +339,77 @@ fn stroke_fragment(color: vec4f, v: Varyings, s: Stroke) -> ShadeFragment {
     return shade_fragment(color, v.clip.xy, vec2f(dot(q, dir), dot(q, vec2f(-dir.y, dir.x))), v.bits.z);
 }
 
+@if(!top && !cover && !second)
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
     return fragment_color(v, !GLOW & !LIT_DRAW & (mark.draw == DRAW_OPAQUE));
+}
+
+// The `top`, `cover`, and `second` variants draw a picture of rows (see `draw/rows.wesl`): which
+// rows cover each pixel, and how much, in place of their colors. `top` writes each pixel's row, so
+// the last to draw stays, with its coverage, which blends over what the rows before it left. In
+// a second texture, `cover` writes the coverage of the row `top` left, of which the most stays, and
+// `second` writes every other row that covers enough of the pixel to stand for what lies beneath.
+
+// How much of its pixel the stroke covers, with its dashes.
+@if(top || cover || second)
+fn row_cover(v: Varyings) -> f32 {
+    let s = segment_of(v);
+    let p = pixel(v);
+    if !owns(p, s) {
+        discard;
+    }
+    let part = covered(stroke_distance(p, s), s);
+    if part <= 0.0 {
+        discard;
+    }
+    return part;
+}
+
+// Row `row` as a color that names it: the row plus one, a byte a channel, so no row is clear.
+@if(top || cover || second)
+fn row_name(row: u32) -> vec3f {
+    let name = row + 1u;
+    return vec3f(vec3u(name, name >> 8u, name >> 16u) & vec3u(255u)) / 255.0;
+}
+
+@if(top)
+@fragment
+fn fragment(v: Varyings) -> @location(0) vec4f {
+    return vec4f(row_name(v.bits.z), row_cover(v));
+}
+
+// The picture `top` drew.
+@if(cover || second)
+@group(2) @binding(17) var picture: texture_2d<f32>;
+
+// Whether `top` left this fragment's row at its pixel.
+@if(cover || second)
+fn on_top(v: Varyings) -> bool {
+    let top = textureLoad(picture, vec2i(v.clip.xy), 0).rgb;
+    return all(abs(top - row_name(v.bits.z)) < vec3f(0.5 / 255.0));
+}
+
+@if(cover)
+@fragment
+fn fragment(v: Varyings) -> @location(0) vec4f {
+    let part = row_cover(v);
+    if !on_top(v) {
+        discard;
+    }
+    return vec4f(0.0, 0.0, 0.0, part);
+}
+
+// A row covering less than this much of a pixel does not stand for what lies beneath its top row.
+@if(second)
+const STANDS: f32 = 0.25;
+
+@if(second)
+@fragment
+fn fragment(v: Varyings) -> @location(0) vec4f {
+    let part = row_cover(v);
+    if on_top(v) || part < STANDS {
+        discard;
+    }
+    return vec4f(row_name(v.bits.z), 0.0);
 }

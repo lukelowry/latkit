@@ -61,6 +61,7 @@ const settings = {
       Bursts: 'bursts',
       'Mixed rates': 'rates',
       'Setpoints and gaps': 'steps',
+      'Bands by area': 'bands',
       'Scrub a recording': 'scrub',
       'Recorded day': 'day',
     },
@@ -135,7 +136,7 @@ const traces = (table: Table, chosen: Chosen, more: object = {}): Marks[number] 
  */
 async function views(
   c: Open,
-  marks: (table: Table, chosen: Chosen) => Marks,
+  marks: (table: Table, chosen: Chosen, areas: Table) => Marks,
   camera: Camera,
   table?: Table,
 ) {
@@ -162,7 +163,7 @@ async function views(
       },
       theme: { base: 'dark', background: '#101214', focus: { dim: 0.15 } },
       ease: 0,
-      marks: marks(table ?? live.table('Signal'), chosen),
+      marks: marks(table ?? live.table('Signal'), chosen, live.table('Area')),
     }),
     { region: [0, 0, 0.78, 1], camera },
   );
@@ -286,6 +287,45 @@ const monitors: Record<Chosen['monitor'], (c: Open) => Promise<void>> = {
     const paged: Camera = { x: [0, WINDOW], follow: 'page' };
     feed(c, await views(c, (table, chosen) => [traces(table, chosen)], paged), 2 * WINDOW);
     describe(c, `drawn across fixed limits ${WINDOW} s apart`);
+  },
+
+  async bands(c) {
+    // Each frame folds every signal into its area's least, greatest, and mean, so the plot draws
+    // a band and a line for each area however many signals there are.
+    const color = field('area').colormap(BY_AREA);
+    const made = await views(
+      c,
+      (_, __, areas) => [
+        { lines: areas, trace: 'greatest', fill: 'least', width: 0.75, color },
+        { lines: areas, trace: 'mean', width: 1.8, color, legend: 'Area' },
+      ],
+      TRAILING,
+    );
+    const { s } = made;
+    const values = new Float32Array(s.n);
+    const fold = () => AREAS.map(() => 0);
+    feed(c, made, 3 * WINDOW, (patch, t) => {
+      voltages(s, t, values);
+      const [least, greatest, sum, count] = [
+        fold().fill(Infinity),
+        fold().fill(-Infinity),
+        fold(),
+        fold(),
+      ];
+      for (let i = 0; i < s.n; i++) {
+        const [a, v] = [s.area[i]!, values[i]!];
+        least[a] = Math.min(least[a]!, v);
+        greatest[a] = Math.max(greatest[a]!, v);
+        sum[a]! += v;
+        count[a]! += 1;
+      }
+      patch.append('Area', t, {
+        least,
+        greatest,
+        mean: sum.map((total, a) => total / Math.max(count[a]!, 1)),
+      });
+    });
+    describe(c, `folded into a band and a mean for each of ${AREAS.length} areas`);
   },
 
   async bursts(c) {

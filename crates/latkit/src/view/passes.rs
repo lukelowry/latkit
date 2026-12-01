@@ -75,17 +75,14 @@ impl PreparedFrame {
         let at = std::mem::offset_of!(wgsl::Mark, screen_first);
         for block in uniforms.as_chunks_mut::<{ MARK_STRIDE as usize }>().0 {
             let index = u32::from_ne_bytes(block[..4].try_into().unwrap()) as usize;
-            let first = match self.reads[index] {
-                StrokeRead::Trace(texel) => texel,
-                _ => self.firsts[0][index].unwrap_or(wgsl::NONE),
-            };
+            let first = self.firsts[0][index].unwrap_or(wgsl::NONE);
             block[at..at + 4].copy_from_slice(&first.to_ne_bytes());
         }
     }
 }
 
 /// The scissor rectangle `[x, y, width, height]`, in target pixels, covering `area`.
-fn scissor(area: super::camera::Area, frame: &Frame<'_>) -> [u32; 4] {
+pub(super) fn scissor(area: super::camera::Area, frame: &Frame<'_>) -> [u32; 4] {
     let [w, h] = frame.size.map(f64::from);
     let r = f64::from(frame.pixel_ratio);
     let x0 = (area[0] * r).floor().clamp(0.0, w);
@@ -198,6 +195,9 @@ struct Marks<'a> {
     /// For each mark, the uniform its first stroke marker's draw binds (see
     /// [`View::marker_uniforms`]).
     markers: &'a [usize],
+    /// For each mark that draws through a picture with something to show, the uniform and the
+    /// group that show it (see `view/picture.rs`).
+    pictures: &'a [Option<(usize, Shader, wgpu::BindGroup)>],
 }
 
 impl Marks<'_> {
@@ -454,6 +454,18 @@ impl Marks<'_> {
         if shown.compiled.is_none() || !shown.mark.draws_rows() {
             return;
         }
+        // A mark that draws through a picture shows it in place of its rows, which never draw into
+        // the frame. Its lit rows and comets draw over it.
+        if shown.picture.is_some() && !matches!(draw, Draw::Lit | Draw::Comets) {
+            if let (Draw::Rows, Some((at, shader, group))) = (draw, &self.pictures[i]) {
+                let variant = Variant::draw(*shader, self.format, self.samples);
+                pass.set_bind_group(1, &self.groups.mark, &[offset(*at)]);
+                pass.set_pipeline(&inner.pipelines.render(self.device, variant));
+                pass.set_bind_group(2, group, &[]);
+                drawn.draw(pass, 3, 1);
+            }
+            return;
+        }
         let variants = MarkVariants::shown(shown, self.scene);
         let shader = variants.shader(draw);
         let asked = variants.draw(draw, self.format, self.samples);
@@ -469,7 +481,7 @@ impl Marks<'_> {
         let at = match draw {
             Draw::Opaque => self.count + i,
             Draw::Comets => 2 * self.count + i,
-            Draw::Rows | Draw::Lit | Draw::Depth => i,
+            Draw::Rows | Draw::Lit | Draw::Depth | Draw::Top | Draw::Cover | Draw::Second => i,
         };
         self.bind(pass, &pipeline, shader, at);
         // A recorded mark's instances are numbered from its first record for the draw, which they
@@ -517,19 +529,23 @@ impl Work {
     /// Measuring draws nothing, travel moves only comets, and a background sort changes what a mark
     /// draws only when its order lands.
     pub(super) fn redraws(&self, i: usize) -> bool {
+        self.evaluated.contains(&i) || self.rewrites(i)
+    }
+
+    /// Whether the work changes where `shown`, mark `i`, draws its rows or how they are stroked:
+    /// as [`redraws`](Work::redraws), but for an evaluation of channels that only color rows it
+    /// already holds.
+    pub(super) fn reshapes(&self, i: usize, shown: &super::marks::Shown) -> bool {
+        let shapes = shown.dirty & shown.shaping_channels() != 0 || !shown.fresh.is_empty();
+        (self.evaluated.contains(&i) && shapes) || self.rewrites(i)
+    }
+
+    /// Whether the work rewrites what mark `i` draws from other than by evaluating its channels.
+    fn rewrites(&self, i: usize) -> bool {
         self.sorting.is_some_and(|step| step.mark == i && step.lands)
-            || [
-                &self.frozen,
-                &self.evaluated,
-                &self.resolved,
-                &self.eased,
-                &self.segments,
-                &self.lengths,
-                &self.expanded,
-                &self.ordered,
-            ]
-            .iter()
-            .any(|marks| marks.contains(&i))
+            || [&self.frozen, &self.resolved, &self.eased, &self.segments, &self.lengths, &self.expanded, &self.ordered]
+                .iter()
+                .any(|marks| marks.contains(&i))
     }
 }
 
@@ -980,36 +996,13 @@ impl View {
                 .collect()
         });
         let mut extra = Vec::new();
-        let (mut reads, spans) = self.query_spans(demand, &placed[0], records * 2, &mut extra);
-        // Trace points are one texel each. Limit the optional cache across all marks;
-        // very wide plots or many series can always read their visible sample rings directly.
-        let mut samples = 0;
+        let (reads, spans) = self.query_spans(demand, &placed[0], records * 2, &mut extra);
         let page_bytes = (inner.budget.bytes / 16).clamp(1, 1 << 20) as u32;
         let page_bytes = 1 << page_bytes.ilog2();
-        let limit = page_bytes / 16;
-        for (i, m) in self.marks.iter().enumerate() {
-            if m.path() != wgsl::PATH_TRACE || !drawn[i] || !m.drawable() {
-                continue;
-            }
-            let n = m.tables.traced().saturating_mul(m.rows + m.exits);
-            if n == 0 || n > limit - samples {
-                continue;
-            }
-            let first = records * 4 + spans * 2 + samples;
-            reads[i] = StrokeRead::Trace(first);
-            extra.push(Placement {
-                mark: i,
-                range: [0, n, first],
-                mode: 0,
-                variant: Variant::raster(wgsl::Shader::TracePoints, "point"),
-            });
-            samples += n;
-        }
-        inner.screen.fit(device, records, spans, samples);
-        // Focus changes which rows are addressed. A streaming trace can append samples
-        // independently of row paint. Always refresh these two cases.
+        inner.screen.fit(device, records, spans);
+        // Focus changes which rows are addressed, so their records are always written again.
         #[cfg(target_arch = "wasm32")]
-        let key = (samples == 0 && placed[1].iter().all(Option::is_none)).then(|| {
+        let key = placed[1].iter().all(Option::is_none).then(|| {
             stamp_of((
                 self.id,
                 self.still.placement_version,
@@ -1223,6 +1216,7 @@ impl View {
         let PreparedFrame { still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
         let (from, made) = (*from, *made);
         let marker_uniforms = self.marker_uniforms();
+        let pictures = self.picture_shows(inner);
         let lit = self.can_use(Stage::Lit);
         let resources = self.resources.as_mut().expect("created before passes");
         let groups = resources.groups(&gpu.0, inner);
@@ -1241,6 +1235,7 @@ impl View {
             layered,
             firsts,
             markers: &marker_uniforms,
+            pictures: &pictures,
             under,
             clip,
             until,

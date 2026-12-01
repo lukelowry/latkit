@@ -446,6 +446,16 @@ impl<'a> Compiler<'a> {
         Ok(self.column(use_))
     }
 
+    /// The column of sampled field `name` that a line on a plot fills to, planned and drawn as its
+    /// trace is, at the trace's scale. Errors if `name` is not a sampled field.
+    pub(crate) fn fill(&mut self, name: &str) -> Result<u32> {
+        if self.fields.kind(None, name) != Some(Kind::Sampled) {
+            return Err(invalid("not a sampled field").at(name));
+        }
+        let use_ = ColumnUse { sampled: true, trace: true, ..ColumnUse::own(name, Words::Values) };
+        Ok(self.column(use_))
+    }
+
     /// The program: channel ranges, then a range per fitted domain's reduction.
     pub(crate) fn finish(mut self) -> Program {
         for code in std::mem::take(&mut self.reductions) {

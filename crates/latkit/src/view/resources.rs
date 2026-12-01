@@ -91,6 +91,12 @@ pub(crate) struct Resources {
     passes_generation: (u64, u64, u64, u64),
     targets: Option<Targets>,
     pick_targets: Option<Targets>,
+    /// The depth the passes that draw pictures test against, at the size it was made for.
+    picture_depth: Option<([u32; 2], wgpu::Texture, wgpu::TextureView)>,
+    /// The cameras the pages of pictures draw through: each a frame and an eye uniform, with the
+    /// view group that binds them, built for the generations in `pages_generation`.
+    pages: Vec<(wgpu::Buffer, wgpu::Buffer, Option<wgpu::BindGroup>)>,
+    pages_generation: (u64, u64, u64, u64),
     retired: Retired,
 }
 
@@ -125,6 +131,9 @@ impl Resources {
             passes_generation: (u64::MAX, 0, 0, 0),
             targets: None,
             pick_targets: None,
+            picture_depth: None,
+            pages: Vec::new(),
+            pages_generation: (u64::MAX, 0, 0, 0),
             retired: retired.clone(),
         }
     }
@@ -166,6 +175,83 @@ impl Resources {
         if replaced {
             self.generation += 1;
         }
+    }
+
+    /// Makes room for `count` mark uniforms: the marks' own, and after them the pictures'.
+    pub(crate) fn fit_marks(&mut self, device: &wgpu::Device, count: u64) {
+        if self.marks.ensure(device, MARK_STRIDE * count) {
+            self.generation += 1;
+        }
+    }
+
+    /// The depth a pass drawing a picture of `size` pixels tests against. It keeps nothing between
+    /// passes.
+    pub(crate) fn picture_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        if self.picture_depth.as_ref().is_none_or(|(made, ..)| *made != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("latkit picture depth"),
+                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            if let Some((_, old, _)) = self.picture_depth.replace((size, texture, view)) {
+                self.retired.retire(old);
+            }
+        }
+        self.picture_depth.as_ref().expect("made").2.clone()
+    }
+
+    /// The view group of page camera `slot`, after writing `frame` and `eye` to it: the view's own
+    /// group, but for those two uniforms.
+    pub(crate) fn page(
+        &mut self,
+        gpu: &Shared,
+        inner: &mut Inner,
+        slot: usize,
+        frame: &wgsl::Frame,
+        eye: &wgsl::Eye,
+    ) -> wgpu::BindGroup {
+        let device = &gpu.device;
+        let key = (inner.arena.generation, inner.colormaps.generation, inner.icons.generation, self.generation);
+        if self.pages_generation != key {
+            self.pages_generation = key;
+            for (_, _, group) in &mut self.pages {
+                *group = None;
+            }
+        }
+        let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        while self.pages.len() <= slot {
+            self.pages.push((
+                grown::buffer(device, "latkit page frame", uniform, size_of::<wgsl::Frame>() as u64),
+                grown::buffer(device, "latkit page eye", uniform, size_of::<wgsl::Eye>() as u64),
+                None,
+            ));
+        }
+        let (frames, eyes, group) = &mut self.pages[slot];
+        gpu.queue.write_buffer(frames, 0, bytemuck::bytes_of(frame));
+        gpu.queue.write_buffer(eyes, 0, bytemuck::bytes_of(eye));
+        let entry = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
+        group
+            .get_or_insert_with(|| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("latkit page"),
+                    layout: &inner.pipelines.view_layout,
+                    entries: &[
+                        entry(0, frames.as_entire_binding()),
+                        entry(1, self.program.binding()),
+                        entry(2, wgpu::BindingResource::TextureView(&inner.colormaps.view)),
+                        entry(3, wgpu::BindingResource::Sampler(&gpu.sampler)),
+                        entry(4, eyes.as_entire_binding()),
+                        entry(5, self.lit.binding()),
+                    ],
+                })
+            })
+            .clone()
     }
 
     /// Makes room for `words` of program. Returns true when the texture was replaced and must be
@@ -359,13 +445,20 @@ impl Resources {
         if let Some(group) = self.passes.get(&shader) {
             return group.clone();
         }
-        let group = self.bind(device, inner, shader);
+        let group = self.bind(device, inner, shader, &[]);
         self.passes.insert(shader, group.clone());
         group
     }
 
-    /// Builds `shader`'s pass group from the bindings its WGSL declares.
-    fn bind(&self, device: &wgpu::Device, inner: &mut Inner, shader: Shader) -> wgpu::BindGroup {
+    /// Builds `shader`'s pass group from the bindings its WGSL declares. `pictures` gives the
+    /// texture of each picture binding it declares, by slot.
+    pub(crate) fn bind(
+        &self,
+        device: &wgpu::Device,
+        inner: &mut Inner,
+        shader: Shader,
+        pictures: &[(u32, &wgpu::TextureView)],
+    ) -> wgpu::BindGroup {
         let layout = inner.pipelines.pass_layout(device, shader);
         let entries: Vec<wgpu::BindGroupEntry<'_>> = shader
             .source()
@@ -392,6 +485,9 @@ impl Resources {
                     14 => wgpu::BindingResource::TextureView(&self.cells.view),
                     15 => wgpu::BindingResource::TextureView(&inner.icons.view),
                     16 => self.blocks.binding(),
+                    slot @ (17 | 18) => wgpu::BindingResource::TextureView(
+                        pictures.iter().find(|(s, _)| *s == slot).expect("a picture for the binding").1,
+                    ),
                     other => unreachable!("no resource for pass binding {other}"),
                 };
                 wgpu::BindGroupEntry { binding: binding.slot, resource }

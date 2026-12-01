@@ -49,6 +49,45 @@ A plot draws its traces whole, on both sides of the coordinate. With
 `space: { plot: { ahead: false } }` it draws them only up to the coordinate, so a playhead that
 crosses the plot draws them in from the left.
 
+## Fill to a field or a value
+
+A line on a plot fills from its trace to another sampled field, or to a value, in its row's color
+at the theme's `line.fill` opacity:
+
+```ts
+marks: [
+  { lines: areas, trace: 'greatest', fill: 'least' }, // the band between two fields
+  { lines: areas, trace: 'mean' },
+  { lines: feeders, trace: 'load', fill: 0 }, // the area down to zero
+];
+```
+
+The field draws at the trace's scale, and a plot without a value range fits it too. To show
+thousands of signals as a few bands, fold each frame into its groups' least, greatest, and mean as
+you append it, and trace those: a frame then costs the groups, not the signals.
+
+## What a plot draws each frame
+
+A plot keeps a picture of each trace mark and draws only the pixel columns that changed: those a
+sliding range brings into view, and those where new frames arrived. A frame of a live monitor
+costs the newest few columns of every row, however long the range is.
+
+A new scale, value range, size, or style draws every column again. Up to
+`gpu.budget.drawPerFrame` segments, 250,000 unless set, that happens within the frame. Past it,
+the plot shows the traces it has, stretched to the new range, and draws the newest columns first
+over the next frames, 32 at most. `view.complete()` resolves once every column is drawn, and a
+frame drawn for a picture or a video always draws them all. Raise the budget on a fast GPU to
+redraw at once, and lower it where frames run long.
+
+A trace whose color reads what moves on its own, such as a sampled field at the coordinate shown,
+the clock, or the selection, keeps which rows cover each pixel in place of their colors, and
+colors them when shown. A new color then draws no segment, so scrubbing a plot colored by value
+costs a screen of pixels. Where more than two such traces cover one pixel, those beneath the top
+one show in the color of the row just beneath it. A trace with a glow, a halo, a shade, markers,
+or a blend along it keeps its colors, and draws again when they change.
+
+A trace strokes at most 64 CSS pixels wide.
+
 ## Fetch long histories in spans
 
 Write a history too large to load at once as time tiles. A view then fetches only what it draws:

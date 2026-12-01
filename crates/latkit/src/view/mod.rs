@@ -18,6 +18,7 @@ mod labels;
 mod lists;
 mod marks;
 mod passes;
+mod picture;
 mod plan;
 mod probe;
 mod program;
@@ -172,6 +173,8 @@ pub struct View {
     comets_shown: f64,
     /// What the still holds, and whether this frame starts from it (see `View::choose_still`).
     still: still::Still,
+    /// Counts frames that planned pictures, so each starts at another mark.
+    picture_turn: usize,
     events: Events,
     /// The signal that finished work wakes, and a waker for it. Readbacks, jobs, and fetches keep
     /// clones of the waker.
@@ -326,6 +329,7 @@ impl View {
             travel_written: 0.0,
             comets_shown: 1.0,
             still: still::Still::default(),
+            picture_turn: 0,
             events: Events::default(),
             waker: Waker::from(signal.clone()),
             compile_waker: signal.compilation(),
@@ -1383,6 +1387,8 @@ impl View {
             // Heights that changed sort in later frames, a few passes each.
             || self.marks.iter().any(|m| m.height_order.stale())
             || self.sorting()
+            // A picture drawing every column again over several frames shows more each frame.
+            || self.pictures_building()
             || self.gpu.0.lock().arena.uploading()
             || self.room != frame::Room::Found
     }
@@ -1423,6 +1429,7 @@ impl View {
             || self.derived.tiles.pending()
             || self.marks.iter().any(|m| m.begin.is_some())
             || self.guides.retry
+            || self.pictures_building()
     }
 
     fn wake(&mut self) {
@@ -1449,7 +1456,7 @@ impl View {
             derived: !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
-            marks: marks().any(|m| m.counting() || m.begin.is_some()),
+            marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.pictures_building(),
         }
     }
 
@@ -1533,13 +1540,19 @@ impl View {
         ])
     }
 
-    /// The camera the frame draws through: a plot without a value range shows the fitted one.
+    /// The camera the frame draws through. A plot without a value range shows the fitted one, and
+    /// its range starts on a whole target pixel column of its pictures (see `view/picture.rs`), so
+    /// its traces, its grid, and what the pointer finds line up.
     fn drawn_camera(&self) -> Camera {
-        match self.camera {
-            Camera::Plot { x, y: None, follow } => {
+        match (self.camera, self.look()) {
+            (Camera::Plot { x, follow, .. }, Some(look)) => match look.camera(look.first(x[0])) {
+                Camera::Plot { x, y, .. } => Camera::Plot { x, y, follow },
+                camera @ Camera::Map { .. } => camera,
+            },
+            (Camera::Plot { x, y: None, follow }, None) => {
                 Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])), follow }
             }
-            camera => camera,
+            (camera, _) => camera,
         }
     }
 

@@ -134,6 +134,9 @@ impl MarkVariants {
         match draw {
             Draw::Rows | Draw::Opaque | Draw::Comets | Draw::Depth => every,
             Draw::Lit => focus,
+            Draw::Top => Shader::StrokesTop,
+            Draw::Cover => Shader::StrokesCover,
+            Draw::Second => Shader::StrokesSecond,
         }
     }
 
@@ -418,6 +421,19 @@ impl View {
     /// Draw dependencies known after refreshing the data and planning its resident rows.
     pub(super) fn draw_work(&self) -> Vec<Asked> {
         let mut needs = channels(self.marks.iter());
+        // A trace whose rows change color on their own draws a picture of rows (see
+        // `view/picture.rs`): three passes into textures of its own, and one that shows them.
+        for shown in self.marks.iter().filter(|shown| self.rowed(shown)) {
+            let variants = MarkVariants::shown(shown, &self.scene);
+            needs.extend(
+                [Draw::Top, Draw::Cover, Draw::Second].map(|draw| variants.draw(draw, super::picture::ROWS, 1)),
+            );
+            needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::picture::ROWS, 1)));
+            for asking in &self.asked {
+                needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
+            }
+        }
+        needs.dedup();
         // A former paged drawing can remain visible until its replacement is published.
         if self.planning.plans().values().any(|p| p.draw != crate::derive::tiled::Draw::Whole)
             || self.marks.iter().any(|m| m.drawing().is_some())
@@ -623,7 +639,17 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         stages.add(Stage::Lit, variants.draw(Draw::Lit, format, samples));
     }
     if variants.path == PATH_TRACE {
-        stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::TracePoints, "point")));
+        // A trace draws its rows into a picture, one sample a pixel, and frames show the picture.
+        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Picture, format, samples)));
+        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
+        if samples > 1 && mark.draws_rows() {
+            stages.add(Stage::Draw, variants.draw(Draw::Rows, format, 1));
+        }
+        // A line that fills draws the area under its strokes, in the same picture.
+        if matches!(mark, Mark::Lines(lines) if lines.fill.is_some()) {
+            let fills = Variant::draw(Shader::Fills, format, 1).projection(variants.projection);
+            stages.add(Stage::Draw, Asked::Shader(fills));
+        }
     }
     if let Some(screen) = variants.screen() {
         stages.add(Stage::Draw, Asked::Shader(screen));

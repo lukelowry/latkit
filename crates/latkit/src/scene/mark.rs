@@ -156,13 +156,14 @@ impl Stroke {
         self.width.as_ref().map_or(crate::Size::ANY, |size| size.px)
     }
 
-    /// The widest any row draws, in CSS pixels: the theme's `theme` CSS pixels when unset, a
-    /// number of CSS pixels within its bounds, and otherwise its upper bound, which may be infinite.
+    /// The widest any row draws, in CSS pixels: the theme's `theme` CSS pixels when unset, the
+    /// most CSS pixels its expression gives where its form says (see [`Expr::most`]), within its
+    /// bounds, and otherwise its upper bound, which may be infinite.
     pub(crate) fn widest(&self, theme: f32) -> f32 {
         let Some(size) = &self.width else { return theme };
         let [least, most] = size.px;
-        match &*size.expr.0 {
-            crate::expr::Node::Number(px) if !size.units => (*px as f32).clamp(least, most),
+        match size.expr.most() {
+            Some(px) if !size.units => (px as f32).clamp(least, most),
             _ => most,
         }
     }
@@ -426,6 +427,10 @@ pub(crate) struct Drawing {
     pub(crate) trace: u32,
     /// The scale and offset a trace draws its field's values at: `value × scale + offset`.
     pub(crate) scale: [f64; 2],
+    /// What a line on a plot fills to: the program column of a sampled field (`NONE` for none), or
+    /// a value.
+    pub(crate) fill: u32,
+    pub(crate) fill_value: Option<f64>,
     /// Program columns, `NONE` when absent. `geometry` holds the points a stroke's path runs
     /// through (a net's star, bends, or a line's path) or an area's triangles. `lane` holds each
     /// row's lane among edges joining the same two vertices.
@@ -453,6 +458,8 @@ impl Drawing {
             blend: [0; 2],
             trace: wgsl::NONE,
             scale: [1.0, 0.0],
+            fill: wgsl::NONE,
+            fill_value: None,
             geometry: wgsl::NONE,
             lane: wgsl::NONE,
             label: None,

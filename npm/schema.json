@@ -2761,6 +2761,18 @@
               "$ref": "#/$defs/Interpolation",
               "description": "How each row runs between its samples on a plot. Defaults to `linear`."
             },
+            "fill": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Fill"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What each row fills to on a plot, from its trace: another sampled field's name, or a value.\nThe area between takes the row's color at the theme's `line.fill` opacity, and draws under\nthe mark's lines. A field draws at the trace's scale and offset, as a value does. Allowed\nonly on a plot.",
+              "tsType": "string | number"
+            },
             "markers": {
               "type": "array",
               "items": {
@@ -2829,6 +2841,20 @@
         }
       ],
       "description": "How a line runs between its samples."
+    },
+    "Fill": {
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double",
+          "description": "A value, in the trace's field's units."
+        },
+        {
+          "type": "string",
+          "description": "A sampled field's name."
+        }
+      ],
+      "description": "What a line on a plot fills to, from its trace: another sampled field of its table, or a value."
     },
     "Areas": {
       "allOf": [
@@ -3226,6 +3252,11 @@
         "halo": {
           "$ref": "#/$defs/Length",
           "description": "The width of a band of the background's color beside each line, as an edge's\n[`halo`](EdgeTheme::halo). Defaults to 0, which draws none."
+        },
+        "fill": {
+          "type": "number",
+          "format": "float",
+          "description": "The opacity of the area a line on a plot fills (see [`Lines::fill`](crate::Lines::fill)), of\nits row's color. Defaults to 0.25."
         }
       },
       "description": "Defaults for lines."
@@ -4486,6 +4517,12 @@
           "format": "uint64",
           "minimum": 0,
           "description": "Memory in bytes for the tiles fetched from every [`Tiles`](crate::Tiles) source the views\ndraw, and the rows decoded from them. Tiles a view draws always stay. Past this, the tiles\nno view draws are dropped, least recently drawn first, and fetched again if drawn again.\nDefaults to 256 MiB."
+        },
+        "drawPerFrame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most trace segments drawn per frame into the pictures plots show their traces from. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [
@@ -5918,12 +5955,19 @@
           "format": "uint64",
           "minimum": 0,
           "description": "Memory in bytes for the tiles fetched from every [`Tiles`](crate::Tiles) source the views\ndraw, and the rows decoded from them. Tiles a view draws always stay. Past this, the tiles\nno view draws are dropped, least recently drawn first, and fetched again if drawn again.\nDefaults to 256 MiB."
+        },
+        "drawPerFrame": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most trace segments drawn per frame into the pictures plots show their traces from. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
         }
       },
       "required": [
         "bytes",
         "uploadPerFrame",
-        "tiles"
+        "tiles",
+        "drawPerFrame"
       ],
       "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
     },

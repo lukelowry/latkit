@@ -815,6 +815,7 @@ const sections = {
         'Meet',
         'Lines',
         'Trace',
+        'Fill',
         'Areas',
         'Marker',
         'Shape',

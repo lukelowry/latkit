@@ -53,6 +53,13 @@ pub(crate) enum Draw {
     Opaque,
     Comets,
     Depth,
+    /// The first pass of a picture of rows (see `draw/strokes.wesl`): each pixel's top row, its
+    /// coverage blending over what the rows before it left.
+    Top,
+    /// The second, which writes only alpha: the most the top row covers each pixel.
+    Cover,
+    /// The third, which writes only color: the row beneath each pixel's top one.
+    Second,
 }
 
 /// Fixed geometry projection; shared expression kernels can still read any view.
@@ -357,7 +364,8 @@ impl Variant {
     /// Normal and opaque draws share one program and differ in depth state. The backdrop draws its
     /// depth alone with an entry of its own.
     pub(crate) fn mode(mut self, draw: Draw) -> Self {
-        if layered(self.shader) || (self.shader == Shader::Backdrop && draw == Draw::Depth) {
+        let rows = matches!(self.shader, Shader::StrokesTop | Shader::StrokesCover | Shader::StrokesSecond);
+        if layered(self.shader) || rows || (self.shader == Shader::Backdrop && draw == Draw::Depth) {
             self.draw = draw;
         }
         self
@@ -609,7 +617,7 @@ pub(crate) struct Pipelines {
 /// The primitive topology of a render shader.
 fn topology(shader: Shader) -> wgpu::PrimitiveTopology {
     match shader {
-        Shader::Backdrop | Shader::Still => wgpu::PrimitiveTopology::TriangleList,
+        Shader::Backdrop | Shader::Still | Shader::Picture | Shader::Wipe => wgpu::PrimitiveTopology::TriangleList,
         _ => wgpu::PrimitiveTopology::TriangleStrip,
     }
 }
@@ -642,7 +650,9 @@ fn opaque(shader: Shader, draw: Draw) -> bool {
 /// ignore depth.
 fn depth(shader: Shader, draw: Draw) -> wgpu::DepthStencilState {
     let compare = match shader {
-        Shader::Backdrop | Shader::Still | Shader::Overlay | Shader::Glyphs => wgpu::CompareFunction::Always,
+        Shader::Backdrop | Shader::Still | Shader::Picture | Shader::Wipe | Shader::Overlay | Shader::Glyphs => {
+            wgpu::CompareFunction::Always
+        }
         shader if layered(shader) && draw != Draw::Rows => wgpu::CompareFunction::GreaterEqual,
         shader if layered(shader) => wgpu::CompareFunction::Greater,
         Shader::Areas | Shader::AreasShaded => wgpu::CompareFunction::Greater,
@@ -1224,10 +1234,30 @@ impl Pipelines {
         let (format, samples) = variant.target.expect("a render variant");
         let raster = variant.entry != "vertex";
         let layout = self.pipeline_layout(device, shader);
+        let part = |src_factor, dst_factor, operation| wgpu::BlendComponent { src_factor, dst_factor, operation };
+        let (one, add) = (wgpu::BlendFactor::One, wgpu::BlendOperation::Add);
+        let blend = match variant.draw {
+            _ if raster || shader == Shader::Wipe => None,
+            Draw::Top => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent::REPLACE,
+                alpha: part(one, wgpu::BlendFactor::OneMinusSrcAlpha, add),
+            }),
+            Draw::Cover => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent::REPLACE,
+                alpha: part(one, one, wgpu::BlendOperation::Max),
+            }),
+            Draw::Second => Some(wgpu::BlendState::REPLACE),
+            _ => Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        };
         let target = Some(wgpu::ColorTargetState {
             format,
-            blend: (!raster).then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            write_mask: if variant.draw == Draw::Depth { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
+            blend,
+            write_mask: match variant.draw {
+                Draw::Depth => wgpu::ColorWrites::empty(),
+                Draw::Cover => wgpu::ColorWrites::ALPHA,
+                Draw::Second => wgpu::ColorWrites::COLOR,
+                _ => wgpu::ColorWrites::ALL,
+            },
         });
         let targets = [target];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

@@ -49,6 +49,10 @@ const REWRITE: f64 = 60.0;
 const REST: f64 = 0.15;
 const FADE: f64 = 0.12;
 
+/// How far past each end of a plot's range its traces are planned, in CSS pixels: further than
+/// most strokes reach from their line.
+const TRACE_PAD: f64 = 16.0;
+
 impl View {
     /// Records `frame` of the scene into `encoder`. The caller submits it. Until the view is
     /// [ready](View::ready) for the frame's target, it records nothing and the target keeps its
@@ -166,8 +170,8 @@ impl View {
         let eye = uniforms::eye(&projected, self.size, self.pixel_ratio);
         let (sprites, under) = self.overlay(&mut inner);
         self.lay_out_blocks();
-        let (work, mut marks) =
-            self.choose_still([measure.is_some(), catch_up, input], &uniform, &eye, &sprites[..under as usize]);
+        let (asks, below) = ([measure.is_some(), catch_up, input], &sprites[..under as usize]);
+        let (work, mut marks) = self.choose_still(&mut inner, frame, asks, &uniform, &eye, below);
         if let Some(readback) = self.prepare_rows(encoder, &mut inner, work) {
             self.measuring_started(readback, measure.and_then(|m| m.fit));
         }
@@ -180,9 +184,9 @@ impl View {
         prepared.locate_uniforms(&mut marks);
         self.write_uniforms(&uniform, &eye, &sprites, &marks);
         self.place_labels(encoder, &mut inner, &eye, labels, &prepared.reads);
+        self.draw_pictures(encoder, &mut inner, &mut drawn, &uniform);
         self.draw(encoder, &mut inner, &mut drawn, frame, [under, sprites.len() as u32], &prepared);
-        self.stats.draws = drawn.draws;
-        self.stats.instances = drawn.instances;
+        (self.stats.draws, self.stats.instances) = (drawn.draws, drawn.instances);
         if let Some(probe) = probe {
             let readback = self.probe(encoder, &mut inner, &probe, &prepared.reads);
             self.probing(probe, readback);
@@ -208,6 +212,9 @@ impl View {
             shown.carry = false;
             shown.frozen = super::marks::Blocks::default();
             shown.settles = false;
+            if let Some(picture) = &mut shown.picture {
+                (picture.version, picture.shaped) = (shown.version, shown.place_version);
+            }
         }
     }
 
@@ -593,7 +600,8 @@ impl View {
     /// The comets draw of a mark whose segments have records numbers its instances by its comet
     /// slots, so its copy's `list` is theirs, or `NONE` while it has none. After those come the
     /// copies for the markers along each mark's strokes, in mark order (see
-    /// [`marker_uniforms`](View::marker_uniforms)).
+    /// [`marker_uniforms`](View::marker_uniforms)). Last come those of the pictures (see
+    /// [`picture_uniforms`](View::picture_uniforms)).
     pub(super) fn mark_uniforms(&self) -> Vec<u8> {
         let count = self.marks.len();
         let blocks = self.uniform_blocks();
@@ -624,17 +632,18 @@ impl View {
                 write(2 * count + i, &uniform);
             }
         }
+        self.picture_uniforms(&mut marks);
         marks
     }
 
     /// How many markers the marks' strokes carry in all, each with a uniform of its own.
-    fn stroke_markers(&self) -> usize {
+    pub(super) fn stroke_markers(&self) -> usize {
         self.marks.iter().map(|shown| shown.mark.stroke_markers().len()).sum()
     }
 
     /// How many uniforms each mark's own draws bind: its rows', its opaque draw's, and where any
     /// mark has comets, its comets'.
-    fn uniform_blocks(&self) -> usize {
+    pub(super) fn uniform_blocks(&self) -> usize {
         if self.marks.iter().any(|shown| shown.mark.flows()) { 3 } else { 2 }
     }
 
@@ -650,15 +659,22 @@ impl View {
         self.marks.iter().map(first).collect()
     }
 
-    /// What traces show: the plot's x range, its width in device pixel columns, and the most
-    /// entries the plan lets a trace hold. A line sets how its own trace steps.
+    /// What traces show: the plot's x range and [`TRACE_PAD`] CSS pixels beyond each end, its width
+    /// in device pixel columns, and the most entries the plan lets a trace hold. A line sets how
+    /// its own trace steps. Past each end, a trace's first and last segments, which join nothing
+    /// beyond them, lie off the plot, so a range that slides shows every segment as it drew when
+    /// it came into view (see `view/picture.rs`).
     fn trace_window(&self) -> Window {
+        let area = self.edges();
+        let room = (area[2] - area[0]).max(1.0);
         let across = match self.camera {
-            Camera::Plot { x, .. } => Some(x),
+            Camera::Plot { x, .. } => {
+                let pad = TRACE_PAD * (x[1] - x[0]) / room;
+                Some(if pad.is_finite() { [x[0] - pad, x[1] + pad] } else { x })
+            }
             Camera::Map { .. } => None,
         };
-        let area = self.edges();
-        let columns = ((area[2] - area[0]) * f64::from(self.pixel_ratio)).max(1.0) as u32;
+        let columns = ((room + 2.0 * TRACE_PAD) * f64::from(self.pixel_ratio)).max(1.0) as u32;
         Window { across, columns, most: self.trace_entries, steps: 0 }
     }
 
