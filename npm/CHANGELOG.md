@@ -1,5 +1,62 @@
 # latkit
 
+## 0.14.0
+
+### Minor Changes
+
+- fc9d43d: A failure says where and why on every surface, and input that used to stop the page fails instead.
+
+  - Added: `LatkitError.reason` and `LatkitError.steps`: why it failed, and its path as steps, such as `['marks', 2, 'color']`. A thrown error, a view's `failures`, and the command line's JSON diagnostics carry both. A name with a dot or of digits stays one step. Rust: `Error::reason`, and `Path` and `Step` serialize.
+  - Added: `load()` takes a `signal`, which bounds how long that call waits.
+  - Added: `Gpu.shared()`: the GPU views draw with unless given another, requested once however many ask.
+  - Changed: every `invalid` error has a `path` and `steps`, with no steps and the path `input` for the input whole, and its message is the path, then the reason.
+  - Changed: a job that fails says why. GeoJSON that cannot be read rejects with the `invalid` error and path Rust reports. A vector tile that is not one reports an `invalid` error at `z/x/y`, once, and draws nothing.
+  - Changed: jobs loaded from another version of the package fail with an `unsupported` error that names both versions. They returned nothing, and nothing drew.
+  - Changed: an invalid scene throws with the path its failures have, `marks[2].color`, where it had `scene.marks[2].color`. A view's regions that do not fit report `region`, where they said `layout`.
+  - Changed: a signal that has aborted rejects a call whether or not what it waits for is ready. `load()` and `Gpu.shared()` resolved once latkit was loaded.
+  - Changed: `Data.read` reads its source while latkit loads.
+  - Changed: `Shot.of(view)` without a `scale` draws at the canvas's pixels per CSS pixel. It drew at 1. Pass `scale: 1` for a picture of the CSS size.
+  - Changed: with `--diagnostics json`, the command line reports a usage error as an `error` line like any other failure, `invalid` at its flag or at the argument it lacks, and still exits with 2. `query` reports `{ "type": "rows", "detail": { rows, total } }`.
+  - Changed: `--quality` without a JPEG output and `--bitrate` without an MP4 output are usage errors, in `render` and in a `validate` that names its format. They were ignored.
+  - Fixed: a mark whose options keep more values for each row than a row holds fails at the mark. It stopped latkit.
+  - Fixed: a WebGL2 context lost before the browser's event no longer stops latkit. The loss is reported as the loss, and the views move to a new device.
+  - Fixed: coordinates that are not degrees, as when a file in metres is drawn on the earth, are drawn as given. On the globe they ran a line out of memory and held a worker on an area, and far enough out a label never ended.
+  - Fixed: a fetch whose server is silent for 30 seconds, before its answer or within the body, fails and is tried again. It held one of a tile source's eight fetches for good. The jobs module and a worker on another origin load under the same limit.
+  - Fixed: a server that ignores byte ranges is read only as far as the range asked for, and only the range is kept. Past 64 MiB it fails with an `io` error. The file was read whole for every tile.
+  - Fixed: the frame in which a table first draws in pages no longer compiles a pipeline on the spot, which held that frame back. The pass compiles behind the first frame's pipelines.
+  - Rust: `Job::run` returns a `Result`. A host that runs jobs elsewhere returns `Job::answer`'s bytes and resolves the job with `Job::answered`. `ImageFormat::JPEG_QUALITY` is the quality every surface writes unless told another.
+
+- fc9d43d: A line on a plot fills to another sampled field or a value, so a group of signals draws as one band.
+
+  - Added: `fill` on lines, on a plot: a sampled field's name, or a value. The area between the trace and it takes the row's color at the theme's `line.fill` opacity, and draws under the mark's lines. `{ lines: areas, trace: 'greatest', fill: 'least' }` draws the band between two fields, and `fill: 0` the area down to zero. A plot without a value range fits the field or the value too. Rust: `Lines::fill`, `Fill`.
+  - Added: `fill` on a theme's `line`: the opacity of the area a line fills. Defaults to 0.25.
+  - Examples: Telemetry gained "Bands by area", which folds every signal into its area's least, greatest, and mean each frame. With 10,000 signals a frame draws a few hundred instances.
+  - Rust: `LineTheme` gained `fill`.
+
+- fc9d43d: Marks glow: soft light outside a row's outline, with an opacity for each row.
+
+  - Added: `glow` on vertices, edges, and lines, `{ radius, opacity, color }`. The radius is in CSS pixels, from 0 to 64. The opacity is each row's, from 0 to 1, and defaults to 0.25. A missing value gives none. Without a `color`, the glow takes the row's. Rust: `Glow`, and `Vertices::glow`, `Edges::glow`, `Lines::glow`.
+  - Added: a glow follows a circle, a rectangle, a rounded rectangle, a block, or a stroke, and leaves dash gaps clear. A fit frames it with its mark, and pointer hits follow the mark alone. A glow its mark cannot draw, as on a mark with a shade or another marker, is left out and listed in the view's `failures`.
+  - Rust: `Vertices`, `Edges`, and `Lines` gained a field, so build them with `of` or `local`.
+
+- fc9d43d: A plot draws only the pixel columns that changed, so a live monitor's frame costs the newest columns of each trace, not every segment.
+
+  - Changed: a plot keeps each trace mark's rows as it drew them, in a texture the size of the view. A frame draws the columns a sliding range brings into view and those where frames arrived, and shows the rest as kept. With 2,000 signals over 20 seconds, a frame draws about 36,000 segments, where it drew 2.4 million.
+  - Added: `drawPerFrame` on a GPU's budget, 250,000 unless set: the most trace segments a frame draws on plots. A new scale, value range, or size draws every column again, and so does a new width, dash, visibility, or color. Past the budget, the plot shows its traces stretched to the new range and draws the newest columns first over the next frames, 32 at most. `view.complete()` waits for them, and a frame drawn for a picture or a video draws them all.
+  - Changed: a trace whose color reads the coordinate shown, the clock, or the selection draws no segment when its color changes: the plot keeps which rows cover each pixel, and colors them as it shows them. Scrubbing 2,000 traces colored by value takes 0.06 ms of GPU time a frame, where it took 5. Where more than two such traces cover a pixel, those beneath the top one show in the color of the row just beneath it.
+  - Changed: while a selection lights rows, a plot's other traces dim together as one layer, where each dimmed over the others.
+  - Changed: a plot's range starts on a whole target pixel column, so its traces, grid, and pointer line up as it slides.
+  - Changed: dashes on a trace stay with its data as the range slides, where they stayed with the screen.
+  - Changed: a trace strokes at most 64 CSS pixels wide.
+  - Changed: a shade on a trace that reads where its pixel lies in the view draws again as the plot's range moves.
+  - Rust: `Budget` gained `draw_per_frame`.
+
+- fc9d43d: A plot follows the coordinate it shows: its range trails, grows, pages, or centers on the playhead, and its marks can stop there.
+
+  - Added: `follow` on a plot camera, `'trail'`, `'grow'`, `'page'`, or `'center'`: how the x range follows the view's axis coordinate as a playhead moves it. A page sets no camera per frame, and a range that follows a live playhead moves at an even pace however the data arrives. Zooming keeps following at the new width, panning along x stops it, and following emits no `camera` event. Rust: `Follow`, `Camera::following`.
+  - Added: `ahead` on a plot. With `false`, marks draw only up to the view's axis coordinate, so a playhead that crosses the plot draws them in from the left, and rows past it cannot be hovered or picked.
+  - Rust: `Camera::Plot` and `Plot` gained a field, so build a `Plot` from its default.
+
 ## 0.13.0
 
 ### Minor Changes
