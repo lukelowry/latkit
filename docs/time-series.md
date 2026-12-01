@@ -26,6 +26,29 @@ playhead.play(); // one axis unit per second
 When a plot has more samples than pixels, each pixel column shows the minimum and maximum
 for its interval. The recording stores these extrema in buckets of `8^k` frames at level `k`.
 
+## Follow the data in a plot
+
+A plot's camera says how its x range follows the coordinate the view shows, so a page moves
+nothing per frame. A live playhead plays along the end of its span at the pace data arrives:
+
+```ts
+const playhead = new Playhead();
+playhead.live = true;
+monitor.playhead = playhead;
+monitor.camera = { x: [-20, 0], follow: 'trail' }; // the last 20 seconds
+
+grid.append('Bus', t, { voltage }); // as each frame arrives
+playhead.span = [t - 60, t];
+```
+
+`trail` keeps the range's width and ends it at the coordinate. `grow` keeps its start, `page`
+moves it a whole width at a time, and `center` centers it on the coordinate. Zooming keeps
+following. Panning along x stops it.
+
+A plot draws its traces whole, on both sides of the coordinate. With
+`space: { plot: { ahead: false } }` it draws them only up to the coordinate, so a playhead that
+crosses the plot draws them in from the left.
+
 ## Fetch long histories in spans
 
 Write a history too large to load at once as time tiles. A view then fetches only what it draws:

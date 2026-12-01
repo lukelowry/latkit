@@ -263,6 +263,12 @@ A plot: x is the data's axis, y the values.
 **`y`**`?:` [`Axis`](#axis) [¶](#plot-y){.headerlink}
 : The vertical axis.
 
+{#plot-ahead .member}
+**`ahead`**`?: boolean` [¶](#plot-ahead){.headerlink}
+: Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
+  `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
+  left.
+
 (axis)=
 
 ### `Axis`
@@ -2209,7 +2215,7 @@ report.
 ### `Camera`
 
 {.signature}
-`type Camera = { … } | { x: [number, number]; y?: [number, number] | null }`
+`type Camera = { … } | { … }`
 
 Where a view looks.
 
@@ -2236,7 +2242,8 @@ and its rotation.
 **`bearing`**`: number` [¶](#camera-bearing){.headerlink}
 : Degrees clockwise from north, or from up on a plane.
 
-A plot camera: the x range shown, and the value range, or `null` to fit the values in view.
+A plot camera: the x range shown, the value range, or `null` to fit the values in view, and how
+the x range follows the view's axis coordinate.
 
 {#camera-x .member}
 **`x`**`: [number, number]` [¶](#camera-x){.headerlink}
@@ -2245,6 +2252,37 @@ A plot camera: the x range shown, and the value range, or `null` to fit the valu
 {#camera-y .member}
 **`y`**`?: [number, number] | null` [¶](#camera-y){.headerlink}
 : The value range shown, or `null` to fit the values in view.
+
+{#camera-follow .member}
+**`follow`**`?:` [`Follow`](#follow) `| null` [¶](#camera-follow){.headerlink}
+: How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
+  range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+
+(follow)=
+
+### `Follow`
+
+{.signature}
+`type Follow = 'trail' | 'grow' | 'page' | 'center'`
+
+How a plot's x range follows the view's axis coordinate.
+
+{#follow-trail .member}
+**`'trail'`** [¶](#follow-trail){.headerlink}
+: The range keeps its width and ends at the coordinate: the last of a recording, as it grows.
+
+{#follow-grow .member}
+**`'grow'`** [¶](#follow-grow){.headerlink}
+: The range keeps its start and ends at the coordinate, so it holds ever more.
+
+{#follow-page .member}
+**`'page'`** [¶](#follow-page){.headerlink}
+: The range keeps its width and moves a whole width at a time, to the page that holds the
+  coordinate.
+
+{#follow-center .member}
+**`'center'`** [¶](#follow-center){.headerlink}
+: The range keeps its width, centered on the coordinate.
 
 (fit)=
 

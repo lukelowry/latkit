@@ -183,7 +183,7 @@ impl View {
                 if let Some(span) = self.traced_span() {
                     self.fitting.wanted = None;
                     self.plot_y = None;
-                    self.move_camera(Camera::Plot { x: span, y: None });
+                    self.move_camera(Camera::Plot { x: span, y: None, follow: None });
                     self.applied();
                 }
             }

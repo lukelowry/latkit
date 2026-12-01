@@ -262,6 +262,10 @@
         "y": {
           "$ref": "#/$defs/Axis",
           "description": "The vertical axis."
+        },
+        "ahead": {
+          "type": "boolean",
+          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left."
         }
       },
       "description": "A plot: x is the data's axis, y the values."
@@ -4246,15 +4250,51 @@
               "minItems": 2,
               "maxItems": 2,
               "description": "The value range shown, or `None` to fit the values in view."
+            },
+            "follow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Follow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
             }
           },
           "required": [
             "x"
           ],
-          "description": "A plot camera: the x range shown, and the value range, or `None` to fit the values in view."
+          "description": "A plot camera: the x range shown, the value range, or `None` to fit the values in view, and\nhow the x range follows the view's axis coordinate."
         }
       ],
       "description": "Where a view looks."
+    },
+    "Follow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "trail",
+          "description": "The range keeps its width and ends at the coordinate: the last of a recording, as it grows."
+        },
+        {
+          "type": "string",
+          "const": "grow",
+          "description": "The range keeps its start and ends at the coordinate, so it holds ever more."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "The range keeps its width and moves a whole width at a time, to the page that holds the\ncoordinate."
+        },
+        {
+          "type": "string",
+          "const": "center",
+          "description": "The range keeps its width, centered on the coordinate."
+        }
+      ],
+      "description": "How a plot's x range follows the view's axis coordinate."
     },
     "Fit": {
       "oneOf": [
@@ -5317,16 +5357,52 @@
               "minItems": 2,
               "maxItems": 2,
               "description": "The value range shown, or `None` to fit the values in view."
+            },
+            "follow": {
+              "anyOf": [
+                {
+                  "$ref": "#/outputs/Follow"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
             }
           },
           "required": [
             "x",
             "y"
           ],
-          "description": "A plot camera: the x range shown, and the value range, or `None` to fit the values in view."
+          "description": "A plot camera: the x range shown, the value range, or `None` to fit the values in view, and\nhow the x range follows the view's axis coordinate."
         }
       ],
       "description": "Where a view looks."
+    },
+    "Follow": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "trail",
+          "description": "The range keeps its width and ends at the coordinate: the last of a recording, as it grows."
+        },
+        {
+          "type": "string",
+          "const": "grow",
+          "description": "The range keeps its start and ends at the coordinate, so it holds ever more."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "The range keeps its width and moves a whole width at a time, to the page that holds the\ncoordinate."
+        },
+        {
+          "type": "string",
+          "const": "center",
+          "description": "The range keeps its width, centered on the coordinate."
+        }
+      ],
+      "description": "How a plot's x range follows the view's axis coordinate."
     },
     "Waiting": {
       "description": "What a frame still waits on: pipelines the scene draws with, which compile before the view draws anything new (`compiling`); pages uploading, or tables not yet built from them (`data`); layouts, lanes, shapes, tiles, or pyramids (`derived`); label texts being read back, or not yet set (`labels`); a fit due or being measured (`fit`); segment counts, or a transition starting (`marks`). Empty once the frame is complete.",

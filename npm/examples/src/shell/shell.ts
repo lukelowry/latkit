@@ -99,7 +99,13 @@ export function start(pages: readonly Entry[]): void {
     try {
       const [{ default: page }] = await Promise.all([entry.load(), load()]);
       if (opened !== opening) return;
-      open = new OpenPage(entry, page, regions, (error) => opened === opening && fail(error));
+      open = new OpenPage(
+        entry,
+        page,
+        regions,
+        (error) => opened === opening && fail(error),
+        () => void show(),
+      );
       await open.start();
     } catch (error) {
       if (opened === opening) fail(error);
@@ -156,6 +162,8 @@ class OpenPage implements Context<Record<string, unknown>> {
     private readonly page: Page,
     private readonly regions: Regions,
     readonly fail: (error: unknown) => void,
+    /** Opens the page again, with the settings in the URL. */
+    private readonly reopen: () => void,
   ) {
     this.canvas = h('canvas', { tabindex: 0, 'aria-label': entry.title });
     const given = new URLSearchParams(location.hash.split('?')[1]);
@@ -206,7 +214,7 @@ class OpenPage implements Context<Record<string, unknown>> {
           for (const step of this.#steps) step(dt);
           this.#stepMs = this.#stepMs * 0.9 + (performance.now() - start) * 0.1;
         }
-        this.#timeline?.tick(dt);
+        this.#timeline?.tick();
       } catch (error) {
         this.fail(error);
       }
@@ -245,6 +253,7 @@ class OpenPage implements Context<Record<string, unknown>> {
     );
     // A page's scene fits its data, so an option drawn as if unset is a page's bug.
     view.on('failures', ([failure]) => failure && this.fail(failure));
+    if (this.#timeline) view.playhead = this.#timeline.playhead;
     this.#views.push({ view, scene, region });
     return view;
   };
@@ -269,14 +278,16 @@ class OpenPage implements Context<Record<string, unknown>> {
   }
 
   timeline = (options: TimelineOptions): Timeline => {
-    this.#timeline = new Timeline(
+    const timeline = new Timeline(
       options,
       this.regions.footer,
       (key, run) => this.#keys.set(key, run),
-      (at) => this.#views.forEach(({ view }) => (view.at = at)),
       this.signal,
     );
-    return this.#timeline;
+    // Every view follows the timeline's playhead, those made after it too.
+    for (const { view } of this.#views) view.playhead = timeline.playhead;
+    this.#timeline = timeline;
+    return timeline;
   };
 
   frame = (step: (dt: number) => void): void => {
@@ -383,6 +394,7 @@ class OpenPage implements Context<Record<string, unknown>> {
     for (const [key, setting] of Object.entries(this.page.settings ?? {}))
       if (this.settings[key] !== setting.value) query.set(key, String(this.settings[key]));
     history.replaceState(null, '', `#${this.entry.id}${query.size ? `?${query}` : ''}`);
+    if (this.page.settings?.[name]?.reopens) return this.reopen();
     try {
       const after = await this.#opened?.change?.(this.settings, name);
       if (this.signal.aborted) return;

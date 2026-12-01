@@ -189,6 +189,9 @@ struct Marks<'a> {
     under: u32,
     /// The scissor rectangle marks and their labels draw within, if guides take room on a side.
     clip: Option<[u32; 4]>,
+    /// The scissor rectangle a plot that draws nothing ahead draws them within instead: its `clip`
+    /// up to the shown coordinate (see [`View::drawn_until`]).
+    until: Option<[u32; 4]>,
     /// Where each mark's records start in the screen store, for a recorded stroke mark this frame
     /// draws, for its draws and for its lit draw (see [`View::place`]).
     firsts: &'a [Vec<Option<u32>>; 2],
@@ -231,17 +234,28 @@ impl Marks<'_> {
         [opaque, rows]: [usize; 2],
         comets: bool,
     ) {
-        self.backdrop(pass, drawn, inner, false);
-        if self.under > 0 {
-            self.overlay(pass, drawn, inner, 0..self.under);
-        }
-        if let Some([x, y, w, h]) = self.clip {
-            pass.set_scissor_rect(x, y, w, h);
-        }
+        self.ground(pass, drawn, inner);
+        self.scissor(pass);
         if self.layered {
             self.opaque(pass, drawn, inner, marks, 0..opaque);
         }
         self.rows(pass, drawn, inner, marks, 0..rows, comets);
+    }
+
+    /// Draws what lies under the marks: the backdrop, and the overlay's sprites under them.
+    fn ground(&self, pass: &mut wgpu::RenderPass<'_>, drawn: &mut Drawn, inner: &mut Inner) {
+        self.backdrop(pass, drawn, inner, false);
+        if self.under > 0 {
+            self.overlay(pass, drawn, inner, 0..self.under);
+        }
+    }
+
+    /// Sets the scissor rectangle marks draw within: up to the shown coordinate on a plot that
+    /// draws nothing ahead, else where no guide takes room.
+    fn scissor(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some([x, y, w, h]) = self.until.or(self.clip) {
+            pass.set_scissor_rect(x, y, w, h);
+        }
     }
 
     /// Draws the backdrop: whole, or with `depth`, only its depth, under a still that holds its
@@ -362,13 +376,14 @@ impl Marks<'_> {
         pass.set_bind_group(2, group, &[]);
     }
 
-    /// Draws a frame that starts from the still at `cut`: the still, then within `clip` the comets
-    /// of the mark whose rows it holds, then the marks after the cut, each with its comets. A still
-    /// holding every opaque pixel keeps its depth. Otherwise depth starts over: on the globe, the
-    /// backdrop draws its depth again under it, which elsewhere is the cleared depth, and the marks
-    /// after the cut draw their opaque pixels. While comets rest from a camera that just moved
-    /// (`comets` false, see `View::comets_travel`), they draw none.
-    #[expect(clippy::too_many_arguments, reason = "a pass over the frame's shared state")]
+    /// Draws a frame that starts from the still at `cut`: the still, then within the marks' scissor
+    /// the comets of the mark whose rows it holds, then the marks after the cut, each with its
+    /// comets. A still holding every opaque pixel keeps its depth. Otherwise depth starts over: on
+    /// the globe, the backdrop draws its depth again under it, which elsewhere is the cleared depth,
+    /// and the marks after the cut draw their opaque pixels. While comets rest from a camera that
+    /// just moved (`comets` false, see `View::comets_travel`), they draw none. The still holds its
+    /// marks whole, so a plot that draws nothing ahead draws the ground first, then the still up
+    /// to the shown coordinate.
     fn over_still(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -377,15 +392,16 @@ impl Marks<'_> {
         marks: &[super::marks::Shown],
         cut: Cut,
         comets: bool,
-        clip: Option<[u32; 4]>,
     ) {
         if !cut.opaque && Projection::of(&self.scene.space) == Projection::Globe {
             self.backdrop(pass, drawn, inner, true);
         }
-        self.still(pass, drawn, inner);
-        if let Some([x, y, w, h]) = clip {
-            pass.set_scissor_rect(x, y, w, h);
+        if self.until.is_some() {
+            self.ground(pass, drawn, inner);
+            self.scissor(pass);
         }
+        self.still(pass, drawn, inner);
+        self.scissor(pass);
         if self.layered && !cut.opaque {
             self.opaque(pass, drawn, inner, marks, cut.rows..marks.len());
         }
@@ -1160,6 +1176,16 @@ impl View {
         PreparedFrame { color, depth, still, from, made, keep_depth: read.is_some(), pick_targets, firsts, reads }
     }
 
+    /// The scissor rectangle a plot that draws nothing ahead draws its marks within: where marks
+    /// draw, up to the shown coordinate. Empty while the coordinate lies before the range. `None`
+    /// on any other plot, or while the view shows no coordinate.
+    fn drawn_until(&self, frame: &Frame<'_>) -> Option<[u32; 4]> {
+        let across = self.drawn_to()?;
+        let [w, h] = self.size;
+        let area = self.drawn_area().unwrap_or([0.0, 0.0, w, h]);
+        Some(scissor([area[0], area[1], across.clamp(area[0], area[2]), area[3]], frame))
+    }
+
     /// Records the main render pass, counting draws in `drawn`: the backdrop, every drawable mark
     /// in scene order with its comets, and the lit rows. Once the text pipelines are ready, it also
     /// builds the distance fields of text set this frame, and draws the labels and the overlay's
@@ -1189,6 +1215,9 @@ impl View {
         let background =
             if self.signal.transparent() { [0.0; 4] } else { self.scene.theme.background.to_array().map(f64::from) };
         let clip = self.drawn_area().map(|area| scissor(area, frame)).filter(|s| s[2] > 0 && s[3] > 0);
+        // A plot whose marks all lie ahead draws its ground alone.
+        let until = self.drawn_until(frame);
+        let hidden = until.is_some_and(|[_, _, w, h]| w == 0 || h == 0);
         let samples = self.samples(frame.pixel_ratio);
         let (unplaced, layered) = (self.unplaced(), self.layered());
         let PreparedFrame { still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
@@ -1214,6 +1243,7 @@ impl View {
             markers: &marker_uniforms,
             under,
             clip,
+            until,
         };
         // Until a fit places the camera, the replayed depth only clears.
         if let Some((targets, read)) = pick_targets {
@@ -1229,7 +1259,8 @@ impl View {
             let mut pass = prepared.pass(encoder, still, background, depth_ops(false, true));
             // The still holds no comets: frames draw those over it.
             let rows = [if cut.opaque { count } else { cut.rows }, cut.rows];
-            marks.start(&mut pass, drawn, inner, &self.marks, rows, false);
+            // The still holds its marks whole, however far the frames after it draw them.
+            Marks { until: None, ..marks }.start(&mut pass, drawn, inner, &self.marks, rows, false);
         }
         self.still.drew(made);
         // A still holding every opaque pixel keeps its depth for the frames after it, as it does for
@@ -1240,18 +1271,19 @@ impl View {
             return;
         }
         match from {
-            Some(cut) => marks.over_still(&mut pass, drawn, inner, &self.marks, cut, comets, clip),
+            _ if hidden => marks.ground(&mut pass, drawn, inner),
+            Some(cut) => marks.over_still(&mut pass, drawn, inner, &self.marks, cut, comets),
             None => marks.start(&mut pass, drawn, inner, &self.marks, [count, count], comets),
         }
         // Lit rows draw again, glowing, over every mark but labels, and where depth varies, over all
         // but the opaque rows nearer than them. They draw once their pipelines have compiled.
-        if lit {
+        if lit && !hidden {
             marks.lit(&mut pass, drawn, inner, &self.marks);
         }
-        if texts {
+        if texts && !hidden {
             self.draw_labels(&mut pass, drawn, inner, frame.format, samples, &groups, marks.group(Shader::Glyphs));
         }
-        if clip.is_some() {
+        if clip.is_some() || until.is_some() {
             pass.set_scissor_rect(0, 0, frame.size[0], frame.size[1]);
         }
         if sprites > under {

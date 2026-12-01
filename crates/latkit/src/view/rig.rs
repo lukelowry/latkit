@@ -158,7 +158,8 @@ impl View {
     /// Moves the camera to `camera`, clamped to its zoom and pan limits, and dirties the channels
     /// that read the camera or the pointer. Returns whether it moved.
     pub(super) fn place_camera(&mut self, camera: Camera) -> bool {
-        let camera = camera.within(&self.limits());
+        // A plot's range that follows the shown coordinate goes where that is, whatever placed it.
+        let camera = camera.following(self.at).within(&self.limits());
         if camera == self.camera {
             return false;
         }

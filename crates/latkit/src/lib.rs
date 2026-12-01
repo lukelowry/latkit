@@ -87,7 +87,7 @@ pub use {
     tiles::{LayerDescription, Tiles, TilesDescription},
     video::{Encoding, Mp4, Pixels, Sink, Video},
     view::{
-        Arrange, Button, Camera, Cursor, Device, End, Event, Fit, Frame, Hit, Input, Key, Modifiers, Phase, Sample,
-        Stats, Trigger, View, Waiting,
+        Arrange, Button, Camera, Cursor, Device, End, Event, Fit, Follow, Frame, Hit, Input, Key, Modifiers, Phase,
+        Sample, Stats, Trigger, View, Waiting,
     },
 };

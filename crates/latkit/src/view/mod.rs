@@ -38,8 +38,8 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
-pub use camera::Camera;
 pub(crate) use camera::Projected;
+pub use camera::{Camera, Follow};
 pub use event::{Arrange, Cursor, End, Event, Fit, Hit, Phase, Sample, Stats, Trigger, Waiting};
 pub use input::{Button, Device, Input, Key, Modifiers};
 pub(crate) use resources::DEPTH;
@@ -903,6 +903,8 @@ impl View {
             self.at = at;
             self.played = true;
             self.signal.ask();
+            // A plot's range that follows the coordinate moves with it, and that is no event.
+            self.place_camera(self.camera);
         }
     }
 
@@ -1496,7 +1498,21 @@ impl View {
     pub(super) fn marks_show_at(&self, point: [f32; 2]) -> bool {
         let [x, y] = point.map(f64::from);
         self.drawn_area().is_none_or(|a| x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3])
+            && self.drawn_to().is_none_or(|across| x <= across)
             && !self.guides.covers([x, y])
+    }
+
+    /// How far across a plot that draws nothing ahead draws its marks, in CSS pixels from the left:
+    /// where the shown coordinate lies. `None` on any other plot, or while the view shows no
+    /// coordinate, and then marks draw wherever they lie.
+    pub(super) fn drawn_to(&self) -> Option<f64> {
+        let Space::Plot(plot) = &self.scene.space else { return None };
+        let Camera::Plot { x, .. } = self.camera else { return None };
+        if plot.ahead || !self.at.is_finite() {
+            return None;
+        }
+        let [left, _, right, _] = self.edges();
+        Some(left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
     }
 
     /// Where marks draw, in CSS pixels: the area on sides where guides take room, and the view's
@@ -1520,7 +1536,9 @@ impl View {
     /// The camera the frame draws through: a plot without a value range shows the fitted one.
     fn drawn_camera(&self) -> Camera {
         match self.camera {
-            Camera::Plot { x, y: None } => Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])) },
+            Camera::Plot { x, y: None, follow } => {
+                Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])), follow }
+            }
             camera => camera,
         }
     }
@@ -1543,7 +1561,9 @@ impl View {
     /// as the frame does.
     fn projected_with(&self, camera: &Camera) -> Projected {
         let camera = match *camera {
-            Camera::Plot { x, y: None } => Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])) },
+            Camera::Plot { x, y: None, follow } => {
+                Camera::Plot { x, y: Some(self.plot_y.unwrap_or([0.0, 1.0])), follow }
+            }
             camera => camera,
         };
         let space = &self.scene.space;

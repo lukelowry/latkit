@@ -6,8 +6,8 @@ mod common;
 
 use common::{SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
-    Axis, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Ids, Input, Lines, Modifiers, Patch,
-    Phase, Plot, Scene, Table, Theme, Vertices, View, field,
+    Axis, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Follow, Ids, Input, Lines, Modifiers,
+    Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
 };
 
 #[test]
@@ -876,16 +876,48 @@ fn lines_trace_their_samples_across_a_plot() {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
     }
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(4.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view);
     let center = SIZE / 2;
     assert!(close(at(&pixels, center, center), [255, 0, 0, 255]), "{:?}", at(&pixels, center, center));
     assert!(close(at(&pixels, center, center - 20), [0, 0, 0, 255]), "only the line is drawn");
+}
+
+#[test]
+fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_follows_it() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
+    for t in 0..=10 {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ahead: false })
+        .theme(plain_theme())
+        .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(4.0));
+    let mut view = View::new(&gpu, scene);
+    let limits = |x: [f64; 2], follow| Camera::Plot { x, y: Some([0.0, 1.0]), follow };
+    view.set_camera(limits([0.0, 10.0], None));
+    view.set_sources([&data]).expect("a source");
+    let (quarter, middle) = (SIZE / 4, SIZE / 2);
+    let red = |pixels: &[[u8; 4]], x: u32| close(at(pixels, x, middle), [255, 0, 0, 255]);
+    // Frames that differ only in the coordinate start from the still, which holds the trace whole.
+    for (shown, left, right) in [(5.0, true, false), (9.0, true, true), (1.0, false, false)] {
+        view.set_at(shown);
+        let pixels = frame(&gpu, &mut view);
+        assert_eq!((red(&pixels, quarter), red(&pixels, 3 * quarter)), (left, right), "at {shown}");
+    }
+    // A range that trails the coordinate ends at it, at the width it was given, with no event.
+    view.set_camera(limits([0.0, 4.0], Some(Follow::Trail)));
+    assert_eq!(*view.camera(), limits([-3.0, 1.0], Some(Follow::Trail)));
+    view.set_at(8.0);
+    assert_eq!(*view.camera(), limits([4.0, 8.0], Some(Follow::Trail)));
+    assert!(view.events().all(|event| !matches!(event, Event::Camera(_))), "following is no event");
 }
 
 #[test]
@@ -898,11 +930,11 @@ fn lines_traced_in_priority_order_draw_their_whole_span() {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
     }
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis }).theme(plain_theme()).draw(
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() }).theme(plain_theme()).draw(
         Lines::of("signals", "Signal").trace("v").priority(field("rank")).color(Color::rgb(1.0, 0.0, 0.0)).width(4.0),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_at(0.0);
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view);
@@ -939,7 +971,7 @@ fn trace_bounds_include_last_points_and_ignore_missing_hidden_and_unfitted_rows(
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", values)])).unwrap();
     }
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .ease(std::time::Duration::ZERO)
         .draw(Lines::of("signals", "Signal").trace("v").visible(field("shown")));
     let mut view = View::new(&gpu, scene);
@@ -967,7 +999,7 @@ fn a_plot_without_a_value_range_fits_it_to_its_traces_without_reading_back() {
         data.apply(Patch::new().append("Signal", [v], [("v", vec![v, -v])])).unwrap();
     }
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis.clone() })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
         .ease(std::time::Duration::ZERO)
         .draw(Lines::of("signals", "Signal").trace("v"));
     let mut view = View::new(&gpu, scene);
@@ -978,14 +1010,14 @@ fn a_plot_without_a_value_range_fits_it_to_its_traces_without_reading_back() {
         let at = |y: f32| view.position([x + 0.5 * w, y]).expect("a position")[1];
         [at(y + h), at(y)]
     };
-    view.set_camera(Camera::Plot { x: [0.0, 63.0], y: None });
+    view.set_camera(Camera::Plot { x: [0.0, 63.0], y: None, follow: None });
     frame(&gpu, &mut view);
     let [lo, hi] = shown(&view);
     assert!(lo < -63.0 && hi > 63.0 && hi < 80.0, "the traces' values with headroom: {lo}..{hi}");
     // Narrowed to its first frames, the range follows the values drawn there, fitted from the
     // samples on the CPU: nothing is read back from the GPU.
     let before = gpu.work();
-    view.set_camera(Camera::Plot { x: [0.0, 7.0], y: None });
+    view.set_camera(Camera::Plot { x: [0.0, 7.0], y: None, follow: None });
     frame(&gpu, &mut view);
     let [lo, hi] = shown(&view);
     assert!(lo < -7.0 && hi > 7.0 && hi < 12.0, "the first frames' values: {lo}..{hi}");
@@ -994,10 +1026,11 @@ fn a_plot_without_a_value_range_fits_it_to_its_traces_without_reading_back() {
     // least range keeps the fit from closing in on them.
     let least = Axis { min_span: Some(500.0), ..axis.clone() };
     let scaled = Lines::of("signals", "Signal").trace(latkit::field("v") * 2.0 + 100.0);
-    let scene = Scene::new(Plot { x: axis.clone(), y: least }).ease(std::time::Duration::ZERO).draw(scaled);
+    let scene =
+        Scene::new(Plot { x: axis.clone(), y: least, ..Plot::default() }).ease(std::time::Duration::ZERO).draw(scaled);
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).unwrap();
-    view.set_camera(Camera::Plot { x: [0.0, 7.0], y: None });
+    view.set_camera(Camera::Plot { x: [0.0, 7.0], y: None, follow: None });
     frame(&gpu, &mut view);
     let [lo, hi] = shown(&view);
     assert!((lo + 150.0).abs() < 2.0 && (hi - 350.0).abs() < 2.0, "500 around the values drawn: {lo}..{hi}");
@@ -1036,7 +1069,7 @@ fn lines_wait_for_the_first_frame_of_the_field_they_trace() {
     for t in 0..3 {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t)])])).expect("valid");
     }
-    view.set_camera(Camera::Plot { x: [0.0, 2.0], y: Some([0.0, 2.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 2.0], y: Some([0.0, 2.0]), follow: None });
     let pixels = frame(&gpu, &mut view);
     assert!(pixels.iter().any(|p| p[0] > 200 && p[1] < 60), "the trace draws once recorded");
     assert_eq!(common::errors(&mut view), Vec::new());
@@ -1231,11 +1264,11 @@ fn long_histories_draw_from_their_levels_of_detail() {
     }
     data.apply(patch).expect("frames");
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(2.0));
     let mut view = View::new(&gpu, scene.clone());
-    view.set_camera(Camera::Plot { x: [0.0, 20_000.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 20_000.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view);
     let spike = view.screen([10_000.0, 0.85, 0.0]).expect("on the plot");
@@ -1248,7 +1281,7 @@ fn long_histories_draw_from_their_levels_of_detail() {
     // Reusing circular records through overlapping windows and changes of detail must draw
     // exactly what a fresh view draws, including windows that no longer contain the spike.
     for x in [[1000.0, 19_000.0], [9000.0, 11_000.0], [12_000.0, 19_000.0], [0.0, 20_000.0]] {
-        let camera = Camera::Plot { x, y: Some([0.0, 1.0]) };
+        let camera = Camera::Plot { x, y: Some([0.0, 1.0]), follow: None };
         view.set_camera(camera);
         let reused = frame(&gpu, &mut view);
         let mut fresh = View::new(&gpu, scene.clone());

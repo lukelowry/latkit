@@ -240,7 +240,7 @@ impl View {
 
     fn axes_sprites(&self, inner: &mut Inner) -> (Vec<wgsl::Sprite>, u32) {
         let Space::Plot(plot) = &self.scene.space else { return (Vec::new(), 0) };
-        let Camera::Plot { x, y: Some(y) } = self.drawn_camera() else { return (Vec::new(), 0) };
+        let Camera::Plot { x, y: Some(y), .. } = self.drawn_camera() else { return (Vec::new(), 0) };
         self.axes(inner, plot, self.edges(), x, y)
     }
 
@@ -336,7 +336,7 @@ mod tests {
         let em = 10.0;
         let (mark, gap) = (TICK * em, GAP * em);
         let titled = |label: &str| Axis { label: Some(label.into()), ..Axis::default() };
-        let plot = Plot { x: titled("Time"), y: titled("Load") };
+        let plot = Plot { x: titled("Time"), y: titled("Load"), ..Plot::default() };
         let gutters = gutters(&plot, em, measure);
         // Above: half the top tick's label, then the y title over it. Below: a tick, its labels,
         // and the x title.
@@ -352,11 +352,11 @@ mod tests {
             unit: Some(" kW".into()),
             ..Axis::default()
         };
-        let gutters = super::gutters(&Plot { x: Axis::default(), y: given }, em, measure);
+        let gutters = super::gutters(&Plot { x: Axis::default(), y: given, ..Plot::default() }, em, measure);
         assert_eq!(gutters.room[3], mark + gap + 7.0 * 7.0);
         assert_eq!(gutters.room[0], 10.0, "without a title, the top gutter is half a label high");
         let hidden = Axis { hidden: true, ..Axis::default() };
-        let bare = super::gutters(&Plot { x: hidden.clone(), y: hidden }, em, measure);
+        let bare = super::gutters(&Plot { x: hidden.clone(), y: hidden, ..Plot::default() }, em, measure);
         assert_eq!((bare.room, bare.text), ([0.0; 4], [false; 4]));
     }
 }

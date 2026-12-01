@@ -298,11 +298,11 @@ fn picking_a_trace_returns_its_sample() {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t) / 10.0])])).expect("frame");
     }
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").width(3.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     let at = view.screen([7.0, 0.7, 0.0]).expect("on the plot");
@@ -329,11 +329,11 @@ fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     ))
     .unwrap();
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").width(3.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     let at = view.screen([7.0, 0.7, 0.0]).expect("on the plot");

@@ -216,13 +216,23 @@ impl Grid {
 }
 
 /// A plot: x is the data's axis, y the values.
-#[derive(Clone, PartialEq, Debug, Default, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plot {
     /// The horizontal axis.
     pub x: Axis,
     /// The vertical axis.
     pub y: Axis,
+    /// Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.
+    /// With `false` they draw only up to it, so a playhead that moves across the plot draws them in
+    /// from the left.
+    pub ahead: bool,
+}
+
+impl Default for Plot {
+    fn default() -> Plot {
+        Plot { x: Axis::default(), y: Axis::default(), ahead: true }
+    }
 }
 
 /// A plot axis.

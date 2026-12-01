@@ -851,7 +851,18 @@ const sections = {
     [
       'Rows, cameras, and queries',
       'Identifying rows, framing them, and querying them.',
-      ['Id', 'Ids', 'Row', 'Rows', 'Camera', 'Fit', 'Arrange', 'Query', 'EnvelopeRequest'],
+      [
+        'Id',
+        'Ids',
+        'Row',
+        'Rows',
+        'Camera',
+        'Follow',
+        'Fit',
+        'Arrange',
+        'Query',
+        'EnvelopeRequest',
+      ],
     ],
     [
       'Results',

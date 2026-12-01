@@ -190,7 +190,7 @@ fn scrubbing_a_plot_moves_the_coordinate_shown() {
     let Some(gpu) = gpu() else { return };
     let controls = with(&[("primary", Action::Scrub)]);
     let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
-    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     frame(&gpu, &mut view);
     let seek = |e: &Event| if let Event::At(at) = e { Some(*at) } else { None };
     let clicked = after(&gpu, &mut view, &[moved([C, C]), down([C, C], Button::Primary), up([C, C])], seek);
@@ -757,7 +757,7 @@ fn every_button_does_what_its_input_says() {
     let Some(gpu) = gpu() else { return };
     let controls = with(&[("middle", Action::Scrub)]);
     let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
-    let shown = Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]) };
+    let shown = Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None };
     view.set_camera(shown);
     frame(&gpu, &mut view);
     // A middle click does nothing.

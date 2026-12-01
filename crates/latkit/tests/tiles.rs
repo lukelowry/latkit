@@ -286,10 +286,10 @@ fn time_tiles_draw_the_spans_a_plot_window_needs() {
     gpu.set_host(ServingFiles(served.clone()));
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
     let red = Color::rgb(1.0, 0.0, 0.0);
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis })
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Lines::of("signals", "Signal").trace("v").color(red).width(2.0));
-    let camera = Camera::Plot { x: [1000.0, 1400.0], y: Some([0.0, 1.0]) };
+    let camera = Camera::Plot { x: [1000.0, 1400.0], y: Some([0.0, 1.0]), follow: None };
     let mut whole = View::new(&gpu, scene.clone());
     whole.set_sources([&data]).expect("a source");
     whole.set_camera(camera);
@@ -352,7 +352,7 @@ fn time_tiles_the_app_fetches_refresh_as_frames_are_recorded() {
     let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(Lines::of("signals", "Signal").trace("v"));
     let mut view = View::new(&gpu, scene);
     view.set_sources([tiles.clone()]).expect("a source");
-    view.set_camera(Camera::Plot { x: [0.0, 300.0], y: Some([0.0, 1.0]) });
+    view.set_camera(Camera::Plot { x: [0.0, 300.0], y: Some([0.0, 1.0]), follow: None });
     let mut last = || {
         frame(&gpu, &mut view);
         view.snapshot("signals").and_then(|data| data.describe().span).map_or(0.0, |[_, last]| last)
@@ -407,7 +407,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
     let open = |tiles: Tiles| {
         let mut view = View::new(&gpu, scene("signals"));
         view.set_sources([tiles]).expect("a source");
-        view.set_camera(Camera::Plot { x: [0.0, 300.0], y: Some([0.0, 1.0]) });
+        view.set_camera(Camera::Plot { x: [0.0, 300.0], y: Some([0.0, 1.0]), follow: None });
         frame(&gpu, &mut view);
         view
     };

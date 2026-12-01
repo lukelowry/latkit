@@ -270,11 +270,19 @@ export type Camera =
       /** Degrees clockwise from north, or from up on a plane. */
       bearing: number;
     }
-  | /** A plot camera: the x range shown, and the value range, or `null` to fit the values in view. */ {
+  | /**
+     * A plot camera: the x range shown, the value range, or `null` to fit the values in view, and how
+     * the x range follows the view's axis coordinate.
+     */ {
       /** The x-axis range shown. */
       x: [number, number];
       /** The value range shown, or `null` to fit the values in view. */
       y?: [number, number] | null;
+      /**
+       * How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
+       * range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+       */
+      follow?: Follow | null;
     };
 
 /** Colors for a range of values: a catalog name, or your own colors. */
@@ -710,6 +718,16 @@ export interface FocusTheme {
   /** The scale factor for a hovered vertex sized in CSS pixels. Vertices sized in units only glow. */
   grow?: number;
 }
+
+/** How a plot's x range follows the view's axis coordinate. */
+export type Follow =
+  | /** The range keeps its width and ends at the coordinate: the last of a recording, as it grows. */ 'trail'
+  | /** The range keeps its start and ends at the coordinate, so it holds ever more. */ 'grow'
+  | /**
+     * The range keeps its width and moves a whole width at a time, to the page that holds the
+     * coordinate.
+     */ 'page'
+  | /** The range keeps its width, centered on the coordinate. */ 'center';
 
 /** How an axis writes its tick values, or a label its number. */
 export type Format =
@@ -1221,6 +1239,12 @@ export interface Plot {
   x?: Axis;
   /** The vertical axis. */
   y?: Axis;
+  /**
+   * Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
+   * `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
+   * left.
+   */
+  ahead?: boolean;
 }
 
 /** How a plot looks. */

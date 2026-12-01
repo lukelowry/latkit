@@ -13,6 +13,8 @@ export type Setting<T> = {
   readonly section?: string;
   /** A key that changes it: a toggle flips, and a choice steps to its next option. */
   readonly key?: string;
+  /** Whether a change opens the page again, for a setting that decides what the page builds. */
+  readonly reopens?: boolean;
 } & (
   | { readonly kind: 'choice'; readonly options: readonly (readonly [string, T])[] }
   | { readonly kind: 'toggle' }
@@ -25,7 +27,7 @@ export type Setting<T> = {
     }
 );
 
-type Where = { section?: string; key?: string };
+type Where = { section?: string; key?: string; reopens?: boolean };
 
 /** A dropdown of `options`, keyed by their labels. Defaults to the first option. */
 export function choice<const T>(
@@ -84,7 +86,7 @@ export interface TimelineOptions {
   keep?: number;
   /** Plays back the last `seconds` at `rate`. */
   replay?: { seconds: number; rate: number };
-  /** Called after the views move to coordinate `at`. */
+  /** Called when the playhead moves to coordinate `at`. */
   show?(at: number): void;
   /** Called when the timeline goes live or stops being live. */
   change?(live: boolean): void;
@@ -112,9 +114,9 @@ export interface Context<V> {
   /** Adds buttons to the side panel, in section `title`. */
   actions(title: string, actions: readonly Action[]): void;
   /**
-   * Plays `data`'s axis in a timeline under the canvas. Live, it follows the end of the data and
-   * forgets frames older than `keep` seconds. Paused or replaying, it shows earlier frames. Every
-   * view on the page shows the timeline's coordinate.
+   * Plays `data`'s axis in a timeline under the canvas. Live, it plays along the end of the data
+   * at the pace the data arrives, and forgets frames older than `keep` seconds. Paused or
+   * replaying, it shows earlier frames. Every view on the page follows the timeline's playhead.
    */
   timeline(options: TimelineOptions): Timeline;
   /** Calls `step` every animation frame while the page is live, with the seconds since the last. */
