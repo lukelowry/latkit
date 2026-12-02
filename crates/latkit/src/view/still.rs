@@ -212,7 +212,7 @@ fn view_stamp(
     frame.fitting = 0;
     frame.flow_step = 0.0;
     frame.flow_time = 0.0;
-    frame.flow = [0.0; 4];
+    frame.flow_shown = 0.0;
     frame.probe_area = [0.0; 4];
     frame.probe_cover = [[0.0; 4]; 4];
     frame.probe_way = [0.0; 2];

@@ -5,7 +5,7 @@
 
 import package::lib::types::{NONE, STROKE_MARKED, STROKE_BLENDED, ALONG_UNITS, FLOW_UNITS, PATH_TRACE, STATUS};
 import package::lib::state::{row_at, edge_at, end_vertex};
-import package::lib::bind::{frame, eye, mark};
+import package::lib::bind::{frame, eye, mark, comet_color};
 import package::lib::path::{
     PATH, Style, PathEnds, Segment, OnScreen, stroke_segment, trace_screen, stroke_style, ends_part, path_count, path_length,
     path_total, path_position,
@@ -130,7 +130,7 @@ fn paint_stroke(s: Segment, on: OnScreen, row_style: Style, last: bool, lit: boo
     let a = on.a;
     let b = on.b;
     let width = style.width;
-    let flows = (style.flow != 0.0) & (frame.flow.a > 0.0);
+    let flows = (style.flow != 0.0) & (comet_color().a > 0.0);
     // A segment's distance along ends where its list says, so it starts its own length before (at 0
     // without a list), and its drawn part covers part of the path's segment it draws or runs
     // beside: in position units, `kept` of its length between its points, else in CSS pixels,
@@ -156,8 +156,8 @@ fn paint_stroke(s: Segment, on: OnScreen, row_style: Style, last: bool, lit: boo
     // (see `Joints`), unless the turn there is too sharp for the two segments' lengths at the width
     // a draw reaches across: the rows' half width, the lit rows' comets and glow too, and the
     // comets' own.
-    let comets = 0.5 * max(frame.flow_width, width) + COMET_RIM;
-    let rows = select(0.5 * width, max(0.5 * width, select(0.0, comets, flows)) + frame.glow, lit) + fringe();
+    let comets = 0.5 * max(mark.flow_width, width) + COMET_RIM;
+    let rows = select(0.5 * width, max(0.5 * width, select(0.0, comets, flows)) + mark.focus_glow, lit) + fringe();
     let joints = on.joints;
     out.shares = joints.through & (joints.turn * rows <= joints.room);
     out.shares_comets = joints.through & (joints.turn * (comets + fringe()) <= joints.room);
@@ -214,7 +214,7 @@ fn daylit(color: vec4f, ends: PathEnds, f: f32) -> vec4f {
 // its split lines to 12 bits, well within a pixel. Colors keep to 8 bits a channel, as rows' colors
 // are.
 fn stroke_record(s: ScreenStroke) -> ScreenRecord {
-    let spacing = max(frame.flow_spacing, 1e-6);
+    let spacing = max(mark.flow_spacing, 1e-6);
     let flags = select(0u, STROKE_SHOWN, s.shown) | select(0u, STROKE_LAST, s.last) | select(0u, STROKE_DASH, s.dash)
         | select(0u, STROKE_RIM, s.rim) | select(0u, STROKE_SHARES_A, s.shares.x) | select(0u, STROKE_SHARES_B, s.shares.y)
         | select(0u, STROKE_COMETS_SHARE_A, s.shares_comets.x) | select(0u, STROKE_COMETS_SHARE_B, s.shares_comets.y);
@@ -296,7 +296,7 @@ fn read_stroke(i: u32) -> ScreenStroke {
     s.w = w_width.x;
     s.width = w_width.y;
     s.flow = bitcast<f32>(t2.w);
-    s.travel = from_half(t2.y) * max(frame.flow_spacing, 1e-6);
+    s.travel = from_half(t2.y) * max(mark.flow_spacing, 1e-6);
     s.total = total_of((t2.y >> 16u) & 0x7fffu);
     s.first = ((t2.y >> 16u) & TOTAL_FIRST) != 0u;
     s.turn = from_halves(t2.z);
@@ -330,7 +330,7 @@ fn screen_point(p: Point) -> ScreenPoint {
 // target pixel of antialiased edge, and in the lit draw (`lit`), its glow.
 fn point_reach(p: ScreenPoint, lit: bool) -> vec2f {
     let ring = select(0.0, 3.0, ((mark.flags & STATUS) != 0u) & (p.status.a > 0.0));
-    return p.half + ring + select(0.0, frame.glow, lit) + fringe();
+    return p.half + ring + select(0.0, mark.focus_glow, lit) + fringe();
 }
 
 // The part of the segment from `a` to `b` on screen, in CSS pixels, that lies on the target, as
@@ -360,13 +360,13 @@ fn comet_slots(s: ScreenStroke) -> u32 {
     if !s.shown | (s.flow == 0.0) | (on.x > on.y) {
         return 0u;
     }
-    let units = frame.flow_unit == FLOW_UNITS;
+    let units = mark.flow_unit == FLOW_UNITS;
     let pixels = length(s.b - s.a);
     let along = select(pixels, abs(s.along.y - s.along.x), units);
     let px = select(1.0, pixels / max(along, 1e-12), units);
-    let reach = comet_reach(px, s.flow, 0.5 * max(frame.flow_width, s.width) + COMET_RIM + fringe());
+    let reach = comet_reach(px, s.flow, 0.5 * max(mark.flow_width, s.width) + COMET_RIM + fringe());
     // A thousandth more, for the rounding where the draw measures the part in its own terms.
-    let spacings = 1.001 * (along * (on.y - on.x) + reach.x + reach.y) / max(frame.flow_spacing, 1e-6);
+    let spacings = 1.001 * (along * (on.y - on.x) + reach.x + reach.y) / max(mark.flow_spacing, 1e-6);
     return u32(min(floor(spacings), 65535.0)) + 1u;
 }
 

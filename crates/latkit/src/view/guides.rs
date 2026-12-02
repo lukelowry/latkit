@@ -136,6 +136,7 @@ impl Sample {
     /// round markers, a square for other markers and for areas, and for a stroke its width, where
     /// the width is a number of pixels that the category decides.
     fn of(mark: &Mark, theme: &Theme, input: &Expr, value: &Category) -> Sample {
+        let theme = mark.theme_or(theme);
         let (stroke, width) = match mark {
             Mark::Edges(edges) => (&edges.stroke, theme.edge.width),
             Mark::Lines(lines) => (&lines.stroke, theme.line.width),

@@ -253,6 +253,29 @@ fn themes_read_a_base_and_options_over_it() {
 }
 
 #[test]
+fn a_marks_theme_changes_the_scenes_for_that_mark_alone() {
+    let read = scene(
+        r#"{"space": "plane", "theme": {"base": "light", "focus": {"glow": 3}}, "marks": [
+            {"areas": ["map", "land"], "theme": {"focus": {"dim": 1}, "grid": {"width": 2}}},
+            {"vertices": ["grid", "Bus"], "theme": "dark"},
+            {"vertices": ["grid", "Gen"], "theme": {"line": {"width": "x"}}}
+        ]}"#,
+    );
+    let light = Theme::light();
+    let mut land = Theme { focus: FocusTheme { glow: 3.0, ..light.focus }, ..light };
+    land.focus.dim = 1.0;
+    let mark = |i: usize| read.marks[i].theme_or(&read.theme);
+    assert_eq!(*mark(0), land, "over the scene's theme");
+    assert_eq!(*mark(1), Theme::dark(), "a base theme's name");
+    assert_eq!(*mark(2), read.theme, "one it can't read is left out for the scene's");
+    let unread: Vec<String> = read.unread.iter().map(ToString::to_string).collect();
+    assert!(unread[0].starts_with("marks[0].theme.grid:"), "a view-wide group: {unread:?}");
+    assert!(unread[1].starts_with("marks[2].theme:"), "an option it can't read: {unread:?}");
+    let built = Areas::of("map", "land").theme(land);
+    assert_eq!(read.marks[0], crate::Mark::from(built), "as built in Rust");
+}
+
+#[test]
 fn presets_equal_their_values() {
     let controls = |json: &str| serde_json::from_str::<Controls>(json).expect("controls");
     assert_eq!(controls(r#""inspect""#), Controls::inspect());

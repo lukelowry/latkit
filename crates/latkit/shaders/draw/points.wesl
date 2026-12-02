@@ -116,7 +116,7 @@ fn on_stroke(corner: u32, instance: u32) -> Varyings {
     // The cosine and sine of the turn from the screen's up, toward smaller y, to the path's way.
     let turn = vec2f(-dir.y, dir.x);
     let half = vec2f(max(0.5 * on.size, 0.5));
-    var reach = half + select(0.0, frame.glow, LIT_DRAW) + fringe();
+    var reach = half + select(0.0, mark.focus_glow, LIT_DRAW) + fringe();
     if MARKER == MARKER_SYMBOL {
         reach += SYMBOL_MARGIN * half;
     }

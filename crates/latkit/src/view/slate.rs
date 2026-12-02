@@ -463,9 +463,12 @@ pub(crate) struct Slate {
     pub(crate) version: u64,
     pub(crate) shaped: u64,
     repaints: u64,
-    /// The length of a dash, in CSS pixels, and where the plot's range starts.
+    /// The length of a dash, in CSS pixels, where the plot's range starts, and the slate's opacity:
+    /// a selection dims it to its mark's theme's `dim`, and the lit draw then draws the lit rows
+    /// over it.
     dash: f32,
     start: f64,
+    opacity: f32,
     /// Frames in a row that left the spare textures unused.
     idle: u32,
 }
@@ -483,8 +486,6 @@ struct Planning<'a> {
     device: &'a wgpu::Device,
     layout: &'a wgpu::BindGroupLayout,
     retired: &'a Retired,
-    /// The slate's opacity: a selection dims it, and the lit draw then draws the lit rows over it.
-    opacity: f32,
 }
 
 impl Textures {
@@ -604,7 +605,7 @@ impl Slate {
         }
         let shown = self.shown.as_ref().expect("shown");
         self.building = self.next.is_some() || shown.basis != basis || !shown.whole(&wanted);
-        self.place = (shown.held.end > shown.held.start).then(|| shown.placed(planning));
+        self.place = (shown.held.end > shown.held.start).then(|| shown.placed(planning, self.opacity));
         let placed = stamp_of(self.place.map(|words| words.map(|w| w.map(f32::to_bits))));
         self.changed = self.work.iter().any(|strips| !strips.is_empty()) || placed != self.placed;
         self.placed = placed;
@@ -622,8 +623,8 @@ impl Slate {
 }
 
 impl Layer {
-    /// How a frame of `planning` shows this layer: the words of `draw/slate.wesl`.
-    fn placed(&self, planning: &Planning<'_>) -> [[f32; 4]; 2] {
+    /// How a frame of `planning` shows this layer, at `opacity`: the words of `draw/slate.wesl`.
+    fn placed(&self, planning: &Planning<'_>, opacity: f32) -> [[f32; 4]; 2] {
         let (look, now) = (&self.basis.look, &planning.look);
         let ring = look.ring();
         let exact = look == now;
@@ -636,7 +637,7 @@ impl Layer {
         let place = [across, planning.first as f64 * across - base as f64, down, zero - now_zero * down];
         let held = [(self.held.start - base) as f32, (self.held.end - base) as f32];
         // A slate of rows dims each row where it colors it.
-        let opacity = if self.basis.content == Content::Rows { 1.0 } else { planning.opacity };
+        let opacity = if self.basis.content == Content::Rows { 1.0 } else { opacity };
         [place.map(|v| v as f32), [held[0], held[1], opacity, f32::from(u8::from(exact))]]
     }
 }
@@ -661,7 +662,7 @@ impl View {
     /// How many target columns a stroke of `shown` reaches from its line: half its widest width,
     /// its halo and glow, a pixel of antialiased edge, and the pixel a segment runs past a joint.
     pub(super) fn stroke_reach(&self, shown: &super::marks::Shown, projected: &Projected) -> i64 {
-        let theme = &self.scene.theme;
+        let theme = shown.mark.theme_or(&self.scene.theme);
         let width = shown.mark.stroke().map_or(theme.line.width, |stroke| stroke.widest(theme.line.width));
         let halo = super::uniforms::px(theme.line.halo, &self.scene, projected).max(0.0);
         let glow = shown.mark.active_glow().map_or(0.0, |glow| glow.radius);
@@ -679,7 +680,7 @@ impl View {
         let fills = compiled.drawing.fill != wgsl::NONE || compiled.drawing.fill_value.is_some();
         let plain = !fills
             && mark.active_glow().is_none()
-            && self.scene.theme.line.halo.value() <= 0.0
+            && mark.theme_or(&self.scene.theme).line.halo.value() <= 0.0
             && compiled.drawing.shade.is_none()
             && mark.hooks().is_empty()
             && !mark.marked()
@@ -740,7 +741,7 @@ impl View {
         let frame = wgsl::Frame {
             elapsed: 0.0,
             pointer: [0.0; 2],
-            flow: [0.0; 4],
+            flow_shown: 0.0,
             grid_phase: [0.0; 4],
             grid_step: [0.0; 2],
             grid_fade: 0.0,
@@ -802,7 +803,6 @@ impl View {
             device,
             layout: &layout,
             retired: gpu.0.queue.retired(),
-            opacity: if uniform.selecting != 0 { uniform.dim } else { 1.0 },
         };
         let projected = self.projected();
         let mut allowance = if input { inner.frame.draw } else { u64::MAX };
@@ -818,6 +818,9 @@ impl View {
             let paint = self.paint(i, uniform, &projected, content, first);
             let repaints = self.repaints(i, work, content);
             let reach = self.stroke_reach(&self.marks[i], &projected);
+            let theme = self.marks[i].mark.theme_or(&self.scene.theme);
+            let dash = super::uniforms::px(theme.dash, &self.scene, &projected);
+            let opacity = if uniform.selecting != 0 { theme.focus.dim } else { 1.0 };
             let shown = &mut self.marks[i];
             let rows = u64::from(shown.rows + shown.exits);
             let course = shown.tables.course().filter(|_| shown.drawable() && rows > 0);
@@ -827,7 +830,7 @@ impl View {
                 continue;
             };
             slate.repaints += u64::from(repaints);
-            (slate.dash, slate.start) = (uniform.dash, x[0]);
+            (slate.dash, slate.start, slate.opacity) = (dash, x[0], opacity);
             let paint = stamp_of((paint, slate.repaints));
             let basis = Basis { look, paint, lineage: course.lineage, content };
             slate.plan(&planning, &course, basis, reach, rows, &mut allowance);

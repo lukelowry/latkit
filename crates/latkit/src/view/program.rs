@@ -58,8 +58,8 @@ impl View {
     /// Resolves the marker and colormap layers that changed marks will reference.
     fn prepare_palettes(&mut self, gpu: &Gpu, inner: &mut Inner) {
         let theme = &self.scene.theme;
-        let (background, contrast) = (theme.background, theme.contrast);
         for shown in self.marks.iter_mut().filter(|m| !m.packed) {
+            let (background, contrast) = (theme.background, shown.mark.theme_or(theme).contrast);
             let Some(compiled) = &mut shown.compiled else { continue };
             let drawing = &mut compiled.drawing;
             match pictures(gpu, inner, &drawing.markers) {

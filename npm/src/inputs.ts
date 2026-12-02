@@ -49,6 +49,13 @@ export interface Areas extends MarkOptions {
    * the field named `geometry`.
    */
   geometry?: string | null;
+  /**
+   * How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+   * the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+   * `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+   * others are selected.
+   */
+  theme?: Theme | null;
 }
 
 /** Which vertex rows `view.arrange` lays out. */
@@ -594,6 +601,13 @@ export interface Edges extends MarkOptions, StrokeOptions {
    * which blends from end to end.
    */
   blend?: ExprInput | [from: ExprInput, to: ExprInput];
+  /**
+   * How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+   * the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+   * `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+   * others are selected.
+   */
+  theme?: Theme | null;
 }
 
 /**
@@ -725,7 +739,10 @@ export interface FocusTheme {
   selected?: Color | null;
   /** How far the hover and selection glows reach, in CSS pixels. */
   glow?: number;
-  /** The opacity of rows outside the selection while any row is selected, from 0 to 1. */
+  /**
+   * The opacity of rows outside the selection while any row is selected, from 0 to 1. A mark's theme
+   * with 1 keeps the mark, such as a map's land, at full opacity.
+   */
   dim?: number;
   /** The scale factor for a hovered vertex sized in CSS pixels. Vertices sized in units only glow. */
   grow?: number;
@@ -1030,6 +1047,13 @@ export interface Lines extends MarkOptions, StrokeOptions {
    * which blends from end to end.
    */
   blend?: ExprInput | [from: ExprInput, to: ExprInput];
+  /**
+   * How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+   * the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+   * `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+   * others are selected.
+   */
+  theme?: Theme | null;
 }
 
 /** One inline table. File slices belong to external datasets loaded through a host. */
@@ -1404,7 +1428,10 @@ export interface Scene {
   marks?: Mark[];
   /** Layout for vertices without positions on a plane or the earth. Defaults to `none`. */
   layout?: Layout;
-  /** Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`. */
+  /**
+   * Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`. A
+   * mark's own `theme` changes it for that mark.
+   */
   theme?: Theme;
   /** How the view responds to the pointer and keyboard. */
   controls?: Controls;
@@ -1558,7 +1585,9 @@ export interface TextTheme {
 /**
  * Default colors and sizes for marks, and the look of text, focus, comets, and each space, grouped
  * by subject: a base theme's name (`"dark"` or `"light"`), or options that change a base. `base`
- * names the base and defaults to `dark`. Each option replaces only the base value it sets.
+ * names the base and defaults to `dark`. Each option replaces only the base value it sets. A
+ * mark's own `theme` changes the scene's for that mark, except for what applies to the whole view:
+ * `background`, `grid`, `padding`, `earth`, and `plot`.
  *
  * Lengths are in CSS pixels, except comet lengths given in position units.
  */
@@ -1704,6 +1733,13 @@ export interface Vertices extends MarkOptions {
   bearing?: ExprInput | null;
   /** A ring around each row's marker in this color. A missing or transparent color draws no ring. */
   ring?: ExprInput | null;
+  /**
+   * How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+   * the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+   * `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+   * others are selected.
+   */
+  theme?: Theme | null;
 }
 
 /** The value of the first case whose condition holds, else `otherwise`. */

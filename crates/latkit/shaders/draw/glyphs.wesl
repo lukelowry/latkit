@@ -136,7 +136,7 @@ fn fragment(v: Varyings) -> @location(0) vec4f {
     let d = inside(v.uv) * v.scale * eye.pixel_ratio;
     let a_text = clamp(0.5 + d, 0.0, 1.0) * v.color.a;
     let back = v.halo;
-    let a_halo = clamp(0.5 + d + frame.halo * eye.pixel_ratio, 0.0, 1.0) * v.color.a * back.a * 0.85;
+    let a_halo = clamp(0.5 + d + mark.text_halo * eye.pixel_ratio, 0.0, 1.0) * v.color.a * back.a * 0.85;
     let a = a_text + a_halo * (1.0 - a_text);
     let rgb = v.color.rgb * a_text + back.rgb * a_halo * (1.0 - a_text);
     return output(vec4f(rgb, a));

@@ -1401,19 +1401,28 @@ impl View {
         self.needs_render() || (self.can_use(Stage::Draw) && self.holding())
     }
 
-    /// Whether comets travel along some mark's rows: a flowing mark is drawable, the theme's flow
-    /// color is visible, and comets are large enough to see.
+    /// Whether comets travel along some mark's rows: a flowing mark is drawable, its theme's comet
+    /// color is visible, and its comets are large enough to see.
     fn flowing(&self) -> bool {
-        let visible = self.scene.theme.flow.color.a > 0.0 && !self.comets_tiny();
-        visible && self.marks.iter().any(|m| m.drawable() && m.mark.flows())
+        let projected = self.projected();
+        self.marks.iter().any(|m| {
+            let flow = &m.mark.theme_or(&self.scene.theme).flow;
+            m.drawable() && m.mark.flows() && flow.color.a > 0.0 && !self.tiny(flow.length, &projected)
+        })
     }
 
-    /// Whether comets are too small to see. Sized in position units, they shrink with the drawing
-    /// as the view zooms out. With tails under two CSS pixels they show nothing, so they rest, and
-    /// the view asks for no frames on their account.
+    /// Whether every mark's comets are too small to see. Sized in position units, they shrink with
+    /// the drawing as the view zooms out. With tails under two CSS pixels they show nothing, so they
+    /// rest, and the view asks for no frames on their account.
     pub(super) fn comets_tiny(&self) -> bool {
-        let length = self.scene.theme.flow.length;
-        matches!(length, crate::Length::Units(_)) && uniforms::px(length, &self.scene, &self.projected()) < 2.0
+        let projected = self.projected();
+        let flowing = self.marks.iter().filter(|m| m.mark.flows());
+        flowing.map(|m| m.mark.theme_or(&self.scene.theme).flow.length).all(|length| self.tiny(length, &projected))
+    }
+
+    /// Whether comets whose tails are `length` long are too small to see at `projected`'s zoom.
+    fn tiny(&self, length: crate::Length, projected: &camera::Projected) -> bool {
+        matches!(length, crate::Length::Units(_)) && uniforms::px(length, &self.scene, projected) < 2.0
     }
 
     /// Whether this frame left work for the next one (taking `input` or not): pages over the

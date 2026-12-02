@@ -110,8 +110,8 @@ impl MarkVariants {
                 | Options::TURNED.when(mark.turns())
                 | Options::PLACED.when(mark.places_labels())
                 | Options::HALO.when(match mark {
-                    Mark::Edges(_) => scene.theme.edge.halo.value() > 0.0,
-                    Mark::Lines(_) => scene.theme.line.halo.value() > 0.0,
+                    Mark::Edges(_) => mark.theme_or(&scene.theme).edge.halo.value() > 0.0,
+                    Mark::Lines(_) => mark.theme_or(&scene.theme).line.halo.value() > 0.0,
                     Mark::Vertices(_) | Mark::Areas(_) => false,
                 })
                 | Options::ALONG.when(mark.marked() || mark.blended()),
@@ -625,7 +625,7 @@ fn listed(mark: &Mark, scene: &Scene) -> bool {
     match mark.path(&scene.space) {
         PATH_GEOMETRY | PATH_BENDS => true,
         PATH_ENDS if matches!(mark, Mark::Edges(_)) => {
-            matches!(scene.space, Space::Earth(_)) || scene.theme.edge.fans()
+            matches!(scene.space, Space::Earth(_)) || mark.theme_or(&scene.theme).edge.fans()
         }
         _ => false,
     }

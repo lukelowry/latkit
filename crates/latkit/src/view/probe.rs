@@ -265,7 +265,7 @@ impl View {
             return [0, 0];
         };
         let segments = shown.segments_per_row();
-        let widest = lines.stroke.widest(self.scene.theme.line.width);
+        let widest = lines.stroke.widest(shown.mark.theme_or(&self.scene.theme).line.width);
         if shown.segments.list.is_some() || !widest.is_finite() || segments == 0 {
             return [0, 0];
         }

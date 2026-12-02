@@ -16,7 +16,7 @@ import package::lib::types::{
     STROKE_MARKERS,
 };
 import package::lib::path::PATH;
-import package::lib::bind::{frame, mark, eye, theme_word};
+import package::lib::bind::{frame, mark, eye, theme_word, comet_color};
 import package::lib::along::{along, blend_on, blend_weight};
 import package::lib::project::{to_clip, nearer, culled};
 import package::lib::hooks::{MarkerColor, ShadeFragment};
@@ -128,15 +128,15 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         }
     }
     let s = stroke_at(slot.x);
-    let flows = PAINTED & (s.flow != 0.0) & (frame.flow.a > 0.0);
+    let flows = PAINTED & (s.flow != 0.0) & (comet_color().a > 0.0);
     if !s.shown | (comets_draw & !flows) {
         out.clip = culled();
         return out;
     }
     let width = s.width;
-    let comets = select(0.0, 0.5 * max(frame.flow_width, width) + COMET_RIM, flows & (LIT_DRAW | comets_draw));
+    let comets = select(0.0, 0.5 * max(mark.flow_width, width) + COMET_RIM, flows & (LIT_DRAW | comets_draw));
     // How far the stroke, its comets, and any glow reach from its middle.
-    var across = select(max(0.5 * width, comets), comets, comets_draw) + select(0.0, frame.glow, LIT_DRAW) + fringe();
+    var across = select(max(0.5 * width, comets), comets, comets_draw) + select(0.0, mark.focus_glow, LIT_DRAW) + fringe();
     @if(!focused) {
         if HALO {
             across += select(stroke_halo(), 0.0, comets_draw);
@@ -150,7 +150,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     // pixels: where the mark measures in units, `phase` converts `along` at the camera's center. A
     // trace measures along x on screen.
     let units = (mark.flags & ALONG_UNITS) != 0u;
-    let comet_units = frame.flow_unit == FLOW_UNITS;
+    let comet_units = mark.flow_unit == FLOW_UNITS;
     var phase = select(s.along, s.along * px_per_length(), units);
     if PATH == PATH_TRACE {
         phase = select(vec2f(0.0), mark.phase + vec2f(s.a.x, s.a.x + pixels), PAINTED & (s.dash | (s.flow != 0.0)));

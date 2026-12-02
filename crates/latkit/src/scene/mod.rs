@@ -83,6 +83,7 @@ pub struct Scene {
     #[serde(default)]
     pub(crate) layout: Layout,
     /// Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`.
+    /// A mark's own `theme` changes it for that mark.
     #[serde(default)]
     pub(crate) theme: Theme,
     /// How the view responds to the pointer and keyboard.
@@ -105,8 +106,10 @@ pub struct Scene {
 /// isn't an object, or its space, its marks, or a mark's dataset and table can't be read.
 impl<'de> serde::Deserialize<'de> for Scene {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Scene, D::Error> {
-        let (form, tables) = tables::read(deserializer)?;
-        let (Strict(mut scene), unread) = crate::json::lenient(form, option)?;
+        let (mut form, tables) = tables::read(deserializer)?;
+        let view_wide = mark_themes(&mut form);
+        let (Strict(mut scene), mut unread) = crate::json::lenient(form, option)?;
+        unread.splice(0..0, view_wide);
         scene.tables = tables;
         if scene.marks.iter().any(|m| m.style().local) {
             scene.tables.declare();
@@ -114,6 +117,35 @@ impl<'de> serde::Deserialize<'de> for Scene {
         scene.unread = unread;
         Ok(scene)
     }
+}
+
+/// Makes the options of each mark's theme in the scene's JSON `form` change the scene's theme, as
+/// they read: merged over the scene's options, unless they name a base theme of their own. Leaves
+/// out each option that applies to the whole view, and returns why.
+fn mark_themes(form: &mut serde_json::Value) -> Vec<Error> {
+    use serde_json::{Value, json};
+    let scene = match form.get("theme") {
+        Some(Value::String(name)) => json!({ "base": name }),
+        Some(options @ Value::Object(_)) => options.clone(),
+        _ => json!({}),
+    };
+    let mut failures = Vec::new();
+    let Some(marks) = form.get_mut("marks").and_then(Value::as_array_mut) else { return failures };
+    for (i, mark) in marks.iter_mut().enumerate() {
+        let Some(Value::Object(options)) = mark.get_mut("theme") else { continue };
+        for group in theme::VIEW {
+            if options.shift_remove(group).is_some() {
+                let reason = "only the scene's theme sets this, which applies to the whole view";
+                failures.push(Error::invalid(reason).at(group).at("theme").at(i).at("marks"));
+            }
+        }
+        if !options.contains_key("base") {
+            let mut merged = scene.clone();
+            theme::over(&mut merged, Value::Object(std::mem::take(options)));
+            mark["theme"] = merged;
+        }
+    }
+    failures
 }
 
 /// A scene read as serde derives it, failing on the first option it can't read.
@@ -143,6 +175,19 @@ fn option(path: &Path) -> Option<Path> {
         _ => (1, 1),
     };
     (steps.len() >= least).then(|| Path(steps[..steps.len().min(most)].to_vec()))
+}
+
+/// Resets the comet spacing and length of `theme` to the default's when they use two units, and
+/// returns why.
+fn comets_alike(theme: &mut Theme) -> Option<Error> {
+    let flow = &mut theme.flow;
+    if flow.spacing.alike(flow.length) {
+        return None;
+    }
+    let base = Theme::dark().flow;
+    (flow.spacing, flow.length) = (base.spacing, base.length);
+    let reason = "comet spacing and length must use the same unit, which each row's flow also uses";
+    Some(Error::invalid(reason).at("length").at("flow"))
 }
 
 /// The default ease duration.
@@ -299,12 +344,8 @@ impl Scene {
             self.layout = Layout::None;
             failures.push(Error::invalid("a plot cannot have a layout").at("layout"));
         }
-        let flow = &mut self.theme.flow;
-        if !flow.spacing.alike(flow.length) {
-            let base = Theme::dark().flow;
-            (flow.spacing, flow.length) = (base.spacing, base.length);
-            let reason = "comet spacing and length must use the same unit, which each row's flow also uses";
-            failures.push(Error::invalid(reason).at("length").at("flow").at("theme"));
+        if let Some(failure) = comets_alike(&mut self.theme) {
+            failures.push(failure.at("theme"));
         }
         let fps = &mut self.controls.fps;
         if !(fps.is_finite() && *fps > 0.0) {
@@ -316,6 +357,9 @@ impl Scene {
                 failures.push(failure.at(i).at("marks"));
             }
             let style = mark.style_mut();
+            if let Some(failure) = style.theme.as_deref_mut().and_then(comets_alike) {
+                failures.push(failure.at("theme").at(i).at("marks"));
+            }
             if style.legend.is_some() && style.color.as_ref().and_then(crate::Expr::colormap_of).is_none() {
                 style.legend = None;
                 let reason = "a legend needs a color mapped through a colormap";

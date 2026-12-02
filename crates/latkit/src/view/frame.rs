@@ -252,7 +252,7 @@ impl View {
         let most = if fades { step / FADE } else { 1.0 };
         let toward = if resting || self.comets_tiny() { 0.0 } else { 1.0 };
         self.comets_shown += (toward - self.comets_shown).clamp(-most, most);
-        uniform.flow[3] *= self.comets_shown as f32;
+        uniform.flow_shown = self.comets_shown as f32;
         self.comet_clock += step * self.comets_shown;
         let since = self.comet_clock - self.travel_written;
         let catch_up = since > 0.0 && (since >= REWRITE || self.marks.iter().any(Shown::rewrites_comets));
@@ -316,15 +316,15 @@ impl View {
     fn lay_out(&mut self, encoder: &mut wgpu::CommandEncoder, inner: &mut Inner) -> bool {
         let gpu = self.gpu.clone();
         let device = &gpu.0.device;
-        let fans = self.scene.theme.edge.fans();
         // Comets in position units place themselves along a path in those units. On a plane seen
         // straight down, the screen only scales and turns positions, so every distance along is
         // measured in units too, once, and the draw scales it: a zoom or pan measures nothing.
         // Everything else measures along a path in CSS pixels on screen.
-        let units = matches!(self.scene.theme.flow.spacing, crate::Length::Units(_));
         let flat = matches!(self.scene.space, crate::Space::Plane(_)) && !self.deep();
         for i in 0..self.marks.len() {
             let geodesic = self.geodesic(&self.marks[i]);
+            let theme = self.marks[i].mark.theme_or(&self.scene.theme);
+            let (fans, units) = (theme.edge.fans(), matches!(theme.flow.spacing, crate::Length::Units(_)));
             let shown = &mut self.marks[i];
             (shown.geodesic, shown.fans) = (geodesic, fans);
             shown.along_units = (units && shown.mark.flows()) || (flat && shown.measures_paths());

@@ -110,6 +110,7 @@ If compilation fails, the mark stays hidden. Inspect [view failures](views.md#ev
 ## Themes, controls, and layouts
 
 - **Theme.** Start with `'light'` or `'dark'`. Override the parts you need, such as `edge.width` or `text.size`.
+- **A mark's theme.** A mark's `theme` changes the scene's for that mark alone. `{ areas: 'land', theme: { focus: { dim: 1 } } }` keeps a map's land at full opacity while rows elsewhere are selected. Only the scene's theme sets what applies to the whole view: `background`, `grid`, `padding`, `earth`, and `plot`.
 - **Parallel circuits.** Use `theme.edge.parallel.gap` to space branches that share endpoints. A stroke halo leaves a gap at a crossing.
 - **Controls.** Use the default pan and zoom gestures, or bind inputs with `controls.gestures`. Choose `'inspect'` when the application controls the camera.
 - **Layout.** Give buses coordinates to preserve a schematic or map. For connectivity alone, use a layered or stress layout.

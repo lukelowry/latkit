@@ -68,8 +68,8 @@ impl Derive for Lanes {
     fn update(&mut self, input: &Input<'_>, jobs: &mut Jobs<'_>) -> bool {
         let mut changed = false;
         let mut drawn: FxHashSet<(Name, Name)> = FxHashSet::default();
-        let parallel = input.scene.theme.edge.parallel.is_some();
-        for mark in input.scene.marks.iter().filter(|_| parallel) {
+        let parallel = |mark: &Mark| mark.theme_or(&input.scene.theme).edge.parallel.is_some();
+        for mark in input.scene.marks.iter().filter(|mark| parallel(mark)) {
             let Mark::Edges(edges) = mark else { continue };
             let Some((from, to)) = &edges.ends else { continue };
             let style = &edges.style;
