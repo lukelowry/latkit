@@ -145,6 +145,7 @@ pub(crate) struct Shown {
     pub(crate) offsets: Offsets,
     pub(crate) packed: bool,
     pub(crate) written: Vec<u32>,
+    pub(crate) packed_generation: u64,
     /// A transition waiting to start. `transition` is the running one. `remap` is where its remap
     /// words start in the frame it starts, which a raster pass freezes it from (`NONE` in other
     /// frames). `carry` is whether this frame froze rows at new places, so their comets follow
@@ -238,6 +239,7 @@ impl Shown {
             offsets: Offsets::default(),
             packed: false,
             written: Vec::new(),
+            packed_generation: 0,
             begin: None,
             transition: None,
             remap: wgsl::NONE,
@@ -713,7 +715,9 @@ impl Shown {
     /// Appends the mark's words, which start at program-buffer word `base`, and records each part's
     /// offset.
     pub(crate) fn pack(&mut self, base: u32, out: &mut Vec<u32>) {
-        let Some(compiled) = &self.compiled else { return };
+        if self.compiled.is_none() {
+            return;
+        }
         let start = out.len();
         let at = |out: &Vec<u32>| base + (out.len() - start) as u32;
         // Column descriptors start at a whole texel, so a shader reads each in two fetches.
@@ -722,6 +726,16 @@ impl Shown {
         }
         let columns = at(out);
         self.tables.pack(columns, out);
+        self.pack_tail(columns, at(out), out);
+        self.packed_generation = self.tables.generation();
+    }
+
+    /// Appends to `out` the words that follow the column tables, from program-buffer word `base`,
+    /// and notes where each kind starts. `columns` is where the column descriptors start.
+    pub(crate) fn pack_tail(&mut self, columns: u32, base: u32, out: &mut Vec<u32>) {
+        let compiled = self.compiled.as_ref().expect("compiled mark");
+        let start = out.len();
+        let at = |out: &Vec<u32>| base + (out.len() - start) as u32;
         let ranges = at(out);
         out.extend(compiled.program.ranges.iter().flatten());
         let code = at(out);

@@ -132,7 +132,7 @@ async function canvases(n: number): Promise<HTMLCanvasElement[]> {
 
 /** Describes the browser's high-performance renderer, and the browser, as in
  * `<renderer> - Chrome <n>`. Times compare only on the same renderer and browser. */
-async function machine(): Promise<string> {
+export async function machine(): Promise<string> {
   const gl = new OffscreenCanvas(1, 1).getContext('webgl2', {
     powerPreference: 'high-performance',
   });

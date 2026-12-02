@@ -17,7 +17,7 @@ use crate::{Error, Tiles};
 /// (`across`), its width in pixel columns, and the most entries a trace may hold (`most`), and the
 /// coordinate at which fields are shown (`at`). It also holds each field that marks read, by
 /// dataset, table, and name, with whether a line traces it.
-#[derive(Default)]
+#[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
     pub(crate) columns: u32,

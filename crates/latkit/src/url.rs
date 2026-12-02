@@ -6,12 +6,28 @@
 /// root path. A `url` starting with `/` resolves from `base`'s origin when `base` is a URL. Any
 /// other `url` resolves in `base`'s directory. Against a URL, resolution follows RFC 3986, except
 /// that the host stays as written and a template's braces are not escaped.
-pub(crate) fn resolve(base: &str, url: &str) -> String {
+pub fn resolve(base: &str, url: &str) -> String {
     let drive = |s: &str| s.as_bytes().get(1) == Some(&b':') && s.as_bytes()[0].is_ascii_alphabetic();
     if drive(url) || url.starts_with('\\') || scheme(url).is_some() {
         return url.to_owned();
     }
-    let Some(scheme) = scheme(base).filter(|_| !drive(base)) else {
+    let scheme = scheme(base).filter(|_| !drive(base));
+    // Browser document paths can have a query or fragment. Native paths can contain literal
+    // '?' or '#' in a directory name.
+    let base = if scheme.is_some() || (cfg!(target_arch = "wasm32") && !drive(base) && !base.contains('\\')) {
+        let (document, _) = base.split_once('#').unwrap_or((base, ""));
+        if url.is_empty() || url.starts_with('#') {
+            return format!("{document}{}", escaped(url));
+        }
+        let (path, _) = document.split_once('?').unwrap_or((document, ""));
+        if url.starts_with('?') {
+            return format!("{path}{}", escaped(url));
+        }
+        path
+    } else {
+        base
+    };
+    let Some(scheme) = scheme else {
         if url.starts_with('/') {
             return url.to_owned();
         }
@@ -26,12 +42,11 @@ pub(crate) fn resolve(base: &str, url: &str) -> String {
     let after = &base[scheme.len() + 1..];
     let (origin, path) = match after.strip_prefix("//") {
         Some(rest) => {
-            let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
             (format!("{scheme}://{authority}"), if path.is_empty() { "/" } else { path })
         }
         None => (format!("{scheme}:"), after),
     };
-    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
     let merged = if url.starts_with('/') {
         url.to_owned()
     } else {
@@ -147,6 +162,10 @@ mod tests {
         assert_eq!(resolve("https://a.b/c/d.json", "//cdn.example/v.f32"), "https://cdn.example/v.f32");
         assert_eq!(resolve("file:///C:/data/grid.json", "a b.f32"), "file:///C:/data/a%20b.f32");
         assert_eq!(resolve("https://a.b", "t.pbf"), "https://a.b/t.pbf");
+        assert_eq!(resolve("https://a.b?run=42", "base.latk"), "https://a.b/base.latk");
+        assert_eq!(resolve("https://a.b/r/live?run=42#old", "?file=base"), "https://a.b/r/live?file=base");
+        assert_eq!(resolve("https://a.b/r/live?run=42#old", "#new"), "https://a.b/r/live?run=42#new");
+        assert_eq!(resolve("https://a.b/r/live?run=42#old", ""), "https://a.b/r/live?run=42");
         assert_eq!(resolve("https://a.b/c/", "./d/../e.pbf?x=1"), "https://a.b/c/e.pbf?x=1");
         assert_eq!(resolve("data/grid.json", "data:application/json,{}"), "data:application/json,{}");
     }

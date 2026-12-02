@@ -155,32 +155,6 @@ impl Snapshot {
     }
 }
 
-/// Writes a history as time tiles while it is recorded.
-#[wasm_bindgen]
-pub struct TileWriter(latkit::TileWriter);
-
-#[wasm_bindgen]
-impl TileWriter {
-    /// A writer of the frames appended to the tables of `base`, in spans of `chunk` entries.
-    #[wasm_bindgen(constructor)]
-    pub fn new(base: &Snapshot, chunk: u32) -> Result<TileWriter, Error> {
-        Ok(TileWriter(latkit::TileWriter::new(base.version(), chunk)?))
-    }
-
-    /// Appends the frames of the patch in `bytes`, calling `write(path, bytes)` for each span they
-    /// fill.
-    pub fn apply(&mut self, bytes: &[u8], write: &js_sys::Function) -> Result<(), Error> {
-        let patch = latkit::Patch::from_bytes(bytes)?;
-        Ok(self.0.apply(patch, |path, bytes| written(write, path, bytes))?)
-    }
-
-    /// Writes the spans in progress, the base, and the manifest, calling `write(path, bytes)` for
-    /// each.
-    pub fn flush(&mut self, write: &js_sys::Function) -> Result<(), Error> {
-        Ok(self.0.flush(|path, bytes| written(write, path, bytes))?)
-    }
-}
-
 /// Calls `write` with a file's path and bytes. A throw fails the write with an `io` error.
 fn written(write: &js_sys::Function, path: &str, bytes: &[u8]) -> latkit::Result<()> {
     write
@@ -240,6 +214,70 @@ pub struct Source(pub(crate) latkit::Source);
 
 #[wasm_bindgen]
 impl Source {
+    /// The URL of `file`, a path relative to the index at `index`, as span paths resolve.
+    pub fn resolve(index: &str, file: &str) -> String {
+        latkit::resource::resolve(index, file)
+    }
+
+    /// The tiles of a live recording, drawn as dataset `name`, opened from checkpoint `base` with
+    /// `metadata` (see `Recording::open`). Archived spans are at `template`, resolved against `url`.
+    pub fn live(
+        name: &str,
+        url: &str,
+        template: String,
+        base: &[u8],
+        metadata: &str,
+        fetch: Option<js_sys::Function>,
+    ) -> Result<Source, Error> {
+        let recording = latkit::Recording::open(base, metadata)?;
+        let tiles = latkit::Tiles::live(name, url, recording, template);
+        Ok(Source(
+            match fetch {
+                Some(f) => tiles.fetch(fetcher(f)),
+                None => tiles,
+            }
+            .into(),
+        ))
+    }
+
+    /// Appends batch `seq`, a patch in `bytes`, where no worker builds it.
+    pub fn append(&self, seq: u64, bytes: &[u8]) -> Result<(), Error> {
+        Ok(self.tiles_ref()?.append(seq, latkit::Patch::from_bytes(bytes)?)?)
+    }
+
+    /// Takes a batch the recording's worker appended (see `Recording::install`).
+    pub fn install(&self, bytes: &[u8]) -> Result<(), Error> {
+        Ok(self.tiles_ref()?.install(bytes)?)
+    }
+
+    /// Releases the entries a publication archived: `ends` as JSON (see `Recording::publish`).
+    pub fn publish(&self, seq: u64, ends: &str, terminal: bool) -> Result<(), Error> {
+        Ok(self.tiles_ref()?.publish(seq, latkit::Recording::published_ends(ends)?, terminal)?)
+    }
+
+    /// The recording's checkpoint, or with `base`, the base of its archive.
+    pub fn checkpoint(&self, base: bool) -> Result<Vec<u8>, Error> {
+        let recording = self.tiles_ref()?.recording()?;
+        Ok(if base { recording.base_bytes() } else { recording.snapshot().to_bytes() })
+    }
+
+    /// `{ archived, last }` as JSON: the ends of the entries complete spans hold, or with `terminal`,
+    /// of all, and each field's last coordinate.
+    pub fn progress(&self, terminal: bool) -> Result<String, Error> {
+        let recording = self.tiles_ref()?.recording()?;
+        Ok(format!(r#"{{"archived":{},"last":{}}}"#, recording.ends_json(terminal), to_json(&recording.last())))
+    }
+
+    /// Calls `write(path, bytes)` for each span to archive (see `Recording::write_spans`).
+    pub fn spans(&self, terminal: bool, write: &js_sys::Function) -> Result<(), Error> {
+        Ok(self.tiles_ref()?.recording()?.write_spans(terminal, |p, b| written(write, p, b))?)
+    }
+
+    /// The `frames.json` of the recording's archive (see `Recording::manifest`).
+    pub fn manifest(&self, base: &str, template: &str) -> Result<String, Error> {
+        Ok(self.tiles_ref()?.recording()?.manifest(base, template))
+    }
+
     /// Tiles at `url`, drawn as dataset `name`. If given, `fetch(url, range)` fetches their files in
     /// place of the browser: `range` is `[start, end]` or undefined, and it returns a promise of a
     /// `Uint8Array`.
@@ -257,7 +295,7 @@ impl Source {
         Source(self.0.clone())
     }
 
-    /// Fetches the tiles' index again and redraws what changed.
+    /// Fetches the tiles' index again (see `Tiles::refresh`).
     pub fn refresh(&self) {
         if let latkit::Source::Tiles(tiles) = &self.0 {
             tiles.refresh();
@@ -274,6 +312,16 @@ impl Source {
             };
             Ok(JsValue::from_str(&to_json(&tiles.describe(&latkit::host::Browser).await?)))
         })
+    }
+}
+
+impl Source {
+    /// The tiles this source draws, or an error for a dataset.
+    fn tiles_ref(&self) -> Result<&latkit::Tiles, Error> {
+        match &self.0 {
+            latkit::Source::Tiles(tiles) => Ok(tiles),
+            _ => Err(latkit::Error::invalid("expected time tiles").into()),
+        }
     }
 }
 

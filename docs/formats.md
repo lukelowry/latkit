@@ -89,3 +89,39 @@ A release that changes it says so, and files written before that release no long
 Absolute frame indexes are `u64`, and counts within an encoded run are `u32`. JavaScript builders
 accept only safe integers. In Rust, `Patch::from_bytes` decodes with the default `DecodeLimits`: a
 256 MiB frame and 512 MiB of decoded storage. `Patch::stream(read, limits)` takes other limits.
+
+## Live recording index
+
+A `TileWriter` keeps `live.json`, version 1, in the recording's directory. Paths in it are
+relative to that directory. `fields` lists the recorded fields in order: a field's place is its
+`{field}` in `url`, which names spans as a `frames.json` does.
+
+```json
+{
+  "version": 1,
+  "recording": "run-42",
+  "fields": [["Bus", "voltage"]],
+  "chunk": 64,
+  "url": "run-42/{field}/{level}/{index}.latk",
+  "checkpoint": {
+    "data": "run-42/base.latk",
+    "seq": "0",
+    "last": [null],
+    "archived": [["0", "0", "0", "0", "0", "0", "0"]],
+    "final": false
+  },
+  "published": {
+    "seq": "0",
+    "archived": [["0", "0", "0", "0", "0", "0", "0"]],
+    "final": false
+  }
+}
+```
+
+Batch numbers and entry counts are unsigned 64-bit integers written as decimal strings, and
+`bigint`s in JavaScript. `published` names the last batch the archive holds, and per field, the
+end of the entries archived at levels 0 through 6. Level 0 counts frames, and level `k` buckets of
+`8^k` frames. Until the recording ends, each end is a multiple of `chunk`. `checkpoint.data` is a
+dataset holding the entries not yet archived, as of batch `seq`, and `last` the coordinate of each
+field's last frame. `published` may be newer than the checkpoint. Once `final`, the directory also
+holds a `frames.json` of the whole recording.

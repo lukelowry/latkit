@@ -11,6 +11,17 @@
  */
 export type * from './inputs.js';
 export type * from './outputs.js';
+export {
+  LiveTiles,
+  TileWriter,
+  type LiveAppend,
+  type LiveCursor,
+  type LivePublished,
+  type LiveTilesOptions,
+  type LiveUpdate,
+  type TileStore,
+  type TileWriterOptions,
+} from './live.js';
 export { load } from './load.js';
 export {
   Handle,
@@ -24,7 +35,6 @@ export {
   Dataset,
   Snapshot,
   Table,
-  TileWriter,
   Tiles,
   type Envelope,
   type QueryResult,

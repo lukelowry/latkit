@@ -42,12 +42,13 @@ enum Kind {
     Shapes,
     Tile,
     GeoJson,
+    TimeSpan,
     Lanes,
     Pyramid,
     Image,
 }
 
-codes!(Kind { Layered = 1, Stress = 2, Shapes = 3, Tile = 4, GeoJson = 5, Lanes = 6, Pyramid = 7, Image = 8 });
+codes!(Kind { Layered = 1, Stress = 2, Shapes = 3, Tile = 4, GeoJson = 5, Lanes = 6, Pyramid = 7, Image = 8, TimeSpan = 9 });
 
 /// The shapes computed from each row's geometry, for the space they draw in. On the earth they
 /// follow its projection, so a scene that changes projection shapes its rows again.
@@ -176,6 +177,26 @@ impl Job {
             Kind::Layered | Kind::Stress => {
                 run_layout(kind, &mut input).ok_or_else(unread).map(|patch| patch.to_bytes())
             }
+            Kind::TimeSpan => {
+                let table = input.str().ok_or_else(unread)?;
+                let field = input.str().ok_or_else(unread)?;
+                let level = input.u32().ok_or_else(unread)?;
+                let rows = input.u32().ok_or_else(unread)? as usize;
+                let entries = input.u64().ok_or_else(unread)?..input.u64().ok_or_else(unread)?;
+                if level > crate::data::MAX_LEVEL
+                    || entries.is_empty()
+                    || entries.end.checked_mul(crate::data::bucket_frames(level)).is_none()
+                {
+                    return Err(unread());
+                }
+                crate::data::Samples::prepare_span(
+                    table,
+                    field,
+                    &crate::data::Run { level, entries },
+                    rows,
+                    input.rest(),
+                )
+            }
             Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
             Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
         }
@@ -254,6 +275,20 @@ impl Job {
         let mut out = job(Kind::Shapes, 0);
         out.u32(shaping.code());
         write_columns(&mut out, parts);
+        Job(out.0)
+    }
+
+    /// A job reading span `run` of field `field` of `table`, with `rows` rows, from the patch in
+    /// `bytes`, as [`Samples::prepare_span`](crate::data::Samples::prepare_span) does.
+    pub(crate) fn time_span(table: &str, field: &str, run: &crate::data::Run, rows: usize, bytes: &[u8]) -> Job {
+        let mut out = job(Kind::TimeSpan, 64 + bytes.len());
+        out.str(table);
+        out.str(field);
+        out.u32(run.level);
+        out.len(rows);
+        out.u64(run.entries.start);
+        out.u64(run.entries.end);
+        out.bytes(bytes);
         Job(out.0)
     }
 

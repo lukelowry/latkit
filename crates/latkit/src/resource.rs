@@ -3,6 +3,8 @@ use crate::Pending;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub use crate::url::resolve;
+
 /// A source of bytes for JSON data documents and their binary slices.
 pub trait Fetch: Send + Sync {
     /// Resolves to the requested bytes, or an error. A missing resource returns empty bytes.

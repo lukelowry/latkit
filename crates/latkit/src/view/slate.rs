@@ -10,14 +10,15 @@
 //! to date column by column equals one drawn whole.
 //!
 //! Each frame draws the columns the range newly shows, and those whose segments changed: where the
-//! trace's plan differs from the plan they were drawn from. A strip of columns draws the segments
-//! that reach into it, clipped to it, and one segment more at each side so every joint in it has
-//! both its neighbors.
+//! trace's plan differs from the plan they were drawn from, as frames arrive or time tile spans
+//! land, leave, or refresh. A strip of columns draws the segments that reach into it, clipped to
+//! it, and one segment more at each side so every joint in it has both its neighbors.
 //!
-//! When the scale, the value range, the size, or what the rows draw from changes, every column
-//! draws again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
-//! frames: the slate shown stays, stretched to the new range, while the next one fills newest
-//! column first, and takes its place once whole.
+//! When the scale, the value range, the size, or how the rows paint changes, or samples whose
+//! values may differ anywhere replace those drawn (see `Samples::lineage`), every column draws
+//! again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
+//! frames: the slate shown stays, stretched to the new range and kept up with the trace, while the
+//! next one fills newest column first, and takes its place once whole.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -117,7 +118,7 @@ impl Course {
     /// The columns segment `k` can paint at `scale`, a stroke reaching `reach` columns from its
     /// line. `None` for a segment that draws nothing.
     fn span(&self, k: u32, scale: f64, reach: i64) -> Option<Range<i64>> {
-        let (a, b) = (self.across[k as usize] * scale, self.across[k as usize + 1] * scale);
+        let (a, b) = self.across.read(|xs| (xs[k as usize] * scale, xs[k as usize + 1] * scale));
         (a.is_finite() && b.is_finite()).then(|| a.min(b).floor() as i64 - reach..a.max(b).floor() as i64 + reach + 1)
     }
 
@@ -128,7 +129,10 @@ impl Course {
 
     /// The greatest coordinate any point draws at, NaN when it draws none.
     fn end(&self) -> f64 {
-        self.across.iter().copied().filter(|x| x.is_finite()).fold(f64::NAN, f64::max)
+        if self.plan.rises() {
+            return self.across.last().unwrap_or(f64::NAN);
+        }
+        self.across.read(|xs| xs.iter().copied().filter(|x| x.is_finite()).fold(f64::NAN, f64::max))
     }
 
     /// The runs of points whose segments draw `columns` in full: every segment that can paint
@@ -136,31 +140,73 @@ impl Course {
     /// outer segments' own far joints lie outside the columns.
     fn pieces(&self, columns: &Range<i64>, scale: f64, reach: i64) -> Vec<Range<u32>> {
         let mut pieces: Vec<Range<u32>> = Vec::new();
-        for k in 0..self.segments() {
-            let paints = self.span(k, scale, reach).is_some_and(|s| s.start < columns.end && columns.start < s.end);
-            if !paints {
-                continue;
-            }
-            let points = k.saturating_sub(1)..(k + 3).min(self.plan.points);
-            match pieces.last_mut() {
-                Some(last) if points.start <= last.end => last.end = points.end,
-                _ => pieces.push(points),
-            }
-        }
+        self.across.read(|xs| {
+            self.plan.sections(|points| {
+                let start = points.start as usize;
+                let part = &xs[start..points.end as usize];
+                let (lo, hi) = if part.len() <= 2 {
+                    (0, part.len().saturating_sub(1))
+                } else {
+                    let lo = part
+                        .partition_point(|x| (x * scale).floor() < columns.start.saturating_sub(reach) as f64)
+                        .saturating_sub(1);
+                    let hi = part.partition_point(|x| (x * scale).floor() < columns.end.saturating_add(reach) as f64);
+                    (lo, hi.min(part.len() - 1))
+                };
+                for i in lo..hi {
+                    let (a, b) = (part[i] * scale, part[i + 1] * scale);
+                    if !a.is_finite()
+                        || !b.is_finite()
+                        || a.min(b).floor() as i64 - reach >= columns.end
+                        || a.max(b).floor() as i64 + reach < columns.start
+                    {
+                        continue;
+                    }
+                    let k = (start + i) as u32;
+                    let points = k.saturating_sub(1)..(k + 3).min(self.plan.points);
+                    match pieces.last_mut() {
+                        Some(last) if points.start <= last.end => last.end = last.end.max(points.end),
+                        _ => pieces.push(points),
+                    }
+                }
+            });
+        });
         pieces
     }
 
     /// The columns that draw differently from `before`, under samples of the same lineage: those
     /// its changed segments can paint, and those the segments of `before` it no longer draws
     /// could. A segment draws the same when its points and the points beside them are the same
-    /// points in both. The plans share one run of points at most: what a slide or an append keeps.
+    /// points in both. The plans share a run of points from near their start, what a slide or an
+    /// append keeps, and one at their end, what a span landing within the range leaves past it.
     fn changed(&self, before: &Course, scale: f64, reach: i64) -> Vec<Range<i64>> {
         if Arc::ptr_eq(&self.plan, &before.plan) {
             return Vec::new();
         }
         let (now, old) = (&self.plan, &before.plan);
-        // Where the shared run starts in each: at one of the first points of either. A plan's very
-        // first points can be its own, as a pixel column the range's end cuts short is.
+        if let Some((kept, old_high, new_high)) = now.band_prefix(old) {
+            return [(self, new_high), (before, old_high)]
+                .into_iter()
+                .flat_map(|(course, high)| {
+                    [kept..high, high + kept..course.segments()]
+                        .into_iter()
+                        .filter_map(move |range| course.over(range, scale, reach))
+                })
+                .collect();
+        }
+        let prefix = now.prefix(old);
+        if prefix > 0 && (prefix == old.points || (now.rises() && old.rises() && prefix + 2 >= old.points)) {
+            let from = prefix.saturating_sub(2);
+            return self
+                .over(from..self.segments(), scale, reach)
+                .into_iter()
+                .chain(before.over(from..before.segments(), scale, reach))
+                .collect();
+        }
+        // The segments both draw alike, in runs: the first in each plan, and how many.
+        let mut alike: Vec<(u32, u32, u32)> = Vec::new();
+        // Where the first shared run starts in each: at one of the first points of either. A
+        // plan's very first points can be its own, as a pixel column the range's end cuts short is.
         let find = |in_plan: &Plan, of: &Plan, k: u32| {
             let id = of.identity(k)?;
             (0..in_plan.points).find(|&j| in_plan.identity(j).as_ref() == Some(&id))
@@ -169,23 +215,37 @@ impl Course {
         let anchor = first(now.points)
             .find_map(|k| find(old, now, k).map(|j| (k, j)))
             .or_else(|| first(old.points).find_map(|j| find(now, old, j).map(|k| (k, j))));
-        let Some((k0, j0)) = anchor else { return only(i64::MIN..i64::MAX) };
-        let most = (now.points - k0).min(old.points - j0);
-        let shared = (0..most).take_while(|&i| now.identity(k0 + i) == old.identity(j0 + i)).count() as u32;
-        // The segments both draw alike: those whose four points lie in the shared run, and at an
-        // end both plans share, those beside it.
-        let from = if k0 == 0 && j0 == 0 { 0 } else { k0 + 1 };
-        let ends = k0 + shared == now.points && j0 + shared == old.points;
-        let to = if ends { (k0 + shared).saturating_sub(1) } else { (k0 + shared).saturating_sub(2) };
-        let (from, to) = (from.min(to), to);
-        let moved = |k: u32| k + j0 - k0;
-        let spans = [
-            self.over(0..from, scale, reach),
-            self.over(to..self.segments(), scale, reach),
-            before.over(0..if from == to { before.segments() } else { moved(from) }, scale, reach),
-            before.over(if from == to { 0 } else { moved(to) }..before.segments(), scale, reach),
-        ];
-        spans.into_iter().flatten().collect()
+        // Where it ends in each.
+        let (mut k1, mut j1) = (0, 0);
+        if let Some((k0, j0)) = anchor {
+            let most = (now.points - k0).min(old.points - j0);
+            let shared = (0..most).take_while(|&i| now.identity(k0 + i) == old.identity(j0 + i)).count() as u32;
+            (k1, j1) = (k0 + shared, j0 + shared);
+            // Its segments whose four points lie in it, and at an end both plans share, those
+            // beside it.
+            let from = if k0 == 0 && j0 == 0 { 0 } else { k0 + 1 };
+            let to = if k1 == now.points && j1 == old.points { k1.saturating_sub(1) } else { k1.saturating_sub(2) };
+            if to > from {
+                alike.push((from, from + j0 - k0, to - from));
+            }
+        }
+        // The run both end with, past the first: its segments from its second point on, since
+        // each reads the point before it.
+        let room = (now.points - k1).min(old.points - j1);
+        let tail = (1..=room).take_while(|&i| now.identity(now.points - i) == old.identity(old.points - i)).count();
+        if let Some(n) = (tail as u32).checked_sub(2).filter(|&n| n > 0) {
+            alike.push((now.points - n - 1, old.points - n - 1, n));
+        }
+        let mut spans = Vec::new();
+        let (mut k, mut j) = (0, 0);
+        for (a, b, n) in alike {
+            spans.extend(self.over(k..a, scale, reach));
+            spans.extend(before.over(j..b, scale, reach));
+            (k, j) = (a + n, b + n);
+        }
+        spans.extend(self.over(k..self.segments(), scale, reach));
+        spans.extend(before.over(j..before.segments(), scale, reach));
+        spans
     }
 }
 
@@ -255,7 +315,10 @@ struct Layer {
 enum Keep {
     /// Every column it holds draws as the course draws it.
     Exact,
-    /// It follows the trace's newest end, and draws no column it holds before that again.
+    /// It shows stretched until a layer at the frame's look replaces it. Under the samples'
+    /// lineage it still draws the columns whose segments changed. Across another, whose values may
+    /// differ anywhere, it follows the trace's newest end, and draws no column it holds before
+    /// that again.
     Newest,
 }
 
@@ -294,13 +357,13 @@ impl Layer {
         left: &mut u64,
     ) -> Vec<Strip> {
         let (scale, ring) = (self.scale(), self.basis.look.ring());
-        self.stale.extend(match (&self.course, keep) {
-            (Some(before), Keep::Exact) => course.changed(before, scale, reach),
-            (Some(_), Keep::Newest) if self.tail.is_finite() => {
+        self.stale.extend(match &self.course {
+            Some(before) if before.lineage == course.lineage => course.changed(before, scale, reach),
+            Some(_) if keep == Keep::Newest && self.tail.is_finite() => {
                 only((self.tail * scale).floor() as i64 - reach..i64::MAX)
             }
-            (Some(_), Keep::Newest) => Vec::new(),
-            (None, _) => only(i64::MIN..i64::MAX),
+            Some(_) if keep == Keep::Newest => Vec::new(),
+            Some(_) | None => only(i64::MIN..i64::MAX),
         });
         self.held = self.held.start.max(wanted.start)..self.held.end.min(wanted.end);
         if self.held.end <= self.held.start {
@@ -508,9 +571,8 @@ impl Slate {
             self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
             self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
         } else {
-            // The layer shown keeps up with the trace's newest end while the next one draws, in its
-            // own columns, whatever look it was drawn at: the newest frames never wait for a whole
-            // layer.
+            // The layer shown keeps up with the trace while the next one draws, in its own columns,
+            // whatever look it was drawn at: new frames and spans never wait for a whole layer.
             let end = shown.showing(&wanted, &planning.look).end;
             let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
             self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
@@ -641,10 +703,10 @@ impl View {
     }
 
     /// A stamp of how mark `i` paints its rows into a slate of `content`, apart from where its
-    /// trace runs: its uniform but for the trace and focus words, its program's code, the tables of
-    /// the columns it reads beside the trace, and the frame's theme and lengths. A slate of
-    /// colors takes the program's constants too, and one of rows only the tables that the channels
-    /// shaping its rows read.
+    /// trace runs: its uniform but for the trace and focus words and where its words lie, its
+    /// program's code, the tables of the columns it reads beside the trace, and the frame's theme
+    /// and lengths. A slate of colors takes the program's constants too, and one of rows only the
+    /// tables that the channels shaping its rows read.
     fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content, first: i64) -> u64 {
         let shown = &self.marks[i];
         let Some(compiled) = &shown.compiled else { return 0 };
@@ -653,6 +715,13 @@ impl View {
         (mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head) = (0, 0, 0, 0, 0);
         (mark.per_row, mark.fill, mark.fill_head) = (0, 0, 0);
         (mark.runs, mark.label_metadata, mark.label_positions) = (0, 0, 0);
+        // Where its words lie in the GPU's buffers, which moves whenever its program is laid out
+        // again, as when a trace outgrows its table. What lies there is stamped here or counts in
+        // its version (see `repaints`).
+        (mark.row_runs, mark.drawn, mark.state, mark.blends, mark.domains, mark.columns) = (0, 0, 0, 0, 0, 0);
+        (mark.ranges, mark.code, mark.constants, mark.ends, mark.from_state, mark.to_state) = (0, 0, 0, 0, 0, 0);
+        (mark.palette, mark.list, mark.height_order, mark.geometry, mark.frozen_geometry, mark.lane) =
+            (0, 0, 0, 0, 0, 0);
         let columns = &compiled.program.columns;
         let shaping = shown.shaping_channels();
         let shapes = |c: usize| {

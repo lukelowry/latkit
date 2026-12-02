@@ -105,11 +105,55 @@ view.sources = [new Tiles('grid', 'history/frames.json')]; // in place of the da
 A plot fetches tiles for its visible interval and resolution. Other marks fetch the frames
 around `view.at`. While a tile loads, the view draws the coarser tile that covers it.
 
-For live recordings, apply append patches to a `TileWriter`, call `flush()`, then call
-`tiles.refresh()`. Views reload the last span at each level. Flush once after declaring the
-fields if clients need the manifest before the first frame arrives. In Rust, use
-`Snapshot::to_tiles` to write a complete dataset. Supply `{ fetch }` to the `Tiles`
-constructor to read tiles from a custom server.
+In Rust, `Snapshot::to_tiles` writes a dataset as time tiles. Supply `{ fetch }` to the `Tiles`
+constructor to read tiles from a custom server. `tiles.refresh()` fetches the index again: one
+that changed starts over.
+
+## Record a live feed
+
+A `TileWriter` records batches of appends. Its views draw each batch as it arrives. In the
+background, each span the batches complete is archived to a store, which frees its memory, and
+views fetch it again when they need it. Start from a dataset with the rows and the axis, and name
+the sampled fields to record:
+
+```ts
+const writer = await TileWriter.create(grid, { fields: [['Bus', 'voltage']], store });
+view.sources = [writer.source];
+for await (const patch of results) await writer.append(patch);
+await writer.finish();
+writer.destroy();
+```
+
+Each batch appends every row of the fields it names, at coordinates that do not decrease. Await
+each append before the next: it resolves once views can draw the batch, and waits for the archive
+only when the entries not yet archived would pass `maxPendingBytes`. `finish()` archives the rest
+and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
+under the recording's directory, and must accept the same bytes written twice.
+
+Archiving that fails emits `error`, and the next append archives again. A new recording takes a
+new name: the rows and fields of one never change.
+
+## Follow a recording elsewhere
+
+`append` resolves with the numbered batch, and `published` events announce spans archived. Send
+both to readers through your own transport. A reader opens the recording's `live.json`, then
+takes the feed's updates after its cursor, in order:
+
+```ts
+writer.on('published', (published) => announce(published));
+for await (const patch of results) announce(await writer.append(patch));
+
+const live = await Tiles.live('grid', '/runs/42/live.json');
+view.sources = [live];
+for await (const update of subscribe(live.cursor)) await live.apply(update);
+```
+
+An update a reader already took does nothing. After a gap, replay from its cursor. A
+publication may arrive before the batches it covers. `writer.checkpoint()` writes a checkpoint
+that new readers open, so the feed may forget the batches before it.
+
+After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Append the batches
+after its cursor again, in order, then go on. See the [index format](formats.md#live-recording-index).
 
 ## Stream
 

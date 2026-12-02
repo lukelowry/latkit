@@ -11,6 +11,7 @@ mod frames;
 mod geometry;
 mod ids;
 mod json;
+mod live;
 mod name;
 mod ordered;
 mod patch;
@@ -28,9 +29,9 @@ pub use bytes::read_table;
 pub use describe::{Description, Envelope, EnvelopeRequest, FieldDescription, TableDescription};
 #[cfg(feature = "gpu")]
 pub(crate) use forms::LocalTable;
-pub use frames::TileWriter;
 pub use ids::Ids;
 pub use json::{Patches, Reading};
+pub use live::Recording;
 pub use name::{Id, Name, Row, Rows};
 #[cfg(feature = "gpu")]
 pub(crate) use name::{Keyed, Named};
@@ -56,7 +57,9 @@ pub(crate) use {
     json::{geojson, geojson_name, read_own},
     name::{PageId, Version},
     patch::Op,
-    samples::{FRAME_PAGE_WORDS, FramePage, MAX_LEVEL, NO_EXTENT, Run, Samples, bucket_frames, detail, sides, widen},
+    samples::{
+        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, Samples, bucket_frames, detail, sides, widen,
+    },
     table::{Inverse, Reference, UNWIRED},
 };
 

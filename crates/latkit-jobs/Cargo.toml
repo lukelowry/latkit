@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 # The bindings' build of latkit, so the two modules compile it once.
 latkit = { workspace = true, features = ["gpu", "web"] }
 wasm-bindgen.workspace = true
+js-sys.workspace = true
 
 [lints]
 workspace = true

@@ -84,7 +84,10 @@ impl Cache {
                 let sets = Arc::new(Watchers::default());
                 let waker = Waker::from(sets.clone());
                 let fetch = tiles.fetch.clone();
-                let state = start(url, &jobs.waking(&waker).fetching(fetch.as_ref()));
+                let state = tiles.live.as_ref().map_or_else(
+                    || start(url, &jobs.waking(&waker).fetching(fetch.as_ref())),
+                    |live| State::Open(Holds::Frames(Box::new(frames::Fetched::live(url, live.clone())))),
+                );
                 let refreshed = tiles.refreshed();
                 let named = Vec::new();
                 let (refreshing, again, retry) = (None, false, None);
@@ -99,7 +102,16 @@ impl Cache {
             fetched.named.push(Arc::downgrade(&tiles.refreshes));
         }
         if tiles.refreshed() > fetched.refreshed {
-            fetched.refresh(url, tiles.refreshed(), jobs);
+            if tiles.live.is_some()
+                && let State::Open(Holds::Frames(frames)) = &mut fetched.state
+            {
+                for field in &mut frames.fields {
+                    field.renew(|_| false);
+                }
+                fetched.refreshed = tiles.refreshed();
+            } else {
+                fetched.refresh(url, tiles.refreshed(), jobs);
+            }
         }
         fetched.settle(url, jobs);
         fetched

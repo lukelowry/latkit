@@ -24,7 +24,7 @@ mod view;
 use wasm_bindgen::prelude::*;
 
 pub use canvas::{Canvas, Handle};
-pub use data::{Data, Snapshot, Source, TableBatch, TileWriter, read_patch};
+pub use data::{Data, Snapshot, Source, TableBatch, read_patch};
 pub use error::Error;
 pub use gpu::{Gpu, Listener};
 pub use pending::Task;
