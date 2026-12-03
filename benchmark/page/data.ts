@@ -73,9 +73,9 @@ export function weather(n: number): Write {
 }
 
 /** `n` points in the unit square, a fifth in each of the tables `Shape`, `Gauge`, `Pie`, `Icon`,
- * and `Custom`, each with values `v` and `w` from 0 to 1. */
+ * and `Symbol`, each with values `v` and `w` from 0 to 1. */
 export function markers(n: number): Write {
-  const tables = ['Shape', 'Gauge', 'Pie', 'Icon', 'Custom'];
+  const tables = ['Shape', 'Gauge', 'Pie', 'Icon', 'Symbol'];
   const count = Math.max(1, Math.round(n / tables.length));
   const next = congruential(7);
   const each = tables.map((table) => {
@@ -152,13 +152,13 @@ const wave = (r: number, f: number) => Math.sin(r * 0.37 + f * 0.05) + (r % 10) 
 
 /** `rows` traces of `frames` samples at `RATE` samples per second, each a different wave. */
 export function traces(rows: number, frames: number): Write {
+  const at = Float64Array.from({ length: frames }, (_, f) => f / RATE);
   const all = new Float32Array(rows * frames);
   for (let f = 0; f < frames; f++) for (let r = 0; r < rows; r++) all[f * rows + r] = wave(r, f);
   const k = Float32Array.from({ length: rows }, (_, r) => r);
   return (p) => {
     p.axis('time', 's').set('Signal', { count: rows }, { k });
-    for (let f = 0; f < frames; f++)
-      p.append('Signal', f / RATE, { v: all.subarray(f * rows, (f + 1) * rows) });
+    if (frames) p.append('Signal', at, { v: all });
     return p;
   };
 }

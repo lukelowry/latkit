@@ -90,22 +90,16 @@ const branches = {
 };
 ```
 
-A missing or zero opacity turns off the light for that row. Glow follows unshaded strokes, circles, rectangles, rounded rectangles, and blocks. A glow its mark cannot draw is left out and listed in the view's `failures`, and the mark draws without it. Dash gaps stay clear. Pointer hits follow the original geometry. Large radii cover more pixels, especially where many rows overlap.
+A missing or zero opacity turns off the light for that row. Glow follows strokes, circles, rectangles, rounded rectangles, and blocks. A glow its mark cannot draw is left out and listed in the view's `failures`, and the mark draws without it. Dash gaps stay clear. Pointer hits follow the original geometry. Large radii cover more pixels, especially where many rows overlap.
 
-## Custom shaders
+## Color brightness
 
-Use `shade` to change a mark's pixel color, or `marker.wgsl` to draw a custom vertex symbol. Both take WGSL source and up to eight per-row inputs. The shade below brightens branches near the pointer.
+Use `brightness(factor)` on a color expression to multiply its sRGB channels while preserving alpha. A factor of 1 keeps the color.
 
 ```ts
-// Lines brighten near the pointer.
-const spotlight = `fn shade(f: ShadeFragment) -> vec4f {
-  let near = (1.0 - smoothstep(0.0, 200.0, distance(f.px, f.pointer.xy))) * f.pointer.z;
-  return vec4f(mix(f.color.rgb, vec3f(1.0, 0.8, 0.4), 0.6 * near), f.color.a);
-}`;
-const lines = { edges: grid.table('Branch'), ends: ['from', 'to'], shade: { source: spotlight } };
+const speed = field('speed').colormap('plasma').domain(0, 10);
+const color = speed.brightness(elapsed().sin().mul(0.2).add(0.8));
 ```
-
-If compilation fails, the mark stays hidden. Inspect [view failures](views.md#events) for the shader error.
 
 ## Themes, controls, and layouts
 

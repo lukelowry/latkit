@@ -155,14 +155,6 @@ impl Snapshot {
     }
 }
 
-/// Calls `write` with a file's path and bytes. A throw fails the write with an `io` error.
-fn written(write: &js_sys::Function, path: &str, bytes: &[u8]) -> latkit::Result<()> {
-    write
-        .call2(&JsValue::NULL, &path.into(), &js_sys::Uint8Array::from(bytes))
-        .map(drop)
-        .map_err(|thrown| latkit::Error::Io(format!("writing {path} failed: {thrown:?}").into()))
-}
-
 /// Adds the read methods to each class that holds a dataset version.
 macro_rules! reads {
     ($class:ident) => {
@@ -228,8 +220,12 @@ impl Source {
         base: &[u8],
         metadata: &str,
         fetch: Option<js_sys::Function>,
+        fields: Option<Vec<u32>>,
     ) -> Result<Source, Error> {
-        let recording = latkit::Recording::open(base, metadata)?;
+        let mut recording = latkit::RecordingHead::open(base, metadata)?;
+        if let Some(fields) = fields {
+            recording = recording.selected(fields)?;
+        }
         let tiles = latkit::Tiles::live(name, url, recording, template);
         Ok(Source(
             match fetch {
@@ -240,62 +236,20 @@ impl Source {
         ))
     }
 
-    /// Appends batch `seq`, a patch in `bytes`, where no worker builds it.
-    pub fn append(&self, seq: u64, bytes: &[u8], ends: Option<String>, terminal: Option<bool>) -> Result<bool, Error> {
-        let tiles = self.tiles_ref()?;
-        let patch = latkit::Patch::from_bytes(bytes)?;
-        if let Some(ends) = ends {
-            return Ok(tiles.append_published(
-                seq,
-                patch,
-                &latkit::Recording::published_ends(&ends)?,
-                terminal.unwrap_or(false),
-            )?);
-        }
-        tiles.append(seq, patch)?;
-        Ok(true)
-    }
-
-    /// Takes a batch the recording's worker appended (see `Recording::install`).
-    pub fn install(&self, bytes: &[u8], ends: Option<String>, terminal: Option<bool>) -> Result<bool, Error> {
-        let tiles = self.tiles_ref()?;
-        if let Some(ends) = ends {
-            return Ok(tiles.install_published(
-                bytes,
-                &latkit::Recording::published_ends(&ends)?,
-                terminal.unwrap_or(false),
-            )?);
-        }
-        tiles.install(bytes)?;
-        Ok(true)
+    /// Installs prepared frames against the feed sequence and optional early publication.
+    pub fn install(&self, seq: u64, bytes: &[u8], ends: Option<String>, terminal: Option<bool>) -> Result<bool, Error> {
+        let ends = ends.map(|s| latkit::RecordingHead::published_ends(&s)).transpose()?;
+        Ok(self.tiles_ref()?.install(seq, bytes, ends.as_deref().map(|e| (e, terminal.unwrap_or(false))))?)
     }
 
     /// Releases the entries a publication archived: `ends` as JSON (see `Recording::publish`).
     pub fn publish(&self, seq: u64, ends: &str, terminal: bool) -> Result<(), Error> {
-        Ok(self.tiles_ref()?.publish(seq, latkit::Recording::published_ends(ends)?, terminal)?)
+        Ok(self.tiles_ref()?.publish(seq, latkit::RecordingHead::published_ends(ends)?, terminal)?)
     }
 
-    /// The recording's checkpoint, or with `base`, the base of its archive.
-    pub fn checkpoint(&self, base: bool) -> Result<Vec<u8>, Error> {
-        let recording = self.tiles_ref()?.recording()?;
-        Ok(if base { recording.base_bytes() } else { recording.snapshot().to_bytes() })
-    }
-
-    /// `{ archived, last }` as JSON: the ends of the entries complete spans hold, or with `terminal`,
-    /// of all, and each field's last coordinate.
-    pub fn progress(&self, terminal: bool) -> Result<String, Error> {
-        let recording = self.tiles_ref()?.recording()?;
-        Ok(format!(r#"{{"archived":{},"last":{}}}"#, recording.ends_json(terminal), to_json(&recording.last())))
-    }
-
-    /// Calls `write(path, bytes)` for each span to archive (see `Recording::write_spans`).
-    pub fn spans(&self, terminal: bool, write: &js_sys::Function) -> Result<(), Error> {
-        Ok(self.tiles_ref()?.recording()?.write_spans(terminal, |p, b| written(write, p, b))?)
-    }
-
-    /// The `frames.json` of the recording's archive (see `Recording::manifest`).
-    pub fn manifest(&self, base: &str, template: &str) -> Result<String, Error> {
-        Ok(self.tiles_ref()?.recording()?.manifest(base, template))
+    /// The complete spans held at this reader's current cursor.
+    pub fn publishable(&self) -> Result<String, Error> {
+        Ok(self.tiles_ref()?.publishable()?)
     }
 
     /// Tiles at `url`, drawn as dataset `name`. If given, `fetch(url, range)` fetches their files in

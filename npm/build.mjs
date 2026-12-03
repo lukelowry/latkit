@@ -17,9 +17,8 @@ const output = path.join(root, 'target/npm');
  * page downloads. A build over either fails CI, and a release its package step, so growth is a
  * choice. */
 const BUDGET = {
-  'pkg/latkit_bg.wasm': { raw: 3_935_000, brotli: 1_226_000 },
-  'pkg/latkit_jobs_bg.wasm': { raw: 860_000, brotli: 268_000 },
-  'pkg/latkit_wgsl_bg.wasm': { raw: 1_320_000, brotli: 345_000 },
+  'pkg/latkit_bg.wasm': { raw: 3_600_000, brotli: 1_100_000 },
+  'pkg/latkit_jobs_bg.wasm': { raw: 760_000, brotli: 262_000 },
 };
 
 /** The sizes and hash of a file's `bytes`. */
@@ -183,6 +182,8 @@ if (mode === 'prepare') {
   write(path.join(output, 'package.json'), { ...report, consumer });
 } else if (mode === 'verified') {
   const report = read(path.join(output, 'package.json'));
+  const testedHash = process.argv[3];
+  assert.equal(report.sha256, testedHash, 'the package report changed during verification');
   assert.equal(
     createHash('sha256').update(fs.readFileSync(report.tarball)).digest('hex'),
     report.sha256,

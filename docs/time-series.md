@@ -10,6 +10,9 @@ grid.append('Bus', [0, 1], { voltage: [1.02, 1.0, 0.98, 1.01, 0.99, 0.96] });
 view.at = 0.5;
 ```
 
+Pass a batch of timestamps as a `Float64Array` and its frame-major values in the same append.
+Each call writes one operation. You can refill both buffers as soon as the call returns.
+
 Use the sampled field `voltage` for the bus color or a plot trace. Marks interpolate between samples. Use `field('voltage').step()` to hold each value until the next sample. Use `grid.forget(t)` to discard older history as a stream grows.
 
 To play the axis, give views a `Playhead`. Views that follow one show the same coordinate in the
@@ -87,8 +90,7 @@ a sampled field at the coordinate shown, the clock, or the selection. Such a mar
 rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
 plot colored by value costs a screen of pixels. Where more than two of its traces cover one
 pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
-glow, a halo, a shade, or a fill keeps its colors. A shade that reads where its pixel lies in the
-view draws again as the range moves.
+glow, a halo, or a fill keeps its colors.
 
 A trace strokes at most 64 CSS pixels wide.
 
@@ -120,7 +122,7 @@ the sampled fields to record:
 
 ```ts
 const writer = await TileWriter.create(grid, { fields: [['Bus', 'voltage']], store });
-view.sources = [writer.source];
+view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
 writer.destroy();
@@ -133,18 +135,41 @@ and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tiles
 under the recording's directory, each path once with the same bytes, and must accept the same
 bytes written twice.
 
+An archive-only producer can pass a serialized base dataset to `create` and omit `source()`.
+Rendering bindings load when a source is attached. The producer encodes live frames only when
+a view or an update subscriber needs them. Multiple views on a page share the same source.
+
+Writers on one JavaScript thread share an 8 MiB allowance for encoded archive span groups.
+They reserve capacity in arrival order and hold it until their store writes settle. A single
+larger span runs alone. Checkpoints and final base snapshots also run alone because their
+encoded size depends on the static dataset. Each recording keeps its own `maxPendingBytes`
+allowance for sampled entries awaiting publication.
+
+Writers also share 16 MiB for staging input and 32 MiB for accepted batches kept for worker
+recovery. Keep a patch or typed array unchanged until its append settles. An oversized batch
+can stage alone. When a recovery journal fills, its writer captures its accepted head and
+continues from that checkpoint. Each active recording also retains its own base or latest
+recovery checkpoint, unpublished entries and latest durable frontier.
+
+For a browser store backed by the origin private file system (OPFS), resolve each write after
+`close()` commits it. Main-thread `createWritable()` shipped in
+[Safari 26](https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes).
+Check the store in the recording's browser context by writing, closing, replacing, and reading
+a temporary file. Earlier Safari versions can open the OPFS directory even when writable streams
+are unavailable.
+
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
 new name: the rows and fields of one never change.
 
 ## Follow a recording elsewhere
 
-`append` resolves with the numbered batch, and `published` events announce spans archived. Send
-both to readers through your own transport. A reader opens the recording's `live.json`, then
+`append` resolves with the accepted cursor. Subscribe to `update` before producing the first
+batch to receive prepared frames and durable publications. Send both through your transport. A reader opens the recording's `live.json`, then
 takes the feed's updates after its cursor, in order:
 
 ```ts
-writer.on('published', (published) => announce(published));
-for await (const patch of results) announce(await writer.append(patch));
+writer.on('update', (update) => announce(update));
+for await (const patch of results) await writer.append(patch);
 
 const live = await Tiles.live('grid', '/runs/42/live.json');
 view.sources = [live];
@@ -152,13 +177,28 @@ for await (const update of subscribe(live.cursor)) await live.apply(update);
 ```
 
 An update a reader already took does nothing. After a gap, replay from its cursor. A
-publication may arrive before the batches it covers. A reader releases its ingest worker once
-it takes the final batch and publication. Its views can still draw the archive. New readers open
+publication may arrive before the batches it covers. A reader installs the prepared frames directly. Its views can draw the archive after the final publication. New readers open
 the checkpoint written by `writer.checkpoint()`, so the feed may forget the batches before it.
 A publication can cover only part of its batch, so keep replaying from the checkpoint's cursor.
 
-After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Append the batches
-after its cursor again, in order, then go on. A recording whose `finish()` began takes the
+For a network that only needs bus voltage, use the same field list at both ends of its feed.
+
+```ts
+const selection = { fields: [['Bus', 'voltage']] } as const;
+writer.on('update', (update) => announce(update), selection);
+const network = await Tiles.live('grid', '/runs/42/live.json', selection);
+for await (const update of subscribe(network.cursor)) await network.apply(update);
+```
+
+Each feed advances the recording's global cursor even when a batch changes other fields.
+To switch fields, open the new selection from a checkpoint and replay that selection from
+its cursor. If a producer has just started delivering that selection, buffer its updates
+before calling `writer.checkpoint()`. The reader can then open that checkpoint and apply
+buffered updates after its cursor. Every selection opens the same checkpoint file and reads
+archived tiles by their original field ordinals.
+
+After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Replay the original producer patches
+after its cursor, in order, then go on. A recording whose `finish()` began takes the
 batches up to its end again, then only `finish()`. See the
 [index format](formats.md#live-recording-index).
 

@@ -5,26 +5,13 @@
  * receives the compiled module once and has its own WebAssembly memory.
  */
 
-import { asset, thrown, type LatkitError } from './internal.js';
+import { asset, sharedLoad, thrown, type LatkitError } from './internal.js';
 
 /** A worker's message: that it is ready, a job's bytes, or why it failed. */
 interface Answer {
   ready?: boolean;
   bytes?: Uint8Array;
   error?: string;
-}
-
-interface Job {
-  bytes: Uint8Array;
-  resolve(bytes: Uint8Array): void;
-  reject(error: LatkitError): void;
-}
-
-interface Slot {
-  worker: Worker;
-  ready: boolean;
-  job?: Job;
-  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** The error for a failed job: `cause` if it is a latkit error, else an `io` error from it. */
@@ -40,27 +27,118 @@ function failure(cause: unknown): LatkitError {
  * when its server answers an error or goes silent.
  */
 export function compiled(source: string | WebAssembly.Module): () => Promise<WebAssembly.Module> {
-  let loading: Promise<WebAssembly.Module> | undefined;
-  const compile = async (url: string) => {
-    const response = await asset(url);
-    // A server that names another content type gets the bytes compiled once they are all here.
-    const streams = response.headers.get('Content-Type')?.startsWith('application/wasm');
-    return streams && typeof WebAssembly.compileStreaming === 'function'
-      ? WebAssembly.compileStreaming(response)
-      : WebAssembly.compile(await response.arrayBuffer());
-  };
-  return () =>
-    (loading ??=
-      typeof source === 'string'
-        ? compile(source).catch((cause: unknown) => {
-            loading = undefined;
-            throw thrown({
-              code: 'io',
-              message: `could not load latkit's jobs from ${source}`,
-              cause,
-            });
-          })
-        : Promise.resolve(source));
+  return sharedLoad(async () => {
+    if (typeof source !== 'string') return source;
+    try {
+      const response = await asset(source);
+      // A server that names another content type gets the bytes compiled once they are all here.
+      const streams = response.headers.get('Content-Type')?.startsWith('application/wasm');
+      return await (streams && typeof WebAssembly.compileStreaming === 'function'
+        ? WebAssembly.compileStreaming(response)
+        : WebAssembly.compile(await response.arrayBuffer()));
+    } catch (cause) {
+      throw thrown({ code: 'io', message: `could not load latkit's jobs from ${source}`, cause });
+    }
+  });
+}
+
+/** One jobs worker's handshake, active request and deadline. Pooling policy belongs to
+ * the caller: a stateless job borrows the worker, a recording session stays on it. */
+export class JobWorker<T extends { error?: string }> {
+  lost = false;
+  #ready = false;
+  #timer?: ReturnType<typeof setTimeout>;
+  #pending?: { send(): void; resolve(value: T): void; reject(error: Error): void };
+
+  readonly #worker: Worker;
+
+  constructor(
+    create: () => Worker,
+    module: () => Promise<WebAssembly.Module>,
+    private retired: () => void,
+  ) {
+    try {
+      this.#worker = create();
+    } catch (cause) {
+      throw failure(cause);
+    }
+    const worker = this.#worker;
+    worker.onmessage = ({ data }: MessageEvent<T & { ready?: boolean }>) => {
+      if (!this.#ready) {
+        if (!data?.ready) return this.close(failure(data?.error ?? 'worker initialization failed'));
+        this.#ready = true;
+        this.#pending?.send();
+      } else {
+        const pending = this.#pending;
+        this.#pending = undefined;
+        clearTimeout(this.#timer);
+        pending?.resolve(data);
+      }
+    };
+    worker.onmessageerror = () => this.close(failure('could not read worker message'));
+    worker.onerror = (e) => {
+      e.preventDefault?.();
+      this.close(failure(e.message || 'worker failed'));
+    };
+    void Promise.resolve()
+      .then(module)
+      .then((value) => {
+        if (!this.lost && !this.#ready) worker.postMessage(value);
+      })
+      .catch((error: unknown) => this.close(failure(error)));
+  }
+
+  request(message: unknown, transfer: Transferable[] = []): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (this.lost || this.#pending) return reject(failure('worker unavailable'));
+      const send = () => {
+        try {
+          this.#worker.postMessage(message, transfer);
+        } catch (error) {
+          this.close(failure(error));
+        }
+      };
+      this.#pending = { send, resolve, reject };
+      this.#timer = setTimeout(
+        () => this.close(thrown({ code: 'timeout', message: 'a worker job timed out' })),
+        60_000,
+      );
+      if (this.#ready) send();
+    });
+  }
+
+  close(error = failure('worker closed')) {
+    if (this.lost) return;
+    this.lost = true;
+    clearTimeout(this.#timer);
+    this.#worker.onmessage = this.#worker.onmessageerror = this.#worker.onerror = null;
+    this.#worker.terminate();
+    this.#pending?.reject(error);
+    this.#pending = undefined;
+    this.retired();
+  }
+}
+
+const local = new WeakMap<
+  () => Promise<WebAssembly.Module>,
+  Promise<typeof import('../pkg/latkit_jobs.js')>
+>();
+/** Loads the same jobs bindings once for stateless jobs and same-thread recording sessions. */
+export function localJobs(module: () => Promise<WebAssembly.Module>) {
+  let ready = local.get(module);
+  if (!ready) {
+    ready = Promise.all([import('../pkg/latkit_jobs.js'), module()])
+      .then(([bindings, compiled]) => {
+        bindings.initSync({ module: compiled });
+        return bindings;
+      })
+      .catch((error: unknown) => {
+        local.delete(module);
+        throw failure(error);
+      });
+    local.set(module, ready);
+  }
+  return ready;
 }
 
 /**
@@ -76,106 +154,33 @@ export function jobs(
   module: () => Promise<WebAssembly.Module>,
   worker?: () => Worker,
 ): (bytes: Uint8Array) => Promise<Uint8Array> {
-  if (!worker) {
-    let run: Promise<(bytes: Uint8Array) => Uint8Array> | undefined;
-    return (bytes) => {
-      run ??= Promise.all([import('../pkg/latkit_jobs.js'), module()]).then(
-        ([bindings, loaded]) => {
-          bindings.initSync({ module: loaded });
-          return bindings.job;
-        },
-      );
-      return run.then(
-        (job) => job(bytes),
-        (cause: unknown) => {
-          run = undefined;
-          throw failure(cause);
-        },
-      );
-    };
-  }
-  const idle = new Set<Slot>();
-
-  const retire = (slot: Slot): void => {
-    clearTimeout(slot.timer);
-    slot.worker.onmessage = null;
-    slot.worker.onerror = null;
-    slot.worker.onmessageerror = null;
-    slot.worker.terminate();
-    idle.delete(slot);
-  };
-
-  const fail = (slot: Slot, cause: unknown): void => {
-    const job = slot.job;
-    retire(slot);
-    job?.reject(failure(cause));
-  };
-
-  const send = (slot: Slot): void => {
-    const job = slot.job;
-    if (!job || !slot.ready) return;
+  if (!worker) return async (bytes) => (await localJobs(module)).job(bytes);
+  const idle = new Map<JobWorker<Answer>, ReturnType<typeof setTimeout>>();
+  return async (bytes) => {
+    let slot = idle.keys().next().value;
+    if (slot) {
+      clearTimeout(idle.get(slot));
+      idle.delete(slot);
+    } else {
+      const started = new JobWorker<Answer>(worker, module, () => {
+        clearTimeout(idle.get(started));
+        idle.delete(started);
+      });
+      slot = started;
+    }
     try {
-      slot.worker.postMessage(job.bytes, [job.bytes.buffer]);
+      const answer = await slot.request(bytes, [bytes.buffer as ArrayBuffer]);
+      if (!(answer?.bytes instanceof Uint8Array))
+        throw failure(answer?.error ?? 'invalid worker answer');
+      const released = slot;
+      idle.set(
+        slot,
+        setTimeout(() => released.close(), 30_000),
+      );
+      return answer.bytes;
     } catch (error) {
-      fail(slot, error);
+      slot.close();
+      throw failure(error);
     }
   };
-
-  const start = (): Slot => {
-    const slot: Slot = { worker: worker(), ready: false };
-    slot.worker.onmessage = ({ data }: MessageEvent<Answer>) => {
-      if (!slot.ready) {
-        if (!data.ready) return fail(slot, data.error ?? 'worker initialization failed');
-        slot.ready = true;
-        send(slot);
-      } else if (slot.job) {
-        if (!(data.bytes instanceof Uint8Array))
-          return fail(slot, data.error ?? 'invalid worker answer');
-        const job = slot.job;
-        slot.job = undefined;
-        clearTimeout(slot.timer);
-        slot.timer = setTimeout(() => retire(slot), 30_000);
-        idle.add(slot);
-        job.resolve(data.bytes);
-      }
-    };
-    slot.worker.onerror = (event) => {
-      event.preventDefault();
-      fail(slot, event.message || 'worker failed');
-    };
-    slot.worker.onmessageerror = () => fail(slot, 'could not read worker message');
-    return slot;
-  };
-
-  return (bytes) =>
-    new Promise((resolve, reject) => {
-      const job = { bytes, resolve, reject };
-      let slot = idle.values().next().value;
-      try {
-        if (slot) idle.delete(slot);
-        else {
-          // The worker starts while the module loads, and gets it as its first message.
-          const started = (slot = start());
-          module().then(
-            (module) => {
-              try {
-                started.worker.postMessage(module);
-              } catch (error) {
-                fail(started, error);
-              }
-            },
-            (cause: unknown) => fail(started, cause),
-          );
-        }
-        clearTimeout(slot.timer);
-        slot.job = job;
-        const active = slot;
-        const timedOut = () => thrown({ code: 'timeout', message: 'a worker job timed out' });
-        slot.timer = setTimeout(() => fail(active, timedOut()), 60_000);
-        send(slot);
-      } catch (error) {
-        if (slot) retire(slot);
-        reject(failure(error));
-      }
-    });
 }

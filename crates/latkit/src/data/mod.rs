@@ -31,7 +31,7 @@ pub use describe::{Description, Envelope, EnvelopeRequest, FieldDescription, Tab
 pub(crate) use forms::LocalTable;
 pub use ids::Ids;
 pub use json::{Patches, Reading};
-pub use live::Recording;
+pub use live::{Appended, Archive, Recording, RecordingHead};
 pub use name::{Id, Name, Row, Rows};
 #[cfg(feature = "gpu")]
 pub(crate) use name::{Keyed, Named};
@@ -51,7 +51,7 @@ pub(crate) use {geometry::Geometry, table::Field};
 pub(crate) use {
     bytes::{read_values, values_bytes},
     column::{Column, PAGE_ROWS, Page, Runs},
-    frames::{Listed, Manifest},
+    frames::{FieldIndex, Listed, Manifest},
     geometry::GeometryBuilder,
     ids::RowIds,
     json::{geojson, geojson_name, read_own},

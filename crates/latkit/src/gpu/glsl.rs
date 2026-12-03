@@ -1,6 +1,4 @@
-//! Translating an entry point of a WGSL module to GLSL ES 3.00 for WebGL2. The build translates
-//! latkit's shaders ahead of time with this, and custom markers translate with it when a page uses
-//! one: in the npm package's translator, or here with the `wgsl` feature.
+//! Translating a WGSL entry point to GLSL ES 3.00 for the build and optional WebGL2 device API.
 //!
 //! A translation starts with a header after its `#version` line naming its bindings, one comment
 //! per resource, for the WebGL2 device to bind by name:
@@ -117,9 +115,8 @@ fn temporary(name: &str) -> Option<usize> {
 /// `glsl` with each function's own names numbered the same way wherever the function is the same.
 /// The writer keeps names unique across a module, so one function's argument `p` is `p_9_` in one
 /// module and `p_5_` in another, and its temporaries take their expressions' numbers. Functions that
-/// differ only so would each take room in the shader store, and a helper that a shader and a hook
-/// both hold would not read as one. Here a numbered name that one function alone uses, and each of
-/// a function's temporaries, is numbered in the order the function first uses it: `p_01_`, `_e0`.
+/// differ only so would each take room in the shader store. Number local names and temporaries
+/// in their order of first use.
 /// Names that anything else uses keep their spelling.
 fn canonical(glsl: &str) -> String {
     let chunks = chunks(glsl);

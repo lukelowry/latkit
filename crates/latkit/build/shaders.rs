@@ -11,17 +11,11 @@
 //! into exactly the module it linked.
 //!
 //! For the browser, every entry point of every specialization pipelines use is translated to GLSL
-//! ES 3.00 here (see `src/gpu/glsl.rs`), so the page translates only what an application writes.
-//! The translations go in `OUT_DIR/shaders.bin` (see [`Store`]), which the browser build carries in
-//! its WebAssembly. The channel shader's evaluating entries are translated without their kernel,
-//! which the page writes in GLSL for each program and appends. The draw shaders' custom and shaded
-//! variants are translated with each hook they call left a declaration, which the hook the page
-//! translates defines (see `src/gpu/hooks.rs`). `HOOKS` holds the structs hooks read.
+//! ES 3.00 here. The translations go in `OUT_DIR/shaders.bin` (see [`Store`]). The browser
+//! links each row program’s generated kernel to its pretranslated evaluator.
 //!
-//! It also writes the module of every specialization pipelines use, exactly as the runtime writes
-//! it (see `src/gpu/specialize.rs`) and validated, with each entry's GLSL, and
-//! `OUT_DIR/shaders.json` listing each one's file. The browser gate reads it to compile each
-//! pipeline in Chrome.
+//! Local browser checks also request a manifest of reference GLSL programs. It contains the
+//! complete kernel implementations the gate compiles in Chrome.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -62,42 +56,20 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "draw::wipe", variants: &[("main", &[])] },
     Entry { module: "draw::rows", variants: &[("main", &[])] },
     Entry { module: "draw::fills", variants: &[("main", &[])] },
-    Entry {
-        module: "draw::points",
-        variants: &[
-            ("main", &[]),
-            ("focus", &["focused"]),
-            ("custom", &["custom"]),
-            ("custom_focus", &["custom", "focused"]),
-            ("shaded", &["shaded"]),
-            ("shaded_focus", &["shaded", "focused"]),
-            ("custom_shaded", &["custom", "shaded"]),
-            ("custom_shaded_focus", &["custom", "shaded", "focused"]),
-        ],
-    },
+    Entry { module: "draw::points", variants: &[("main", &[]), ("focus", &["focused"])] },
     // Only strokes join their segments, so only they read the points beside each one.
     Entry {
         module: "draw::strokes",
         variants: &[
             ("main", &["joined"]),
             ("focus", &["focused", "joined"]),
-            ("shaded", &["shaded", "joined"]),
-            ("shaded_focus", &["shaded", "focused", "joined"]),
             // The passes that draw a slate of rows.
             ("top", &["top", "joined"]),
             ("cover", &["cover", "joined"]),
             ("second", &["second", "joined"]),
         ],
     },
-    Entry {
-        module: "draw::areas",
-        variants: &[
-            ("main", &[]),
-            ("focus", &["focused"]),
-            ("shaded", &["shaded"]),
-            ("shaded_focus", &["shaded", "focused"]),
-        ],
-    },
+    Entry { module: "draw::areas", variants: &[("main", &[]), ("focus", &["focused"])] },
     Entry { module: "draw::glyphs", variants: &[("main", &[])] },
     Entry { module: "raster::metadata", variants: &[("main", &[])] },
     Entry { module: "raster::claims", variants: &[("main", &[])] },
@@ -106,14 +78,6 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "draw::overlay", variants: &[("main", &[])] },
     Entry { module: "raster::compose", variants: &[("main", &[])] },
     Entry { module: "raster::fields", variants: &[("main", &[]), ("columns", &["columns"])] },
-];
-
-/// The hooks a variant calls, by the feature that calls each: the function's name and a
-/// placeholder definition, appended to validate and translate the variant. The browser's copy
-/// keeps each hook a declaration, which the application's hook defines.
-const HOOKS: [(&str, &str, &str); 2] = [
-    ("custom", "marker", "fn marker(f: MarkerFragment) -> MarkerColor { return MarkerColor(f.color, 0.0); }"),
-    ("shaded", "shade", "fn shade(f: ShadeFragment) -> vec4f { return f.color; }"),
 ];
 
 /// The channel shader's entry points that run a mark's kernel.
@@ -144,6 +108,7 @@ const KERNEL_CALLS: &[&str] = &[
     "k_scale",
     "k_domain",
     "k_color",
+    "k_brightness",
     "k_ordered",
     "k_fallback",
     "k_load",
@@ -178,7 +143,7 @@ fn k_run(row: u32, start: u32, end: u32) -> Reduction {{
     if (k_mask() & 1u) != 0u {{ k_position(row, 0u, k_field(0u, row), k_field(1u, row)); }}
     let x = k_number(k_field(2u, row).x) + k_constant_float(start);
     let scaled = k_scale(x, k_domain(0u), vec2f(2.0, 12.0));
-    let color = k_color(k_code(1u) & 0xffffu, 2u, scaled, k_domain(4u));
+    let color = k_brightness(k_color(k_code(1u) & 0xffffu, 2u, scaled, k_domain(4u)), x);
     let shown = select(k_constant(3u), k_viewed(5u, row), k_missing_bits(k_theme(2u)));
     k_store(row, 4u, k_fallback(k_bits(scaled), 7u));
     k_store(row, 5u, color ^ shown ^ k_elapsed());
@@ -225,14 +190,6 @@ pub(crate) fn generate() {
     mirror_consts(&types_module, &mut rust);
     mirror_structs(&types_module, &mut rust);
 
-    let hooks = link(&root, "lib::hooks", &[], true);
-    validate("lib::hooks", &hooks);
-    writeln!(
-        rust,
-        "/// The structs an application's hooks read: `lib/hooks.wesl`.\npub(crate) const HOOKS: &str = {hooks:?};\n"
-    )
-    .unwrap();
-
     let bind = link(&root, "lib::bind", &[], true);
     let (bind_module, _) = validate("lib::bind", &bind);
     for (group, name) in [(0, "VIEW_GROUP"), (1, "MARK_GROUP")] {
@@ -245,22 +202,20 @@ pub(crate) fn generate() {
     let browser = env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "wasm32");
     let mut shaders = String::new();
     let mut sources = String::new();
-    let mut manifest = Vec::new();
-    let mut pieces = Pieces::default();
-    let mut store = Store::default();
+    let mut output = if browser {
+        println!("cargo::rerun-if-env-changed=LATKIT_SHADER_GATE");
+        let gate = (env::var("LATKIT_SHADER_GATE").as_deref() == Ok("1")).then(|| ShaderGate {
+            dimensions: ["WORD_WIDTH", "WORD_HEIGHT"].map(|name| type_constant(&types_module, name)),
+            modules: Vec::new(),
+        });
+        ShaderOutput::Browser(BrowserShaders { store: Store::default(), gate })
+    } else {
+        ShaderOutput::Native(Pieces::default())
+    };
     for entry in ENTRIES {
         for &(variant, features) in entry.variants {
             let source = link(&root, entry.module, features, false);
-            // A variant calling hooks lacks the application's, so validation appends placeholders.
-            let hooks: Vec<(&str, &str)> = HOOKS
-                .iter()
-                .filter(|(feature, ..)| features.contains(feature))
-                .map(|&(_, name, stub)| (name, stub))
-                .collect();
-            let called: Vec<&str> = hooks.iter().map(|(name, _)| *name).collect();
-            let stubs = hooks.iter().map(|(_, stub)| *stub).collect::<Vec<_>>().join("\n");
-            let checked = if hooks.is_empty() { source.clone() } else { format!("{source}\n{stubs}") };
-            let (module, info) = validate(&format!("{}.{variant}", entry.module), &checked);
+            let (module, info) = validate(&format!("{}.{variant}", entry.module), &source);
             check_shared(&module, &bind_module, entry.module);
             check_targets(&module, entry.module);
             check_brace_bools(&module, &info, entry.module);
@@ -277,11 +232,8 @@ pub(crate) fn generate() {
                 constants: &constants,
                 module: &module,
                 types: &types_module,
-                hooks: &called,
-                stubs: &stubs,
             };
-            let (entries, specializations) = shader.specializations(&out, &mut pieces, &mut store, browser);
-            manifest.extend(entries);
+            let declarations = shader.specializations(&mut output);
             let label = format!("latkit {}.{variant}", entry.module);
             writeln!(shaders, "    {name},").unwrap();
             let pass = bindings(&module, (entry.module != "raster::state").then_some(&info), 2);
@@ -291,13 +243,6 @@ pub(crate) fn generate() {
                 .collect();
             let shared = module.global_variables.iter().any(|(_, g)| g.binding.as_ref().is_some_and(|b| b.group < 2));
             let entry_constants = if entry.module == "raster::state" { Vec::new() } else { entry_constants(&module) };
-            // Natively, a shader's WGSL joins its declarations. The browser build's shaders are in
-            // its store instead.
-            let declarations = if browser {
-                String::new()
-            } else {
-                format!(" pieces: &{:?}, specializations: &[{}],", pieces.add(&source), specializations.join(", "))
-            };
             writeln!(
                 sources,
                 "        Shader::{name} => &ShaderSource {{ label: {label:?},{declarations} pass: &[{pass}], constants: &[{constants}], entry_constants: &[{entry_constants}], shared: {shared}, size: {size} }},",
@@ -309,18 +254,10 @@ pub(crate) fn generate() {
             .unwrap();
         }
     }
-    fs::write(out.join("shaders.wgsl"), &pieces.text).unwrap();
-    fs::write(out.join("shaders.bin"), store.finish()).unwrap();
-    writeln!(
-        rust,
-        "/// Each declaration's byte range in `shaders.wgsl`.\n#[cfg(not(target_arch = \"wasm32\"))]\npub(crate) static PIECES: &[(u32, u32)] = &{:?};\n",
-        pieces.ranges
-    )
-    .unwrap();
+    output.write(&out, &mut rust);
     writeln!(rust, "/// Every linked shader and variant.\n#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]\npub(crate) enum Shader {{\n{shaders}}}\n").unwrap();
     writeln!(rust, "impl Shader {{\n    pub(crate) fn source(self) -> &'static ShaderSource {{\n        match self {{\n{sources}        }}\n    }}\n}}").unwrap();
     fs::write(out.join("shaders.rs"), rust).unwrap();
-    fs::write(out.join("shaders.json"), format!("[\n{}\n]\n", manifest.join(",\n"))).unwrap();
 }
 
 /// Deduplicated top-level declarations: their concatenated text and each one's byte range.
@@ -406,127 +343,137 @@ struct Specializing<'a> {
     shader: &'a str,
     /// Its `Shader` variant's name.
     name: &'a str,
-    /// The stem of the files written for it.
+    /// Its diagnostic label, before specialization constants.
     file: &'a str,
     source: &'a str,
     constants: &'a [Constant<'a>],
     module: &'a naga::Module,
     types: &'a naga::Module,
-    /// The hooks it calls, which the application defines, and their placeholders.
-    hooks: &'a [&'a str],
-    stubs: &'a str,
+}
+
+enum ShaderOutput {
+    Native(Pieces),
+    Browser(BrowserShaders),
+}
+
+impl ShaderOutput {
+    fn write(self, out: &Path, rust: &mut String) {
+        match self {
+            ShaderOutput::Native(pieces) => {
+                fs::write(out.join("shaders.wgsl"), pieces.text).unwrap();
+                writeln!(rust, "/// Each declaration's byte range in shaders.wgsl.\npub(crate) static PIECES: &[(u32, u32)] = &{:?};\n", pieces.ranges).unwrap();
+            }
+            ShaderOutput::Browser(shaders) => {
+                fs::write(out.join("shaders.bin"), shaders.store.finish()).unwrap();
+                if let Some(gate) = shaders.gate {
+                    let file = fs::File::create(out.join("shader-gate.json.gz")).unwrap();
+                    let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+                    let mut writer = std::io::BufWriter::new(gzip);
+                    serde_json::to_writer(&mut writer, &gate).unwrap();
+                    writer.into_inner().unwrap().finish().unwrap();
+                }
+            }
+        }
+    }
+}
+
+struct BrowserShaders {
+    store: Store,
+    /// Complete reference programs in pipeline timing order, only for local browser checks.
+    gate: Option<ShaderGate>,
+}
+
+#[derive(serde::Serialize)]
+struct ShaderGate {
+    dimensions: [u32; 2],
+    modules: Vec<GateModule>,
+}
+
+#[derive(serde::Serialize)]
+struct GateModule {
+    name: String,
+    stages: Vec<GateStage>,
+}
+
+#[derive(serde::Serialize)]
+struct GateStage {
+    entry: String,
+    stage: String,
+    code: String,
 }
 
 impl Specializing<'_> {
-    /// Writes the module of each specialization pipelines use, as the runtime writes it, and
-    /// validates it, then translates each entry point to GLSL for the browser's `store`. Returns each
-    /// module as JSON for the browser gate and, natively, the `Specialization` of each module for the
-    /// runtime, with its declarations in `pieces`: pruned, unless hooks complete it.
-    fn specializations(
-        &self,
-        out: &Path,
-        pieces: &mut Pieces,
-        store: &mut Store,
-        browser: bool,
-    ) -> (Vec<String>, Vec<String>) {
-        let mut manifest = Vec::new();
+    /// Specializes the same linked source and override values for both runtime representations.
+    fn specializations(&self, output: &mut ShaderOutput) -> String {
         let mut specializations = Vec::new();
         for values in combinations(self.shader, self.name, self.module, self.types) {
             let value = |name: &str| values.iter().find(|(n, _)| *n == name).map(|&(_, v)| v).expect("a value");
             let numbers: Vec<u32> = self.constants.iter().map(|c| value(c.name)).collect();
-            let mut file = self.file.to_owned();
-            for (name, value) in &values {
-                write!(file, ".{name}={value}").unwrap();
-            }
             let specialized = specialize(self.source.split(SEPARATOR), self.constants, value);
-            if self.shader == "raster::state" {
-                // Without a kernel for the entries that run none. Each kernel runs in a module
-                // translated for its register count, which a program's kernel completes.
-                let plain = Self::write(out, &format!("{file}.wgsl"), &specialized, "");
-                for (entry, glsl) in plain.into_iter().filter(|(entry, _)| !KERNEL_ENTRIES.contains(&entry.as_str())) {
-                    store.add(&format!("{} {entry} {numbers:?}", self.name), &glsl);
-                }
-                manifest.push(format!("  {{ \"file\": {:?} }}", format!("{file}.wgsl")));
-                for rows in KERNEL_ROWS {
-                    let kerneled = evaluator(&specialized, &reference_kernel(rows));
-                    let name = format!("{file}.ROW_WORDS={rows}.wgsl");
-                    for (entry, glsl) in Self::write(out, &name, &kerneled, "") {
-                        if KERNEL_ENTRIES.contains(&entry.as_str()) {
-                            store.add(&format!("{} {entry} {numbers:?} rows {rows}", self.name), &template(&glsl));
-                        }
+            match output {
+                ShaderOutput::Native(pieces) => {
+                    // State kernels are generated for the active program at runtime.
+                    if self.shader == "raster::state" {
+                        continue;
                     }
-                    manifest.push(format!("  {{ \"file\": {name:?} }}"));
-                }
-                continue;
-            }
-            let file = format!("{file}.wgsl");
-            if self.hooks.is_empty() {
-                let pruned = prune(&specialized);
-                if !browser {
-                    let refs = pieces.add(&pruned);
+                    let source = prune(&specialized);
+                    let refs = pieces.add(&source);
                     specializations.push(format!("Specialization {{ values: &{numbers:?}, pieces: &{refs:?} }}"));
                 }
-                for (entry, glsl) in Self::write(out, &file, &pruned, "") {
-                    store.add(&format!("{} {entry} {numbers:?}", self.name), &glsl);
-                }
-            } else {
-                // Natively the application's hooks follow the module. In a browser they complete its
-                // GLSL, which keeps each hook a declaration.
-                if !browser {
-                    let refs = pieces.add(&specialized);
-                    specializations.push(format!("Specialization {{ values: &{numbers:?}, pieces: &{refs:?} }}"));
-                }
-                let pruned = prune(&format!("{specialized}\n{}", self.stubs));
-                for (entry, glsl) in Self::write(out, &file, &pruned, "") {
-                    store.add(&format!("{} {entry} {numbers:?}", self.name), &hooked(&glsl, &entry, self.hooks));
+                ShaderOutput::Browser(browser) => {
+                    let mut label = self.file.to_owned();
+                    for (name, value) in &values {
+                        write!(label, ".{name}={value}").unwrap();
+                    }
+                    let key = |entry: &str| format!("{} {entry} {numbers:?}", self.name);
+                    if self.shader == "raster::state" {
+                        browser.translate(&label, &specialized, |store, entry, glsl| {
+                            if !KERNEL_ENTRIES.contains(&entry) {
+                                store.add(&key(entry), glsl);
+                            }
+                        });
+                        for rows in KERNEL_ROWS {
+                            let source = evaluator(&specialized, &reference_kernel(rows));
+                            browser.translate(&format!("{label}.ROW_WORDS={rows}"), &source, |store, entry, glsl| {
+                                if KERNEL_ENTRIES.contains(&entry) {
+                                    store.add(&format!("{} rows {rows}", key(entry)), &template(glsl));
+                                }
+                            });
+                        }
+                    } else {
+                        browser
+                            .translate(&label, &prune(&specialized), |store, entry, glsl| store.add(&key(entry), glsl));
+                    }
                 }
             }
-            manifest.push(format!("  {{ \"file\": {file:?} }}"));
         }
-        (manifest, specializations)
-    }
-
-    /// Validates `wgsl` with `appended`, writes it to `file` with each entry's GLSL for the gate, and
-    /// returns each entry point's name and GLSL.
-    fn write(out: &Path, file: &str, wgsl: &str, appended: &str) -> Vec<(String, String)> {
-        let (checked, _) = validate(file, &format!("{wgsl}\n{appended}"));
-        assert!(checked.overrides.is_empty(), "{file}: a pipeline's module sets every constant itself");
-        fs::write(out.join(file), wgsl).unwrap();
-        let mut gate = Vec::new();
-        let translated: Vec<(String, String)> = checked
-            .entry_points
-            .iter()
-            .map(|entry| {
-                let glsl = crate::glsl::translate(&checked, &entry.name)
-                    .unwrap_or_else(|e| panic!("GLSL ES 3.00 {file} {}: {e}", entry.name));
-                let name = format!("{file}.{}.glsl", entry.name);
-                fs::write(out.join(&name), &glsl).unwrap();
-                gate.push(gate_entry(&name, &entry.name, entry.stage, &glsl));
-                (entry.name.clone(), glsl)
-            })
-            .collect();
-        fs::write(out.join(format!("{file}.glsl.json")), format!("[{}]\n", gate.join(",\n"))).unwrap();
-        translated
+        match output {
+            ShaderOutput::Native(pieces) => {
+                format!(" pieces: &{:?}, specializations: &[{}],", pieces.add(self.source), specializations.join(", "))
+            }
+            ShaderOutput::Browser(_) => String::new(),
+        }
     }
 }
 
-/// An entry's GLSL as the browser gate reads it: its file, entry, stage, and bindings.
-fn gate_entry(file: &str, entry: &str, stage: naga::ShaderStage, glsl: &str) -> String {
-    let (mut textures, mut uniforms) = (Vec::new(), Vec::new());
-    for line in glsl.lines().filter_map(|line| line.strip_prefix("//@")) {
-        let words: Vec<&str> = line.split(' ').collect();
-        let binding = format!("{{\"name\":{:?},\"group\":{},\"binding\":{}}}", words[1], words[2], words[3]);
-        match words[0] {
-            "uniform" => uniforms.push(binding),
-            _ => textures.push(binding),
+impl BrowserShaders {
+    /// Translates once. The runtime packs templates; the local gate compiles the complete reference programs.
+    fn translate(&mut self, label: &str, source: &str, mut pack: impl FnMut(&mut Store, &str, &str)) {
+        let (module, _) = validate(label, source);
+        assert!(module.overrides.is_empty(), "{label}: a pipeline's module sets every constant itself");
+        let mut stages = Vec::new();
+        for entry in &module.entry_points {
+            let glsl = crate::glsl::translate(&module, &entry.name)
+                .unwrap_or_else(|e| panic!("GLSL ES 3.00 {label} {}: {e}", entry.name));
+            pack(&mut self.store, &entry.name, &glsl);
+            if self.gate.is_some() {
+                stages.push(GateStage { entry: entry.name.clone(), stage: format!("{:?}", entry.stage), code: glsl });
+            }
+        }
+        if let Some(gate) = &mut self.gate {
+            gate.modules.push(GateModule { name: label.to_owned(), stages });
         }
     }
-    format!(
-        "{{\"file\":{file:?},\"entry\":{entry:?},\"stage\":{:?},\"textures\":[{}],\"uniforms\":[{}]}}",
-        format!("{stage:?}"),
-        textures.join(","),
-        uniforms.join(",")
-    )
 }
 
 /// Whether top-level GLSL `glsl` defines a function named `name`.
@@ -546,23 +493,6 @@ fn template(glsl: &str) -> String {
     }
     assert!(glsl.contains("struct Reduction {"), "translation renamed Reduction, which kernels return");
     declared(glsl, &["k_load_words", "k_channels", "k_run", "k_output"])
-}
-
-/// The GLSL of a draw entry translated with placeholder `hooks` (see [`HOOKS`]), with each hook
-/// left a declaration, which the hook a page appends defines. A vertex entry calls none. Asserts
-/// that translation kept the names of the hooks and of the structs they read.
-fn hooked(glsl: &str, entry: &str, hooks: &[&str]) -> String {
-    if entry == "vertex" {
-        return glsl.to_owned();
-    }
-    for hook in hooks {
-        assert!(defines(glsl, hook), "translation renamed {hook}, which an application defines:\n{glsl}");
-        let structs: &[&str] = if *hook == "marker" { &["MarkerFragment", "MarkerColor"] } else { &["ShadeFragment"] };
-        for name in structs {
-            assert!(glsl.contains(&format!("struct {name} {{")), "translation renamed {name}, which hooks read");
-        }
-    }
-    declared(glsl, hooks)
 }
 
 /// `glsl` with the top-level functions named `written` left as declarations, which GLSL appended

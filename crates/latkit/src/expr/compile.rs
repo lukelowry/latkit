@@ -286,12 +286,13 @@ impl<'a> Compiler<'a> {
     /// Runs `compile` for an option that may not fit the data. If it fails, it adds nothing to the
     /// program, its error joins `failures`, and this returns `None`.
     pub(crate) fn option<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Option<T> {
-        let kept = (self.program.clone(), self.reductions.len());
+        let (program, reductions, shared) = (self.program.clone(), self.reductions.len(), self.shared.len());
         match compile(self) {
             Ok(value) => Some(value),
             Err(error) => {
-                (self.program, self.reducing) = (kept.0, false);
-                self.reductions.truncate(kept.1);
+                (self.program, self.reducing) = (program, false);
+                self.reductions.truncate(reductions);
+                self.shared.truncate(shared);
                 self.failures.push(error);
                 None
             }
@@ -779,6 +780,12 @@ impl<'a> Compiler<'a> {
         if op == Binary::Fallback && (self.missing(a) || self.missing(b)) {
             return self.emit(if self.missing(a) { b } else { a });
         }
+        if op == Binary::Brightness {
+            self.expect(a, Ty::Color)?;
+            self.expect(b, Ty::Number)?;
+            self.op(wgsl::OP_BRIGHTNESS, 0, 0, 0, 2, 1)?;
+            return Ok(Ty::Color);
+        }
         let (ta, tb) = (self.emit(a)?, self.emit(b)?);
         let numbers = matches!(ta, Ty::Number | Ty::Bool) && matches!(tb, Ty::Number | Ty::Bool);
         let bools = ta == Ty::Bool && tb == Ty::Bool;
@@ -913,6 +920,7 @@ fn binary_code(op: Binary) -> u32 {
         Binary::Mul => wgsl::OP_MUL,
         Binary::Div => wgsl::OP_DIV,
         Binary::Rem => wgsl::OP_MOD,
+        Binary::Brightness => wgsl::OP_BRIGHTNESS,
         Binary::Pow => wgsl::OP_POW,
         Binary::Min => wgsl::OP_MIN,
         Binary::Max => wgsl::OP_MAX,
@@ -935,6 +943,7 @@ fn binary_name(op: Binary) -> &'static str {
         Binary::Mul => "product",
         Binary::Div => "quotient",
         Binary::Rem => "remainder",
+        Binary::Brightness => "brightness",
         Binary::Pow => "power",
         Binary::Min => "min",
         Binary::Max => "max",

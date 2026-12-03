@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn layers_grow_for_new_keys_and_stop_at_the_device_limit() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let texel = || vec![255; 4];
         let mut layers = Layers::<u32>::new(device, "tests", [1, 1], 1);

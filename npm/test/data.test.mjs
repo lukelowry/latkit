@@ -29,12 +29,163 @@ const ids = (data, table) => data.query({ of: table }).ids;
 const next = (writer, type) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no ${type} event`)), 5000);
-    const off = writer.on(type, (value) => {
+    const off = writer.on(type === 'published' ? 'update' : type, (value) => {
+      if (type === 'published' && value.kind !== 'published') return;
       clearTimeout(timer);
       off();
       resolve(value);
     });
   });
+
+/** Captures one producer-emitted frame update and verifies its accepted cursor. */
+async function framesFrom(writer, patch) {
+  let frames;
+  const off = writer.on('update', (update) => {
+    if (update.kind === 'frames') frames = update;
+  });
+  try {
+    const cursor = await writer.append(patch);
+    assert.deepEqual(cursor, { recording: frames.recording, seq: frames.seq });
+    return frames;
+  } finally {
+    off();
+  }
+}
+
+test('field subscriptions preserve the global cursor and reopen with different coverage at a checkpoint', async (t) => {
+  const files = new Map();
+  const write = async (path, bytes) => {
+    files.set(path, bytes);
+  };
+  const store = { put: write, publish: write, read: async (path) => files.get(path) };
+  const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 2 }).toBytes();
+  const fields = [
+    ['Bus', 'v'],
+    ['Bus', 'p'],
+  ];
+  const writer = await TileWriter.create(base, { store, fields, recording: 'selected', chunk: 8 });
+  t.after(() => writer.destroy());
+  async function open(i) {
+    const reader = await Tiles.live('grid', 'live.json', {
+      fields: [fields[i]],
+      fetch: store.read,
+    });
+    t.after(() => reader.destroy());
+    return reader;
+  }
+  const volts = await open(0);
+  const power = await open(1);
+  const received = [[], []];
+  const listen = (i) =>
+    writer.on(
+      'update',
+      (event) => {
+        if (event.kind === 'frames')
+          received[i].push(structuredClone(event, { transfer: [event.bytes.buffer] }));
+      },
+      { fields: [fields[i]] },
+    );
+  const stop = listen(0);
+  listen(1);
+  const append = (field, start, count) =>
+    writer.append(
+      new Patch().append(
+        'Bus',
+        Float64Array.from({ length: count }, (_, i) => start + i),
+        { [field]: new Float32Array(count * 2).fill(start + 1) },
+      ),
+    );
+  await append('v', 0, 16);
+  assert.ok(received[0][0].bytes.length > received[1][0].bytes.length);
+  await assert.rejects(power.apply(received[0][0]), { code: 'invalid' });
+  await volts.apply(received[0][0]);
+  await power.apply(received[1][0]);
+  stop();
+  await writer.checkpoint();
+  const switched = await open(1);
+  assert.deepEqual(switched.cursor, power.cursor);
+  await append('p', 0, 9);
+  await append('v', 16, 3);
+  const final = await writer.finish();
+  for (const reader of [power, switched]) {
+    await reader.apply(final);
+    for (const event of received[1].slice(1)) await reader.apply(event);
+    assert.deepEqual(reader.cursor, writer.cursor);
+  }
+  const archived = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
+  assert.deepEqual(
+    archived.frames.map((field) => field.index.domain),
+    [
+      [1, 17],
+      [1, 1],
+    ],
+  );
+  assert.deepEqual((await open(1)).cursor, writer.cursor);
+});
+
+test(
+  'concurrent writers bound archive output, cancel queued work and retry a failed store',
+  { timeout: 10_000 },
+  async (t) => {
+    // The first raw span alone exceeds the shared 8 MiB allowance, including its header.
+    const rows = [262_144, 1, 1, 1];
+    const axis = Float64Array.from({ length: 8 }, (_, i) => i);
+    const entered = [];
+    const holds = new Map();
+    let blocking = true;
+    const writers = await Promise.all(
+      rows.map(async (count, id) => {
+        const put = async (path) => {
+          if (!blocking || !path.includes('/0/0/')) return;
+          entered.push(id);
+          const gate = Promise.withResolvers();
+          holds.set(id, gate);
+          await gate.promise;
+        };
+        const base = new Patch('grid').axis('time', 's').replace('Bus', { count }).toBytes();
+        return TileWriter.create(base, {
+          store: {
+            read: async () => {
+              throw Error('unexpected read');
+            },
+            put,
+            publish: async () => {},
+          },
+          fields: [['Bus', 'v']],
+          chunk: 8,
+        });
+      }),
+    );
+    t.after(() => {
+      blocking = false;
+      for (const gate of holds.values()) gate.resolve();
+      for (const writer of writers) writer.destroy();
+    });
+    // In the local jobs runtime, every queued command gets a turn before setImmediate.
+    for (const [id, writer] of writers.entries())
+      await writer.append(
+        new Patch('grid').append('Bus', axis, { v: new Float32Array(rows[id] * axis.length) }),
+      );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(entered, [0], 'an oversized span runs alone');
+    const cancelled = writers.at(-1).finish();
+    writers.at(-1).destroy();
+    await assert.rejects(cancelled, { code: 'destroyed' });
+    const failed = new Promise((resolve) => writers[0].on('error', resolve));
+    holds.get(0).reject(Error('storage interrupted'));
+    assert.match((await failed).message, /storage interrupted/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      entered,
+      [0, 1, 2],
+      'small writes share the released capacity in arrival order',
+    );
+    blocking = false;
+    for (const gate of holds.values()) gate.resolve();
+    const finished = await Promise.all(writers.slice(0, -1).map((writer) => writer.finish()));
+    assert.ok(finished.every((event) => event.final && event.seq === 1n));
+  },
+);
 
 test('a recording archives behind its appends, retries what failed, and resumes from its checkpoint', async () => {
   const files = new Map();
@@ -73,11 +224,11 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const frames = (start, n) =>
     new Patch('grid').append(
       'Bus',
-      Array.from({ length: n }, (_, i) => start + i),
+      Float64Array.from({ length: n }, (_, i) => start + i),
       { v: new Float32Array(n * 2).fill(start) },
     );
   writes.length = 0;
-  const first = await writer.append(frames(0, 7));
+  const first = await framesFrom(writer, frames(0, 7));
   assert.deepEqual([first.recording, first.seq], ['run', 1n]);
   await reader.apply(first);
   assert.deepEqual(writes, [], 'no span is complete');
@@ -87,7 +238,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   held = new Promise((resolve) => (release = resolve));
   fail = () => true;
   const failed = next(writer, 'error');
-  const second = await writer.append(frames(7, 3));
+  const second = await framesFrom(writer, frames(7, 3));
   assert.deepEqual(writes, [], 'the append did not wait for the store');
   release();
   held = undefined;
@@ -97,9 +248,9 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const original = frames(10, 2).toBytes();
   const reused = Buffer.allocUnsafeSlow(original.length + 7).subarray(7);
   reused.set(original);
-  const third = await writer.append(reused);
+  const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.deepEqual(third.patch, original);
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR03');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -111,7 +262,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   await assert.rejects(writer.finish(), { code: 'invalid' }, 'the batches are replayed first');
   const before = writes.length;
   const again = next(writer, 'published');
-  for (const update of [first, second, third]) await writer.append(update.patch);
+  for (const patch of [frames(0, 7), frames(7, 3), original]) await writer.append(patch);
   assert.deepEqual(await again, ack, 'the last publication is announced again');
   assert.equal(writes.length, before, 'replaying reuses the archive');
   fail = (path) => path === 'live.json';
@@ -133,7 +284,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   assert.equal(reads[0], indexUrl);
   assert.match(reads[1], /^\/runs\/42\/run\/checkpoints\/3-8\.latk$/, 'a name of its own');
   assert.deepEqual(late.cursor, reader.cursor);
-  const batch = (seq) => ({ kind: 'append', recording: 'run', seq, patch: frames(12, 1) });
+  const batch = (seq) => ({ ...third, seq });
   await assert.rejects(late.apply(batch(5n)), { code: 'invalid' }, 'a gap');
   // A finish cut short after its last spans are written ends the recording there, resumed or not,
   // so no span is written again with other bytes.
@@ -177,6 +328,43 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   base.destroy();
 });
 
+test('destroying a writer rejects a source opening its finished checkpoint', async (t) => {
+  const files = new Map();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const write = async (path, bytes) => files.set(path, bytes);
+  const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 1 }).toBytes();
+  const writer = await TileWriter.create(base, {
+    recording: 'run',
+    fields: [['Bus', 'v']],
+    store: {
+      put: write,
+      publish: write,
+      async read(path) {
+        assert.equal(path, 'run/final.latk');
+        entered.resolve();
+        await release.promise;
+        return files.get(path);
+      },
+    },
+  });
+  t.after(() => {
+    release.resolve();
+    writer.destroy();
+  });
+  await writer.append(new Patch().append('Bus', [0], { v: [1] }));
+  await writer.finish();
+  const opening = writer.source();
+  await entered.promise;
+  const queued = writer.source();
+  writer.destroy();
+  await Promise.all(
+    [opening, queued].map((source) => assert.rejects(source, { code: 'destroyed' })),
+  );
+  release.resolve();
+  await assert.rejects(writer.source(), { code: 'destroyed' });
+});
+
 test('live readers recover at a bad publication', async () => {
   const files = new Map();
   const store = {
@@ -210,7 +398,7 @@ test('live readers recover at a bad publication', async () => {
     { code: 'limit' },
     'an oversized LATK frame fails from the header',
   );
-  const batch = await writer.append(patch);
+  const batch = await framesFrom(writer, patch);
   const zero = [0n, 0n, 0n, 0n, 0n, 0n, 0n];
   const control = (seq, row) => ({
     kind: 'published',
@@ -221,6 +409,13 @@ test('live readers recover at a bad publication', async () => {
   });
   const fetch = async (p) => (p === 'live.json' ? created : store.read(p));
   const reader = await Tiles.live('grid', 'live.json', { fetch });
+  const corrupted = batch.bytes.slice();
+  new DataView(corrupted.buffer).setFloat64(28, NaN, true);
+  await assert.rejects(reader.apply({ ...batch, bytes: corrupted }), { code: 'invalid' });
+  await assert.rejects(reader.apply({ ...batch, bytes: batch.bytes.subarray(1) }), {
+    code: 'invalid',
+  });
+  assert.equal(reader.cursor.seq, 0n);
   await reader.apply(control(1n, zero));
   await assert.rejects(
     reader.apply(control(2n, zero)),
@@ -239,7 +434,10 @@ test('live readers recover at a bad publication', async () => {
     { code: 'invalid' },
     'invalid final at the head',
   );
-  const another = await writer.append(new Patch().append('Bus', 70, { v: new Float32Array(100) }));
+  const another = await framesFrom(
+    writer,
+    new Patch().append('Bus', 70, { v: new Float32Array(100) }),
+  );
   await reader.apply(another);
   const final = await writer.finish();
   await reader.apply(final);
@@ -471,13 +669,63 @@ test('mixed column writes agree byte for byte with patches and fail atomically',
 });
 
 test('text offsets survive adjacent ASCII, Unicode, empty and missing bus names', () => {
-  const name = ['Bus 12', 'A'.repeat(32), 'B'.repeat(33), 'Bus Δ', '⚡', '😀', '', null, 'Bus 13'];
+  const name = [
+    'Bus 12',
+    'A'.repeat(32),
+    'B'.repeat(33),
+    'Bus Î”',
+    '⚡',
+    'ðŸ˜€',
+    '',
+    null,
+    'Bus 13',
+  ];
   const grid = new Data('grid').replace('Bus', { name });
   assert.deepEqual(
     name.map((_, i) => grid.get('Bus', i, 'name')),
     name,
   );
   grid.destroy();
+});
+
+test('typed coordinate subarrays encode one owned operation per append', () => {
+  const at = Float64Array.of(-99, 0.25, 1.5, 99).subarray(1, 3);
+  const v = Float32Array.of(-99, 10, 20, 99).subarray(1, 3);
+  const patch = new Patch().append('Bus', at, { v });
+  at.set([2, 3]);
+  v.set([30, 40]);
+  patch.append('Bus', at, { v });
+  at.fill(99);
+  v.fill(99);
+
+  const expected = new Patch()
+    .append('Bus', [0.25, 1.5], { v: Float32Array.of(10, 20) })
+    .extend(new Patch().append('Bus', [2, 3], { v: Float32Array.of(30, 40) }));
+  assert.deepEqual(patch.toBytes(), expected.toBytes());
+  const data = new Data('grid').replace('Bus', [7]).apply(patch);
+  for (const [t, value] of [
+    [0.25, 10],
+    [1.5, 20],
+    [2, 30],
+    [3, 40],
+  ])
+    assert.equal(data.get('Bus', 7, 'v', { at: t }), value);
+
+  data.append('Bus', Float64Array.of(4), { v: [50] }, { ids: [7] });
+  assert.equal(data.get('Bus', 7, 'v', { at: 4 }), 50);
+  data.destroy();
+});
+
+test('an empty batch declares a sampled field before its first coordinate', () => {
+  const data = new Data('grid').replace('Bus', [7]);
+  data.append('Bus', new Float64Array(), { v: new Float32Array() });
+  const description = data.describe();
+  assert.deepEqual(description.tables[0].fields, [{ name: 'v', kind: 'sampled' }]);
+  assert.equal(description.span, null);
+  data.append('Bus', Float64Array.of(4), { v: [50] });
+  assert.deepEqual(data.describe().span, [4, 4]);
+  assert.equal(data.get('Bus', 7, 'v', { at: 4 }), 50);
+  data.destroy();
 });
 
 test('appended frames retain their values', () => {
@@ -508,7 +756,11 @@ test('time tiles store runs of a sampled field with gaps between them', async ()
   const data = new Data('grid').apply(new Patch().replace('Bus', [1, 2], { x: [1, 2] }));
   data.apply(
     new Patch()
-      .frames('Bus', 'v', { first: 100, at: [100, 101], values: Float32Array.of(1, 2, 3, 4) })
+      .frames('Bus', 'v', {
+        first: 100,
+        at: Float64Array.of(0, 100, 101, 999).subarray(1, 3),
+        values: Float32Array.of(1, 2, 3, 4),
+      })
       .frames('Bus', 'v', { level: 1, first: 0, at: [0, 7], values: [0.5, 0.25, 1.5, 1.25] }),
   );
   assert.deepEqual(data.describe().span, [0, 101]);

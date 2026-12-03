@@ -95,6 +95,7 @@ const STORE = { f64: 0, f32: 1, i32: 2, u32: 3, u64: 4, bool: 5, text: 6, geomet
 /** The largest integer a JavaScript number represents exactly, 2^53 - 1. */
 const SAFE = Number.MAX_SAFE_INTEGER;
 const utf8 = new TextEncoder();
+const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
 
 /** @internal Returns `patch`'s frame without copying it. Read it before the patch changes again. */
 export let framed: (patch: Patch) => Uint8Array;
@@ -133,11 +134,6 @@ export class Patch {
   #count = 0;
   /** Byte offset of the first operation: after the header, dataset name, and operation count. */
   #ops: number;
-  /**
-   * Unwritten consecutive appends of float frames to the same fields of every row of one table.
-   * They are written as one append, so each field records all their frames in one write.
-   */
-  #run: Appends | undefined;
 
   /** Creates an empty patch for the dataset named `data`, or for any dataset when omitted. */
   constructor(data?: string) {
@@ -306,49 +302,40 @@ export class Patch {
   /**
    * Records a frame of `table` at each axis coordinate in `at`. Each field gives one value per row
    * for each frame, frame by frame. A field becomes a sampled field at its first append, even of no
-   * frames, which declares it so views can read it before its frames arrive. Consecutive
-   * appends of typed float arrays to the same fields of every row are written as one change, so
-   * appending one frame per call costs no more than one call with every frame.
+   * frames, which declares it so views can read it before its frames arrive. Pass a batch of
+   * coordinates together to encode it in one operation. The input buffers can be reused as soon
+   * as this method returns.
    */
   append(
     table: string,
-    at: number | readonly number[],
+    at: number | Float64Array | readonly number[],
     fields: Readonly<Record<string, Values>>,
     options: {
       /** The rows the frames cover. Defaults to every row. Other rows keep their last values. */
       ids?: RowIds;
     } = {},
   ): this {
-    const { ids } = options;
-    const frames = typeof at === 'number' ? [at] : at;
-    const entries = Object.entries(fields);
-    const floats =
-      ids === undefined &&
-      entries.every(([, v]) => v instanceof Float64Array || v instanceof Float32Array);
-    const run = this.#run;
-    if (
-      floats &&
-      run?.table === table &&
-      run.fields.length === entries.length &&
-      entries.every(
-        ([name, v], i) =>
-          run.fields[i]!.name === name && run.fields[i]!.parts[0]!.constructor === v.constructor,
-      )
-    ) {
-      for (const t of frames) run.at.push(t);
-      entries.forEach(([, v], i) => run.fields[i]!.parts.push((v as Floats).slice()));
-      return this;
-    }
-    this.#flush();
-    if (floats) {
-      this.#run = {
-        table,
-        at: [...frames],
-        fields: entries.map(([name, v]) => ({ name, parts: [(v as Floats).slice()] })),
-      };
-      return this;
-    }
-    return this.#op(OP.append, (w) => writeAppend(w, table, ids, frames, entries));
+    return this.#op(OP.append, (w) => {
+      w.str(table);
+      if (options.ids === undefined) w.u8(0);
+      else {
+        w.u8(1);
+        writeIds(w, options.ids, [table]);
+      }
+      if (typeof at === 'number') {
+        w.u32(1);
+        w.f64(at);
+      } else {
+        w.u32(at.length);
+        w.coordinates(at);
+      }
+      const entries = Object.entries(fields);
+      w.u32(entries.length);
+      for (const [name, values] of entries) {
+        w.str(name);
+        writeValues(w, values, [table, name]);
+      }
+    });
   }
 
   /** Drops every sampled field's frames before axis coordinate `before`. */
@@ -368,14 +355,13 @@ export class Patch {
     if (!Number.isInteger(level) || level < 0 || level > LEVELS)
       throw invalid(path, `the level must be a whole number from 0 to ${LEVELS}`);
     const per = level === 0 ? 1 : 2;
-    const coordinates = Float64Array.from(at);
     const numbers = values instanceof Float32Array ? values : Float32Array.from(values);
-    const entries = coordinates.length / per;
+    const entries = at.length / per;
     const rows = entries === 0 ? 0 : numbers.length / (entries * per);
     if (!Number.isInteger(entries) || !Number.isInteger(rows))
       throw invalid(
         path,
-        `${coordinates.length} coordinates and ${numbers.length} values do not divide evenly`,
+        `${at.length} coordinates and ${numbers.length} values do not divide evenly`,
       );
     if (
       !Number.isSafeInteger(first) ||
@@ -390,15 +376,13 @@ export class Patch {
       w.u8(level);
       w.u64(first);
       w.u32(entries);
-      w.bytes(new Uint8Array(coordinates.buffer));
+      w.coordinates(at);
       w.bytes(new Uint8Array(numbers.buffer, numbers.byteOffset, numbers.byteLength));
     });
   }
 
   /** Appends `next`'s changes to this patch, which keeps its own dataset name. */
   extend(next: Patch): this {
-    this.#flush();
-    next.#flush();
     this.#writer.bytes(next.#writer.view().subarray(next.#ops));
     this.#count += next.#count;
     return this;
@@ -406,7 +390,6 @@ export class Patch {
 
   /** The length of `toBytes()` in bytes, without copying them. */
   get byteLength(): number {
-    this.#flush();
     return this.#writer.length;
   }
 
@@ -417,7 +400,6 @@ export class Patch {
 
   /** Completes the header and returns the frame uncopied. Read it before the patch changes. */
   #frame(): Uint8Array {
-    this.#flush();
     const view = this.#writer.view();
     const data = new DataView(view.buffer, view.byteOffset, view.byteLength);
     data.setBigUint64(MAGIC.length, BigInt(view.length), true);
@@ -425,18 +407,8 @@ export class Patch {
     return view;
   }
 
-  /** Writes the pending merged appends as one operation, before any later operation. */
-  #flush(): void {
-    const run = this.#run;
-    if (!run) return;
-    this.#run = undefined;
-    const entries = run.fields.map(({ name, parts }): [string, Values] => [name, joined(parts)]);
-    this.#op(OP.append, (w) => writeAppend(w, run.table, undefined, run.at, entries));
-  }
-
   /** Writes an operation tagged `tag`. If `body` throws, removes what it wrote and rethrows. */
   #op(tag: number, body: (w: Writer) => void): this {
-    this.#flush();
     const mark = this.#writer.length;
     try {
       this.#writer.u8(tag);
@@ -447,55 +419,6 @@ export class Patch {
     }
     this.#count++;
     return this;
-  }
-}
-
-type Floats = Float64Array | Float32Array;
-
-/** Pending merged appends to one table: the frames' coordinates and each field's value chunks. */
-interface Appends {
-  table: string;
-  at: number[];
-  fields: { name: string; parts: Floats[] }[];
-}
-
-/** Concatenates `parts` into one array of the first part's type. */
-function joined(parts: readonly Floats[]): Floats {
-  if (parts.length === 1) return parts[0]!;
-  const length = parts.reduce((n, p) => n + p.length, 0);
-  const out =
-    parts[0] instanceof Float32Array ? new Float32Array(length) : new Float64Array(length);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
-}
-
-/**
- * Writes an append's body: the table, its rows or a flag for every row, the frames' coordinates,
- * and each field's values.
- */
-function writeAppend(
-  w: Writer,
-  table: string,
-  ids: RowIds | undefined,
-  frames: readonly number[],
-  entries: readonly (readonly [string, Values])[],
-): void {
-  w.str(table);
-  if (ids === undefined) w.u8(0);
-  else {
-    w.u8(1);
-    writeIds(w, ids, [table]);
-  }
-  w.u32(frames.length);
-  for (const t of frames) w.f64(t);
-  w.u32(entries.length);
-  for (const [name, values] of entries) {
-    w.str(name);
-    writeValues(w, values, [table, name]);
   }
 }
 
@@ -677,6 +600,8 @@ function writeValues(w: Writer, values: Values, path: readonly string[]): void {
         throw invalid(path, `${values.constructor.name} is not a supported typed array`);
       w.u8(store);
       w.u32(values.length);
+      // Include the validity flag so a full column never needs copying again just to finish it.
+      w.room(values.byteLength + 1);
       w.bytes(new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
     }
     w.u8(0);
@@ -888,6 +813,15 @@ class Writer {
     this.room(8);
     this.#data.setFloat64(this.length, v, true);
     this.length += 8;
+  }
+
+  coordinates(at: Float64Array | readonly number[]): void {
+    if (littleEndian && at instanceof Float64Array) {
+      this.bytes(new Uint8Array(at.buffer, at.byteOffset, at.byteLength));
+      return;
+    }
+    this.room(at.length * 8);
+    for (const t of at) this.f64(t);
   }
 
   str(s: string): void {

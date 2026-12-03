@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn only_fans_list_parallel_edges_and_no_camera_or_vertex_moves_their_list() {
         use crate::{Converge, EdgeTheme, Edges, Parallel, Patch, Theme, Vertices};
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         // Ten nodes in a row. Nine edges join the first two, and one edge joins each next pair.
         let from = (0..9).map(|_| 0).chain(1..9).collect::<Vec<u64>>();
         let to = (0..9).map(|_| 1).chain(2..10).collect::<Vec<u64>>();
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn curved_lists_keep_counts_for_unreferenced_appends_but_follow_changed_endpoints() {
         use crate::{Earth, Edges, Patch, Vertices};
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let data = Data::new("d");
         data.apply(
             Patch::new()
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn heights_changing_every_frame_sort_in_the_background_and_end_in_order() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         // Three raised rows sort within each frame. Twenty thousand take a few frames a sort, which
         // go on drawing the order before.
         for rows in [3_u32, 20_000] {
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn path_lists_track_geometry_and_length_styles_but_not_color_updates() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let data = Data::new("d");
         data.apply(
             Table::new("Path", Ids::count(1))

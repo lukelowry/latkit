@@ -24,9 +24,24 @@ You need Rust (pinned in `rust-toolchain.toml`), Node.js 24, pnpm 10.30, and uv 
 ```sh
 pnpm install
 cargo xtask examples --open   # the example pages at http://127.0.0.1:5200
-cargo xtask check             # every CI job's steps: format, lint, test, browser gate
+cargo xtask check             # format, lint, tests and the local browser gate
 cargo xtask bench --quick     # every benchmark scenario once, at its smallest size
 ```
+
+The core crate has two public integration test targets. Add adapter-free scene, schema and
+validation cases to `crates/latkit/tests/contracts`. Add drawing and interaction cases to
+`crates/latkit/tests/renderer`, using its shared `common` module. A call to `step`, `frame`, or `settle` returns the GPU target.
+Call `.pixels()` when an assertion inspects the rendered image. Each test target can run on its own.
+
+```sh
+cargo test -p latkit --test contracts
+cargo test -p latkit --test renderer -- --test-threads=1
+```
+
+The full Rust job runs the workspace serially with a graphics adapter. The native CLI job
+exercises the platform host, contracts and CLI commands that run without an adapter. On Windows,
+the software H.264 encoder is required. Run the optional hardware encoder test on a machine
+with that encoder using `cargo test -p latkit --features native --lib the_hardware_encoder -- --ignored`.
 
 ## Documentation
 
@@ -35,10 +50,10 @@ parts:
 
 ```sh
 uv run --project docs --group docs sphinx-build -W -b html docs target/docs   # the site
-LATKIT_BLESS=1 cargo test -p latkit-cli              # the CLI's command tree, docs/reference/cli.json
+LATKIT_BLESS=1 cargo test -p latkit-cli --bin latkit cli_reference_matches_help    # docs/reference/cli.json
 node npm/build.mjs compile npm                        # refresh declarations and bundle the browser worker
 node npm/docs.mjs                                    # regenerate the three reference pages
-LATKIT_BLESS=1 cargo test -p latkit --test schema    # the palette: latkit's default themes
+LATKIT_BLESS=1 cargo test -p latkit --test contracts schema::    # the palette: latkit's default themes
 cargo build --locked -p latkit-cli --profile cli
 node docs/gallery/render.ts [name...]                # the pictures, drawn by the latkit CLI
 node benchmark/docs.ts                               # the performance table, from a baseline
@@ -62,7 +77,9 @@ SwiftShader checks shader compilation and monitor rendering without GPU timing l
 latkit requests pipelines before drawing and polls
 [`KHR_parallel_shader_compile`](https://registry.khronos.org/webgl/extensions/KHR_parallel_shader_compile/)
 where available. Without the extension, checking link status can block. Built-in shaders are
-translated to GLSL at build time. Custom markers and shades are translated on first use.
+translated to GLSL by the Wasm build. Local `cargo xtask browser` and `cargo xtask check` also
+generate `shader-gate.json.gz` with complete reference programs for the browser checks. Native builds
+emit the WGSL declarations their pipelines use.
 See the [benchmark notes](benchmark/README.md) for workloads and thresholds.
 
 [Releasing](RELEASING.md) covers versions and publishing.

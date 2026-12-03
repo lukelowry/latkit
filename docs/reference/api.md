@@ -18,9 +18,9 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; wgsl?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
+`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
 
-Loads WebAssembly once per page and requests a WebGL2 device if a browser canvas is available.
+Loads the rendering bindings once per page. GPU creation occurs when a device is requested.
 Concurrent calls share the load. Later calls can omit options or repeat the original values.
 Conflicting options and failed loads reject with an `io` error. Failed loads can be retried.
 
@@ -36,6 +36,11 @@ other call, so a later call finds it done.
 await load({ signal: AbortSignal.timeout(10_000) });
 ```
 
+{#load-rendering .member}
+**`rendering`**`?: boolean` [¶](#load-rendering){.headerlink}
+: Set to false to load only the jobs module for recording from a serialized base.
+  A later call with rendering enabled can supply the renderer's WebAssembly asset.
+
 {#load-wasm .member}
 **`wasm`**`?: string | URL | WebAssembly.Module` [¶](#load-wasm){.headerlink}
 : The URL of this version's `latkit/wasm` asset, or that asset compiled. It carries the
@@ -46,12 +51,6 @@ await load({ signal: AbortSignal.timeout(10_000) });
 : The URL of this version's `latkit/jobs` asset, the WebAssembly that does the work views and
   datasets hand to workers, or that asset compiled. A page loads it the first time it has
   such work. Defaults to the bundled asset.
-
-{#load-wgsl .member}
-**`wgsl`**`?: string | URL | WebAssembly.Module` [¶](#load-wgsl){.headerlink}
-: The URL of this version's `latkit/wgsl` asset, the WebAssembly that translates custom
-  markers' WGSL, or that asset compiled. A page loads it the first time it draws a custom
-  marker. Defaults to the bundled asset.
 
 {#load-worker .member}
 **`worker`**`?: string | URL | (() => Worker)` [¶](#load-worker){.headerlink}
@@ -191,7 +190,7 @@ and fetch the archived spans they need from the recording's directory.
 
 {#livetiles-destroy .member}
 **`destroy`**`(): void` [¶](#livetiles-destroy){.headerlink}
-: Stops taking updates and releases the ingest worker. Views keep drawing what they have.
+: Stops accepting feed updates. Attached views keep drawing their pages.
 
 (tilewriter)=
 
@@ -201,14 +200,14 @@ and fetch the archived spans they need from the recording's directory.
 `class TileWriter`
 
 Records a feed of numbered batches of appends to a dataset's sampled fields. Its
-[`TileWriter.source`](#tilewriter-source) draws every batch as it arrives. In the background, each span of
+[`TileWriter.source()`](#tilewriter-source) draws every batch as it arrives. In the background, each span of
 `chunk` entries the batches complete is written to the store and published, which frees its
 memory: views fetch it again when they need it. Readers elsewhere follow the same feed with
 [`Tiles.live()`](#tiles-live). [`TileWriter.finish()`](#tilewriter-finish) leaves a time-tile archive that [`Tiles`](#tiles) read.
 
 ```ts
 const writer = await TileWriter.create(grid, { fields: [['Bus', 'vm']], store });
-view.sources = [writer.source];
+view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
 writer.destroy();
@@ -217,10 +216,6 @@ writer.destroy();
 ```{rubric} Properties
 ```
 
-{#tilewriter-source .member}
-`readonly` **`source`**`:` [`Tiles`](#tiles) [¶](#tilewriter-source){.headerlink}
-: The recording's tiles, for views on this page.
-
 {#tilewriter-cursor .member}
 `readonly` **`cursor`**`:` [`LiveCursor`](#livecursor) [¶](#tilewriter-cursor){.headerlink}
 : The last batch appended.
@@ -228,8 +223,13 @@ writer.destroy();
 ```{rubric} Methods
 ```
 
+{#tilewriter-source .member}
+**`source`**`(): Promise<`[`Tiles`](#tiles)`>` [¶](#tilewriter-source){.headerlink}
+: Attaches one live rendering source shared by all views on this page. Destroying the writer
+  while the source is opening rejects the call with a `destroyed` error.
+
 {#tilewriter-create .member}
-`static` **`create`**`(base:` [`Data`](#data) `|` [`Snapshot`](#snapshot)`, options:` [`TileWriterOptions`](#tilewriteroptions)`): Promise<TileWriter>` [¶](#tilewriter-create){.headerlink}
+`static` **`create`**`(base:` [`Data`](#data) `|` [`Snapshot`](#snapshot) `| Uint8Array, options:` [`TileWriterOptions`](#tilewriteroptions)`): Promise<TileWriter>` [¶](#tilewriter-create){.headerlink}
 : Starts recording `fields` of the tables of `base`, which holds at least the axis and the
   tables' rows, and publishes the recording's `live.json` to the store.
 
@@ -241,23 +241,20 @@ writer.destroy();
   ended, then only [`TileWriter.finish()`](#tilewriter-finish).
 
 {#tilewriter-append .member}
-**`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveAppend`](#liveappend)`>` [¶](#tilewriter-append){.headerlink}
+**`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-append){.headerlink}
 : Appends the next batch: appends of every row of the recorded fields, at coordinates that do
   not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-  the numbered batch to give readers elsewhere, which holds its own copy of the batch, so the
-  page may reuse `patch`. Waits for the archive only when the entries not yet archived would
+  the accepted cursor. Keep the input unchanged until this call settles: writers share an
+  allowance for copying batches into workers. Waits for the archive when the entries not yet archived would
   pass `maxPendingBytes`, and then fails as the archive failed.
 
 {#tilewriter-on .member}
-**`on`**`(type: 'published', listener: (published:` [`LivePublished`](#livepublished)`) => void): () => void` [¶](#tilewriter-on){.headerlink}
-: Calls `listener` with each publication, once its spans are readable: give it to the readers
-  elsewhere. Returns a function that removes the listener.
+**`on`**`(type: 'update', listener: (update:` [`LiveUpdate`](#liveupdate)`) => void, options?:` [`LiveSelection`](#liveselection)`): () => void` [¶](#tilewriter-on){.headerlink}
+: Announces prepared frames and durable publications. Each listener owns its frame buffer.
 
 {.member}
 **`on`**`(type: 'error', listener: (error: Error) => void): () => void`
-: Calls `listener` when archiving fails. The next append archives again, as do
-  [`TileWriter.checkpoint()`](#tilewriter-checkpoint) and [`TileWriter.finish()`](#tilewriter-finish), which fail as it fails. Returns a
-  function that removes the listener.
+: Reports a storage failure. Later appends, checkpoints and finish retry it.
 
 {#tilewriter-checkpoint .member}
 **`checkpoint`**`(): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-checkpoint){.headerlink}
@@ -275,24 +272,25 @@ writer.destroy();
 
 {#tilewriter-destroy .member}
 **`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
-: Stops recording, once archiving under way ends, and releases both sources.
+: Stops recording, cancels queued work, and releases resources after active writes settle.
+  Await [`TileWriter.finish()`](#tilewriter-finish) first to leave a finalized archive.
 
-(liveappend)=
+(liveframes)=
 
-### `LiveAppend`
+### `LiveFrames`
 
 {.signature}
-`interface LiveAppend extends` [`LiveCursor`](#livecursor)
+`interface LiveFrames extends` [`LiveCursor`](#livecursor)
 
 One batch of a recording's feed: appends of every row of its fields.
 
-{#liveappend-kind .member}
-**`kind`**`: 'append'` [¶](#liveappend-kind){.headerlink}
+{#liveframes-kind .member}
+`readonly` **`kind`**`: 'frames'` [¶](#liveframes-kind){.headerlink}
 : Says the update is a batch.
 
-{#liveappend-patch .member}
-**`patch`**`:` [`Patch`](#patch) `| Uint8Array` [¶](#liveappend-patch){.headerlink}
-: The appends, as a patch or its bytes.
+{#liveframes-bytes .member}
+`readonly` **`bytes`**`: Uint8Array` [¶](#liveframes-bytes){.headerlink}
+: Prepared entries for all sampled levels in this batch.
 
 (livecursor)=
 
@@ -304,11 +302,11 @@ One batch of a recording's feed: appends of every row of its fields.
 Where a reader is in a recording's feed.
 
 {#livecursor-recording .member}
-**`recording`**`: string` [¶](#livecursor-recording){.headerlink}
+`readonly` **`recording`**`: string` [¶](#livecursor-recording){.headerlink}
 : The recording's name. Its rows and fields never change.
 
 {#livecursor-seq .member}
-**`seq`**`: bigint` [¶](#livecursor-seq){.headerlink}
+`readonly` **`seq`**`: bigint` [¶](#livecursor-seq){.headerlink}
 : The last batch taken, 0 before the first. A feed resumes with the batch after it.
 
 (livepublished)=
@@ -321,7 +319,7 @@ Where a reader is in a recording's feed.
 Spans of a recording that its writer archived, readable from the recording's directory.
 
 {#livepublished-kind .member}
-**`kind`**`: 'published'` [¶](#livepublished-kind){.headerlink}
+`readonly` **`kind`**`: 'published'` [¶](#livepublished-kind){.headerlink}
 : Says the update is a publication.
 
 {#livepublished-recording .member}
@@ -329,7 +327,7 @@ Spans of a recording that its writer archived, readable from the recording's dir
 : The recording's name.
 
 {#livepublished-seq .member}
-**`seq`**`: bigint` [¶](#livepublished-seq){.headerlink}
+`readonly` **`seq`**`: bigint` [¶](#livepublished-seq){.headerlink}
 : The last batch taken when these spans were written. They hold only its whole spans, so the
   entries after them stay in memory: a feed keeps the batches after a checkpoint's cursor, not
   this, for the readers that open the recording (see [`TileWriter.checkpoint()`](#tilewriter-checkpoint)).
@@ -343,12 +341,26 @@ Spans of a recording that its writer archived, readable from the recording's dir
 **`final`**`?: true` [¶](#livepublished-final){.headerlink}
 : Set once the recording ended, and the archive holds all of it.
 
+(liveselection)=
+
+### `LiveSelection`
+
+{.signature}
+`interface LiveSelection`
+
+The recorded fields a live feed delivers, identified by table and field name. Omit for every field.
+
+{#liveselection-fields .member}
+**`fields`**`?:` [`TileWriterOptions`](#tilewriteroptions)`['fields']` [¶](#liveselection-fields){.headerlink}
+: Subscribe the writer and open the reader with the same fields. To change them, open the new
+  selection at a checkpoint and replay from its cursor. Static columns remain available.
+
 (livetilesoptions)=
 
 ### `LiveTilesOptions`
 
 {.signature}
-`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
+`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait) `&` [`LiveSelection`](#liveselection)
 
 Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries not yet
 archived as its writer does, within the recording's `maxPendingBytes`.
@@ -358,7 +370,7 @@ archived as its writer does, within the recording's `maxPendingBytes`.
 ### `LiveUpdate`
 
 {.signature}
-`type LiveUpdate =` [`LiveAppend`](#liveappend) `|` [`LivePublished`](#livepublished)
+`type LiveUpdate =` [`LiveFrames`](#liveframes) `|` [`LivePublished`](#livepublished)
 
 What a recording's feed delivers.
 
@@ -493,7 +505,7 @@ grid.set('Bus', [2], { kv: [69] }); // drawn the next frame
 : Applies [`Patch.remove()`](#patch-remove): removes the rows of `table` with `ids`.
 
 {#data-append .member}
-**`append`**`(table: string, at: number | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#data-append){.headerlink}
+**`append`**`(table: string, at: number | Float64Array | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#data-append){.headerlink}
 : Applies [`Patch.append()`](#patch-append): records frames of `table` at the axis coordinates `at`.
 
   {#data-append-ids .member}
@@ -890,12 +902,12 @@ const patch = new Patch('grid')
 : Removes the rows of `table` with `ids`.
 
 {#patch-append .member}
-**`append`**`(table: string, at: number | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#patch-append){.headerlink}
+**`append`**`(table: string, at: number | Float64Array | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#patch-append){.headerlink}
 : Records a frame of `table` at each axis coordinate in `at`. Each field gives one value per row
   for each frame, frame by frame. A field becomes a sampled field at its first append, even of no
-  frames, which declares it so views can read it before its frames arrive. Consecutive
-  appends of typed float arrays to the same fields of every row are written as one change, so
-  appending one frame per call costs no more than one call with every frame.
+  frames, which declares it so views can read it before its frames arrive. Pass a batch of
+  coordinates together to encode it in one operation. The input buffers can be reused as soon
+  as this method returns.
 
   {#patch-append-ids .member}
   **`ids`**`?:` [`RowIds`](#rowids) [¶](#patch-append-ids){.headerlink}
@@ -1218,6 +1230,10 @@ a conditional that chooses between colors.
 {#expr-pow .member}
 **`pow`**`(other:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-pow){.headerlink}
 : This value raised to the power `other`.
+
+{#expr-brightness .member}
+**`brightness`**`(factor:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-brightness){.headerlink}
+: Multiplies this color's sRGB channels by the factor, clamping them and preserving alpha.
 
 {#expr-min .member}
 **`min`**`(other:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-min){.headerlink}
@@ -1545,8 +1561,7 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 
 {#gpu-create .member}
 `static` **`create`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
-: Requests a WebGL2 device, with `budget` set before any view draws. The first call takes the
-  device [`load()`](#load) requested. Create another for views that should not share memory with the
+: Requests a WebGL2 device, with `budget` set before any view draws. Create another for views that should not share memory with the
   rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
   the browser has no WebGL2 device.
 

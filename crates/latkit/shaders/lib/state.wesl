@@ -1,6 +1,6 @@
 // Reading evaluated rows. Each mark keeps its per-row words in pages of `PAGE_ROWS` held rows,
 // listed by the page table at `mark.state`. A row has `mark.stride` kind words, then `mark.extras`
-// extra words (marker inputs, labels, shade inputs, trailing texel padding). An edge reads its vertices through the page
+// extra words (marker inputs, labels, trailing texel padding). An edge reads its vertices through the page
 // tables of the vertex marks that draw them, which its ends list.
 
 import package::lib::types::{
@@ -80,14 +80,14 @@ fn extra_at(row: u32, w: u32) -> u32 {
     return row_at(row) + mark.stride + w;
 }
 
-// The inputs of `row` that packed word `inputs` names, a marker's or a shade's: how many in its low
+// The inputs of `row` that packed word `inputs` names, a marker's: how many in its low
 // byte, and above it the extra word of the first.
 fn packed_inputs(row: u32, inputs: u32) -> array<f32, 8> {
     return row_inputs(row, inputs >> 8u, inputs & 0xffu);
 }
 
 // `count` (at most eight) of the current mark's extra words of `row` from `first`, as numbers: a
-// marker's or a shade's inputs.
+// marker's inputs.
 fn row_inputs(row: u32, first: u32, count: u32) -> array<f32, 8> {
     var input = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for (var i = 0u; i < min(count, 8u); i++) {

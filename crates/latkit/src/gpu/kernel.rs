@@ -10,12 +10,12 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::shaders::{
-    MISSING, MISSING_COLOR, NONE, OP_ABS, OP_ADD, OP_AND, OP_COLORMAP, OP_CONST, OP_COS, OP_DIV, OP_ELAPSED, OP_EQ,
-    OP_EXP, OP_FALLBACK, OP_FIELD, OP_FILL_POSITION, OP_FLOOR, OP_GE, OP_GT, OP_HOVERED, OP_LE, OP_LOG, OP_LT, OP_MAX,
-    OP_MIN, OP_MISSING, OP_MOD, OP_MUL, OP_NE, OP_NEG, OP_NOT, OP_OR, OP_POINTER, OP_POSITION, OP_POW, OP_REDUCE,
-    OP_RELATED, OP_SCALE, OP_SELECT, OP_SELECTED, OP_SIN, OP_SQRT, OP_STORE, OP_STORE_CODE, OP_STORE_COLOR,
-    OP_STORE_FLAG, OP_STORE_POSITION, OP_SUB, OP_THEME, OP_ZOOM, PLACED, SELECT_OVER, VERTEX_ELEVATION, VERTEX_FLAGS,
-    VERTEX_POSITION,
+    MISSING, MISSING_COLOR, NONE, OP_ABS, OP_ADD, OP_AND, OP_BRIGHTNESS, OP_COLORMAP, OP_CONST, OP_COS, OP_DIV,
+    OP_ELAPSED, OP_EQ, OP_EXP, OP_FALLBACK, OP_FIELD, OP_FILL_POSITION, OP_FLOOR, OP_GE, OP_GT, OP_HOVERED, OP_LE,
+    OP_LOG, OP_LT, OP_MAX, OP_MIN, OP_MISSING, OP_MOD, OP_MUL, OP_NE, OP_NEG, OP_NOT, OP_OR, OP_POINTER, OP_POSITION,
+    OP_POW, OP_REDUCE, OP_RELATED, OP_SCALE, OP_SELECT, OP_SELECTED, OP_SIN, OP_SQRT, OP_STORE, OP_STORE_CODE,
+    OP_STORE_COLOR, OP_STORE_FLAG, OP_STORE_POSITION, OP_SUB, OP_THEME, OP_ZOOM, PLACED, SELECT_OVER, VERTEX_ELEVATION,
+    VERTEX_FLAGS, VERTEX_POSITION,
 };
 use crate::expr::compile::Program;
 
@@ -112,10 +112,8 @@ pub(crate) fn glsl_row_words(kernel: &str) -> Option<u32> {
     kernel.lines().next()?.strip_prefix("// ROW_WORDS ")?.parse().ok()
 }
 
-/// The GLSL program of `template`, an entry translated ahead of time, completed by `appended`: an
-/// evaluation entry's kernel, or a draw entry's hooks (see [`super::hooks`]). Functions `main`
-/// never calls are left out. The translation keeps every function any kernel calls, and ANGLE
-/// passes uncalled functions on to the driver's compiler, which then takes longer.
+/// Links a row kernel to its pretranslated evaluator, pruning functions unreachable from `main`
+/// before the browser hands it to the graphics driver.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn linked(template: &str, appended: &str) -> String {
     let text = format!("{template}\n{appended}");
@@ -136,9 +134,6 @@ pub(crate) fn linked(template: &str, appended: &str) -> String {
             functions.entry(name).or_default().push(item);
         }
     }
-    // A helper latkit writes into a shader and a hook alike, such as a packing function, is kept once.
-    let mut defined: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
-    items.retain(|item| !(item.contains('{') && item.contains('}')) || defined.insert(item.trim()));
     let mut reached: hashbrown::HashSet<&str> = hashbrown::HashSet::from(["main"]);
     let mut next = vec!["main"];
     while let Some(name) = next.pop() {
@@ -324,7 +319,7 @@ fn channel(out: &mut String, program: &Program, index: usize, start: u32, end: u
         let popped = match op {
             OP_SELECT => 3,
             OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MIN | OP_MAX | OP_MOD | OP_POW | OP_LT | OP_LE | OP_GT | OP_GE
-            | OP_EQ | OP_NE | OP_AND | OP_OR | OP_FALLBACK | OP_STORE_POSITION => 2,
+            | OP_EQ | OP_NE | OP_AND | OP_OR | OP_BRIGHTNESS | OP_FALLBACK | OP_STORE_POSITION => 2,
             OP_NEG | OP_NOT | OP_ABS | OP_SQRT | OP_SIN | OP_COS | OP_FLOOR | OP_LOG | OP_EXP | OP_SCALE
             | OP_COLORMAP | OP_STORE | OP_STORE_COLOR | OP_STORE_CODE | OP_STORE_FLAG | OP_REDUCE => 1,
             _ => 0,
@@ -348,6 +343,7 @@ fn channel(out: &mut String, program: &Program, index: usize, start: u32, end: u
             | OP_EQ | OP_NE | OP_AND | OP_OR => Some(format!("k_bits({})", binary(op, &number(x), &number(y), syntax))),
             OP_SELECT if a == SELECT_OVER => Some(syntax.select(x, z, &format!("{} > 0.5", number(y)))),
             OP_SELECT => Some(syntax.select(z, y, &format!("{} > 0.5", number(x)))),
+            OP_BRIGHTNESS => Some(format!("k_brightness({x}, {})", number(y))),
             OP_FALLBACK => {
                 let missing = if a == 1 { format!("{x} == {MISSING_COLOR}u") } else { format!("k_missing_bits({x})") };
                 Some(syntax.select(x, y, &missing))

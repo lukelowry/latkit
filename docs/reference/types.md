@@ -1157,10 +1157,6 @@ The options every mark has.
 **`legend`**`?:` [`Legend`](#legend) `| null` [¶](#markoptions-legend){.headerlink}
 : A legend of the mark's colors: its title, or legend options.
 
-{#markoptions-shade .member}
-**`shade`**`?:` [`Shade`](#shade) `| null` [¶](#markoptions-shade){.headerlink}
-: WGSL that colors each pixel of the rows before it blends: its source and inputs. See [`Shade`](#shade).
-
 (strokeoptions)=
 
 ### `StrokeOptions`
@@ -1488,10 +1484,10 @@ areas, add a [`Lines`](#lines) mark of the same table. It draws their rings.
 ### `Marker`
 
 {.signature}
-`type Marker = 'ellipse' | 'rectangle' | 'rounded' | 'diamond' | 'block' | 'none' | { shape:` [`Shape`](#shape) `} | { block: { … } } | { gauge: { … } } | { pie: { … } } | { icon: { … } } | { symbol: { … } } | { wgsl: { … } }`
+`type Marker = 'ellipse' | 'rectangle' | 'rounded' | 'diamond' | 'block' | 'none' | { shape:` [`Shape`](#shape) `} | { block: { … } } | { gauge: { … } } | { pie: { … } } | { icon: { … } } | { symbol: { … } }`
 
 How a vertex is drawn: a shape's name, `"block"`, `"none"`, or
-`{ shape | block | gauge | pie | icon | symbol | wgsl: options }`. Defaults to an ellipse.
+`{ shape | block | gauge | pie | icon | symbol: options }`. Defaults to an ellipse.
 
 {#marker-shape .member}
 `{` **`shape`**`:` [`Shape`](#shape) `}` [¶](#marker-shape){.headerlink}
@@ -1567,26 +1563,6 @@ How a vertex is drawn: a shape's name, `"block"`, `"none"`, or
   : The stroke's width: a number in CSS pixels, or `{ units }` in position units. Without it, the
     path is filled.
 
-{#marker-wgsl .member}
-`{` **`wgsl`**`: { source: string; inputs?:` [`ExprInput`](#exprinput)`[] } }` [¶](#marker-wgsl){.headerlink}
-: A custom marker in WGSL. `source` defines `fn marker(f: MarkerFragment) -> MarkerColor`. It
-  reads the pixel's offset from the vertex in CSS pixels, y up, as `f.p`, half the marker's size
-  as `f.half`, the row's color as `f.color`, and up to eight `inputs` as `f.input[i]`. It returns
-  the pixel's straight color and its signed distance in CSS pixels from the outline, negative
-  inside, which glows and status rings follow. The color's alpha is the pixel's coverage: latkit
-  blends it as given and smooths no edge, so fade the outline over a pixel, as
-  `color.a * saturate(0.5 - distance / fwidth(distance))` does. The source may declare its own
-  functions, types, and constants. Of latkit's shader code, it sees only `MarkerFragment` and
-  `MarkerColor`. It compiles once, when a view first draws it.
-
-  {#marker-wgsl-source .member}
-  **`source`**`: string` [¶](#marker-wgsl-source){.headerlink}
-  : The WGSL source of the `marker` function.
-
-  {#marker-wgsl-inputs .member}
-  **`inputs`**`?:` [`ExprInput`](#exprinput)`[]` [¶](#marker-wgsl-inputs){.headerlink}
-  : Each row's inputs, at most eight.
-
 (shape)=
 
 ### `Shape`
@@ -1622,7 +1598,7 @@ A marker's outline.
 Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
 block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
 draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
-mark with a shade or with another marker.
+mark with an unsupported marker.
 
 {#glow-radius .member}
 **`radius`**`: number` [¶](#glow-radius){.headerlink}
@@ -1636,31 +1612,6 @@ mark with a shade or with another marker.
 {#glow-color .member}
 **`color`**`?:` [`Color`](#color) `| null` [¶](#glow-color){.headerlink}
 : Tint. When omitted, inherits the row's rendered color.
-
-(shade)=
-
-### `Shade`
-
-{.signature}
-`interface Shade`
-
-A mark's shade: WGSL that colors each pixel of its rows before it blends. `source` defines
-`fn shade(f: ShadeFragment) -> vec4f`, which returns the pixel's straight color. It reads the
-mark's color at the pixel as `f.color`, the pixel in CSS pixels from the view's top left as
-`f.px`, the pixel within its row's shape as `f.local`, the pointer as `f.pointer` (its `z` is 1
-while it is over the view), seconds since the view was created as `f.elapsed`, and up to eight
-`inputs` as `f.input[i]`. A shade that reads `f.elapsed` draws every frame, and one that reads
-`f.pointer` draws as the pointer moves. It changes color only: hits and picks follow the rows'
-shapes. The source may declare its own functions, types, and constants. Of latkit's shader code,
-it sees only `ShadeFragment`. It compiles once, when a view first draws it.
-
-{#shade-source .member}
-**`source`**`: string` [¶](#shade-source){.headerlink}
-: The WGSL source of the `shade` function.
-
-{#shade-inputs .member}
-**`inputs`**`?:` [`ExprInput`](#exprinput)`[]` [¶](#shade-inputs){.headerlink}
-: Each row's inputs, at most eight.
 
 (bitmap)=
 
@@ -1909,7 +1860,7 @@ View state of each row, such as whether it is selected.
 ### `CallNode`
 
 {.signature}
-`type CallNode = { neg: [`[`ExprInput`](#exprinput)`] } | { not: [`[`ExprInput`](#exprinput)`] } | { abs: [`[`ExprInput`](#exprinput)`] } | { sqrt: [`[`ExprInput`](#exprinput)`] } | { sin: [`[`ExprInput`](#exprinput)`] } | { cos: [`[`ExprInput`](#exprinput)`] } | { floor: [`[`ExprInput`](#exprinput)`] } | { ln: [`[`ExprInput`](#exprinput)`] } | { exp: [`[`ExprInput`](#exprinput)`] } | { add: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { sub: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { mul: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { div: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { rem: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { pow: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { min: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { max: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { lt: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { le: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { gt: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { ge: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { eq: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { ne: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { and: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { or: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { fallback: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { is: [field:` [`ExprInput`](#exprinput)`, text: string] } | { contains: [field:` [`ExprInput`](#exprinput)`, text: string] }`
+`type CallNode = { neg: [`[`ExprInput`](#exprinput)`] } | { not: [`[`ExprInput`](#exprinput)`] } | { abs: [`[`ExprInput`](#exprinput)`] } | { sqrt: [`[`ExprInput`](#exprinput)`] } | { sin: [`[`ExprInput`](#exprinput)`] } | { cos: [`[`ExprInput`](#exprinput)`] } | { floor: [`[`ExprInput`](#exprinput)`] } | { ln: [`[`ExprInput`](#exprinput)`] } | { exp: [`[`ExprInput`](#exprinput)`] } | { add: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { sub: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { mul: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { div: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { rem: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { brightness: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { pow: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { min: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { max: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { lt: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { le: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { gt: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { ge: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { eq: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { ne: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { and: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { or: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { fallback: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] } | { is: [field:` [`ExprInput`](#exprinput)`, text: string] } | { contains: [field:` [`ExprInput`](#exprinput)`, text: string] }`
 
 An operation, written as an object with one key: the operation's name, holding its arguments.
 For example `{ "add": ["$a", 1] }`. The second argument of `is` and `contains` is plain text,
@@ -1971,6 +1922,10 @@ not a field or a color.
 `{` **`rem`**`: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] }` [¶](#callnode-rem){.headerlink}
 : The remainder of the first value divided by the second, with the sign of the second: -1 and 3
   give 2.
+
+{#callnode-brightness .member}
+`{` **`brightness`**`: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] }` [¶](#callnode-brightness){.headerlink}
+: The color with RGB multiplied by the factor, clamped to 0..1, preserving alpha.
 
 {#callnode-pow .member}
 `{` **`pow`**`: [`[`ExprInput`](#exprinput)`,` [`ExprInput`](#exprinput)`] }` [¶](#callnode-pow){.headerlink}

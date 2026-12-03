@@ -171,8 +171,11 @@ export function heard<T>(listener: (value: T) => void, value: T): void {
  * meanwhile waits for the next event, one removed meanwhile is not called, and one that throws
  * leaves the rest called.
  */
-export function emit<T>(listeners: ReadonlySet<(value: T) => void>, value: T): void {
-  for (const listener of [...listeners]) {
+export function emit<T>(
+  listeners: Pick<ReadonlySet<(value: T) => void>, 'keys' | 'has'>,
+  value: T,
+): void {
+  for (const listener of [...listeners.keys()]) {
     if (listeners.has(listener)) heard(listener, value);
   }
 }
@@ -293,6 +296,16 @@ export async function bytesOf(
   }
   if (!stream) return { bytes: new TextEncoder().encode(JSON.stringify(source)), base: '' };
   return { bytes: await waited(collect(stream, due.signal), due, `reading ${what}`), base };
+}
+
+/** @internal Shares an in-flight or successful load. The next caller retries a failed attempt. */
+export function sharedLoad<T>(start: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () =>
+    (pending ??= start().catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    }));
 }
 
 /**

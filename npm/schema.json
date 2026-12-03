@@ -701,7 +701,7 @@
       "required": [
         "radius"
       ],
-      "description": "Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a\nblock, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot\ndraw is left out, and listed in the scene's failures: one with a radius out of range, or on a\nmark with a shade or with another marker."
+      "description": "Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a\nblock, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot\ndraw is left out, and listed in the scene's failures: one with a radius out of range, or on a\nmark with an unsupported marker."
     },
     "Expr": {
       "$ref": "#/$defs/ExprNode",
@@ -1469,6 +1469,29 @@
         {
           "type": "object",
           "properties": {
+            "brightness": {
+              "description": "The color with RGB multiplied by the factor, clamped to 0..1, preserving alpha.",
+              "type": "array",
+              "prefixItems": [
+                {
+                  "$ref": "#/$defs/Expr"
+                },
+                {
+                  "$ref": "#/$defs/Expr"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "brightness"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "pow": {
               "description": "The first value raised to the power of the second.",
               "type": "array",
@@ -2026,41 +2049,11 @@
                 "symbol"
               ],
               "additionalProperties": false
-            },
-            {
-              "description": "A custom marker in WGSL. `source` defines `fn marker(f: MarkerFragment) -> MarkerColor`. It\nreads the pixel's offset from the vertex in CSS pixels, y up, as `f.p`, half the marker's\nsize as `f.half`, the row's color as `f.color`, and up to eight `inputs` as `f.input[i]`. It\nreturns the pixel's straight color and its signed distance in CSS pixels from the outline,\nnegative inside, which glows and status rings follow. The color's alpha is the pixel's\ncoverage: latkit blends it as given and smooths no edge, so fade the outline over a pixel, as\n`color.a * saturate(0.5 - distance / fwidth(distance))` does. The source may declare its own\nfunctions, types, and constants. Of latkit's shader code, it sees only `MarkerFragment` and\n`MarkerColor`. It compiles once, when a view first draws it.",
-              "type": "object",
-              "properties": {
-                "wgsl": {
-                  "type": "object",
-                  "properties": {
-                    "source": {
-                      "description": "The WGSL source of the `marker` function.",
-                      "type": "string"
-                    },
-                    "inputs": {
-                      "description": "Each row's inputs, at most eight.",
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/$defs/Expr"
-                      }
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "source"
-                  ]
-                }
-              },
-              "required": [
-                "wgsl"
-              ],
-              "additionalProperties": false
             }
           ]
         }
       ],
-      "description": "How a vertex is drawn: a shape's name, `\"block\"`, `\"none\"`, or\n`{ shape | block | gauge | pie | icon | symbol | wgsl: options }`. Defaults to an ellipse."
+      "description": "How a vertex is drawn: a shape's name, `\"block\"`, `\"none\"`, or\n`{ shape | block | gauge | pie | icon | symbol: options }`. Defaults to an ellipse."
     },
     "Shape": {
       "oneOf": [
@@ -2334,27 +2327,6 @@
         }
       ],
       "description": "A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows\na ticked bar of the colormap across its domain, a cell for each category, or a swatch beside\neach name in the colormap's `categories`. The mark's `color` must map through a colormap with a\nfixed domain or named categories. In a conditional, `otherwise` is searched before the cases.\n\nOn the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.\n\n```\n# use latkit::{Colormap, Legend, Place, Vertices, field};\nlet voltage = field(\"vm\").colormap(Colormap::BALANCE).domain(0.95..=1.05);\nlet buses = Vertices::of(\"grid\", \"Bus\").color(voltage).legend(Legend::new(\"Voltage\").unit(\" pu\").place(Place::Right));\n```"
-    },
-    "Shade": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "source": {
-          "type": "string",
-          "description": "The WGSL source of the `shade` function."
-        },
-        "inputs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Expr"
-          },
-          "description": "Each row's inputs, at most eight."
-        }
-      },
-      "required": [
-        "source"
-      ],
-      "description": "A mark's shade: WGSL that colors each pixel of its rows before it blends. `source` defines\n`fn shade(f: ShadeFragment) -> vec4f`, which returns the pixel's straight color. It reads the\nmark's color at the pixel as `f.color`, the pixel in CSS pixels from the view's top left as\n`f.px`, the pixel within its row's shape as `f.local`, the pointer as `f.pointer` (its `z` is 1\nwhile it is over the view), seconds since the view was created as `f.elapsed`, and up to eight\n`inputs` as `f.input[i]`. A shade that reads `f.elapsed` draws every frame, and one that reads\n`f.pointer` draws as the pointer moves. It changes color only: hits and picks follow the rows'\nshapes. The source may declare its own functions, types, and constants. Of latkit's shader code,\nit sees only `ShadeFragment`. It compiles once, when a view first draws it.\n\n```\n# use latkit::{Edges, Shade, field};\n// Lines brighten near the pointer.\nlet spotlight = Shade::new(\n    \"fn shade(f: ShadeFragment) -> vec4f {\n        let near = (1.0 - smoothstep(0.0, 200.0, distance(f.px, f.pointer.xy))) * f.pointer.z;\n        return vec4f(mix(f.color.rgb, vec3f(1.0, 0.8, 0.4), 0.6 * near), f.color.a);\n    }\",\n);\nlet lines = Edges::of(\"grid\", \"Line\").ends(\"from\", \"to\").shade(spotlight);\n```"
     },
     "Theme": {
       "anyOf": [
@@ -2790,17 +2762,6 @@
             }
           ],
           "description": "A legend of the mark's colors: its title, or legend options."
-        },
-        "shade": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Shade"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "WGSL that colors each pixel of the rows before it blends: its source and inputs. See\n[`Shade`](crate::Shade)."
         }
       }
     },

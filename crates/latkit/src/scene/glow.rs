@@ -5,7 +5,7 @@ use crate::{Color, Error, Expr, Result};
 /// Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
 /// block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
 /// draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
-/// mark with a shade or with another marker.
+/// mark with an unsupported marker.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Glow {

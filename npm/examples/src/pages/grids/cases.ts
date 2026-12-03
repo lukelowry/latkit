@@ -94,8 +94,10 @@ export function readCase(id: string, buffer: ArrayBuffer, downloaded = buffer.by
   if (c.simulation) {
     const { frames, dt, speeds } = c.simulation;
     patch.axis('time', 's');
-    for (let f = 0; f < frames; f++)
-      patch.append('Machine', f * dt, { speed: speeds.subarray(f * machines, (f + 1) * machines) });
+    if (frames) {
+      const at = Float64Array.from({ length: frames }, (_, f) => f * dt);
+      patch.append('Machine', at, { speed: speeds.subarray(0, frames * machines) });
+    }
     simulation = {
       ...c.simulation,
       ...(fault

@@ -207,16 +207,8 @@ const ICONS: Bitmap[] = [
   { size: [2, 2], rgba: Array.from({ length: 4 }, () => [60, 90, 220, 255]).flat() },
 ];
 
-/** A custom marker: a disc shaded from the row's color toward orange by its first input. `tint`
- * changes the source, so a new one compiles. */
-const custom = (tint: number) =>
-  `fn marker(f: MarkerFragment) -> MarkerColor {
-  let shade = mix(f.color.rgb, vec3f(1.0, ${tint.toFixed(2)}, 0.2), f.input[0]);
-  return MarkerColor(vec4f(shade, f.color.a), length(f.p) - min(f.half.x, f.half.y));
-}`;
-
 /** Dataset `m`'s rows as every kind of marker, one table each. */
-const markers = (tint: number): Scene => {
+const markers = (brightness: number): Scene => {
   const at = { position: ['$x', '$y'] as [string, string], radius: 5 };
   return {
     space: 'plane',
@@ -240,9 +232,10 @@ const markers = (tint: number): Scene => {
         marker: { icon: { images: ICONS, index: field('v').gt(0.5) } },
       },
       {
-        vertices: ['m', 'Custom'],
+        vertices: ['m', 'Symbol'],
         ...at,
-        marker: { wgsl: { source: custom(tint), inputs: ['$v'] } },
+        marker: { symbol: { paths: ['M0 -1 L1 1 L-1 1 Z'], index: 0 } },
+        color: field('v').colormap('viridis').domain(0, 1).brightness(brightness),
       },
     ],
   };
@@ -628,8 +621,7 @@ export const scenarios: Record<string, Scenario> = {
     phases: [],
   },
   'start markers': {
-    about:
-      'a first visit to every kind of marker: the custom marker translated and all compiled cold',
+    about: 'a first visit to every kind of marker: all built-in pipelines compiled cold',
     unit: 'rows',
     sizes: [1e4],
     cold: true,
@@ -712,17 +704,17 @@ export const scenarios: Record<string, Scenario> = {
     phases: [pan(), one('g', 'Bus', 'load'), every('g', 'Bus', 'load'), ...pick()],
   },
   markers: {
-    about: 'shapes, gauges, pies, icons, and a custom WGSL marker, a fifth of the rows each',
+    about: 'shapes, gauges, pies, icons, and a vector symbol, a fifth of the rows each',
     unit: 'rows',
     sizes: REGIMES,
     build: (n) => ({ scene: markers(0.6), data: { m: make.markers(n) } }),
     phases: [
       pan(),
-      one('m', 'Custom', 'v'),
-      // Another custom marker source translates and compiles its pipelines again.
+      one('m', 'Symbol', 'v'),
+      // Changing the symbol brightness updates a constant in its color expression.
       restyle(markers(0.3)),
       ...pick(),
-      ...['Shape', 'Gauge', 'Pie', 'Icon', 'Custom'].map((table) => alone(markers(0.3), table)),
+      ...['Shape', 'Gauge', 'Pie', 'Icon', 'Symbol'].map((table) => alone(markers(0.3), table)),
     ],
   },
   comets: {

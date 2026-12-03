@@ -29,6 +29,8 @@
   </head>
   <body>
     <main></main>
-    <script type="module" src="/page/main.ts"></script>
+    <script type="module">
+      if (!new URLSearchParams(location.search).has('live')) await import('/page/main.ts');
+    </script>
   </body>
 </html>

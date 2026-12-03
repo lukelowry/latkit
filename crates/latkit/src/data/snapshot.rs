@@ -214,19 +214,28 @@ impl Snapshot {
     /// not sampled.
     pub(crate) fn sampled(&mut self, table: &str, field: &str, change: impl FnOnce(&mut Samples) -> bool) -> bool {
         let Ok(i) = self.0.position(table) else { return false };
-        let mut samples = match self.0.tables[i].field_named(field) {
-            None => Samples::default(),
-            Some(Field::Sampled(samples, _)) => samples.clone(),
-            Some(_) => return false,
+        let fields = &self.0.tables[i].fields;
+        let slot = fields.binary_search_by(|(name, _)| name.as_str().cmp(field));
+        let mut samples = match slot {
+            Err(_) => Samples::default(),
+            Ok(j) => match &fields[j].1 {
+                Field::Sampled(s, _) => s.clone(),
+                _ => return false,
+            },
         };
         if !change(&mut samples) {
             return false;
         }
-        let mut next = (*self.0).clone();
-        next.tables[i].insert(field.into(), Field::Sampled(samples, Version::next()));
-        next.schema = next.signature();
+        let next = Arc::make_mut(&mut self.0);
+        let sampled = Field::Sampled(samples, Version::next());
+        match slot {
+            Ok(j) => next.tables[i].fields[j].1 = sampled,
+            Err(j) => {
+                next.tables[i].fields.insert(j, (field.into(), sampled));
+                next.schema = next.signature();
+            }
+        }
         next.version = Version::next();
-        self.0 = Arc::new(next);
         true
     }
 }

@@ -4,6 +4,7 @@
  * latkit: columnar data drawn with WebGL2.
  *
  * Scenes, expressions, patches, and the colormap catalog are plain data and need no WebAssembly.
+ * Archive-only producers can call `load({ rendering: false, jobs })` with a jobs asset.
  * Datasets, views, pictures, and `colormapCss` do, so call `await load()` first. Every `Handle`
  * works with `using`. The references above let the browser types latkit uses (canvases, `Blob`,
  * `Response`, `WebAssembly.Module`) and `Symbol.dispose` typecheck under any `lib` setting, in
@@ -14,9 +15,10 @@ export type * from './outputs.js';
 export {
   LiveTiles,
   TileWriter,
-  type LiveAppend,
+  type LiveFrames,
   type LiveCursor,
   type LivePublished,
+  type LiveSelection,
   type LiveTilesOptions,
   type LiveUpdate,
   type TileStore,

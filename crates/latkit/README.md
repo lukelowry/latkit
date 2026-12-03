@@ -26,7 +26,7 @@ fn main() -> Result<(), latkit::Error> {
 | `gpu` (default)            | Scenes, views, picking, layouts, and rendering to wgpu targets.                                  |
 | `native`                   | System fonts, files, background jobs, and H.264 encoding on Windows.                             |
 | `web`                      | Browser rendering with WebGL2 on `wasm32-unknown-unknown`.                                       |
-| `wgsl`                     | An in-browser WGSL compiler for custom shaders. Adds about 1 MB to the WebAssembly build.        |
+| `wgsl`                     | Accept WGSL modules on the low-level WebGL2 device. Adds about 1 MB to the WebAssembly build.    |
 
 Use `cargo add latkit --no-default-features` for data processing alone.
 For the binary layout, see the [LATK format specification](https://latkit.readthedocs.io/en/latest/formats.html#bytes).

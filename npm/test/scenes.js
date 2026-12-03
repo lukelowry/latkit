@@ -1,6 +1,6 @@
 // @ts-check
 // Scenes in their JSON form, checked twice: TypeScript checks them against `Scene`, and latkit's
-// `tests/scenes.rs` decodes each one. The array below must stay JSON.
+// `tests/contracts/scenes.rs` decodes each one. The array below must stay JSON.
 
 /** @type {import('../src/inputs.js').Scene[]} */
 export default [
@@ -33,7 +33,7 @@ export default [
     "marks": [
       {
         "vertices": ["grid", "Bus"],
-        "color": { "colormap": "viridis", "value": "$vm", "domain": [0.95, 1.05] },
+        "color": { "brightness": [{ "colormap": "viridis", "value": "$vm", "domain": [0.95, 1.05] }, 0.8] },
         "legend": { "title": "Voltage", "unit": " pu", "place": "right" }
       },
       { "vertices": ["grid", "Plant"], "color": { "colormap": "tab10", "value": "$kind" }, "legend": "Kind" }
@@ -116,7 +116,6 @@ export default [
       },
       { "vertices": ["grid", "Plant"], "marker": { "pie": { "slices": ["$coal", "$gas"], "colors": ["#333333", "#88aaff"], "hole": 0.4 } } },
       { "vertices": ["grid", "Icon"], "marker": { "icon": { "images": [{ "size": [1, 1], "rgba": [255, 0, 0, 255] }], "index": 0 } } },
-      { "vertices": ["grid", "Custom"], "marker": { "wgsl": { "source": "fn marker(f: MarkerFragment) -> MarkerColor { return MarkerColor(f.color, 0.0); }", "inputs": ["$load"] } } },
       { "edges": ["grid", "Branch"], "ends": ["from", "to"] }
     ],
     "theme": { "edge": { "parallel": { "gap": 4, "converge": "fan" } }, "text": { "halo": 2 }, "flow": { "spacing": { "units": 40 }, "length": { "units": 12 } } }

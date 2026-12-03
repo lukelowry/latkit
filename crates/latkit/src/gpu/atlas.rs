@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn gpu_distance_fields_match_the_exact_field() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         // A soft disc, a hairline of half coverage, a faint speck, and an odd width.
         let (width, height) = (41, 26);
         let mut coverage = vec![0_u8; width * height];
@@ -522,7 +522,7 @@ mod tests {
                 }
             }
         }
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let counting = Counting(std::sync::atomic::AtomicU32::new(0));
         let rasters = || counting.0.load(std::sync::atomic::Ordering::Relaxed);
         let host: Option<&dyn Host> = Some(&counting);

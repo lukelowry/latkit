@@ -131,7 +131,7 @@ impl View {
         inner.begin_frame(self.id, device, queue);
         self.settle_labels(&mut inner);
         self.derive(&mut inner);
-        self.tell_failures(&mut inner);
+        self.tell_failures();
         self.answer_arranging();
         self.stream(&mut inner);
         let fresh = self.lay_out(encoder, &mut inner);
@@ -467,22 +467,8 @@ impl View {
 
     /// Reports the failures when they changed. Runs after the frame takes the latest data versions,
     /// so a dataset filled between frames reports nothing about the version before. Failures change
-    /// only with the scene, the data, a hook's check, or a tile fetch, so most frames only compare
-    /// each mark's with what it last reported. A mark whose hook does not compile draws nothing, and
-    /// says why.
-    fn tell_failures(&mut self, inner: &mut Inner) {
-        inner.pipelines.check_hooked();
-        for shown in self.marks.iter_mut().filter(|shown| !shown.twin) {
-            let hooks = shown.mark.hooks();
-            if hooks.is_empty() {
-                continue;
-            }
-            if let Some(failure) = inner.pipelines.hooks_failure(&hooks)
-                && !shown.failures.contains(failure)
-            {
-                shown.failures.push(failure.clone());
-            }
-        }
+    /// only with the scene, the data, or a tile fetch.
+    fn tell_failures(&mut self) {
         let due = std::mem::take(&mut self.scene_failures_due)
             | self.derived.tiles.take_failures_due()
             | self.marks.iter().any(|m| m.failures != m.told);
@@ -682,7 +668,7 @@ impl View {
 
     /// What marks read of sampled fields, for time tiles to fetch: the plot window, its pixel
     /// columns, and the most entries a trace holds, the coordinate shown, and each field a mark's
-    /// program reads, with whether a line traces it. A line not compiled yet, as before its dataset
+    /// program reads, and how its marks use it. A line not compiled yet, as before its dataset
     /// arrives, reads the field it traces. The marks of a scene set since count too, so tiles given
     /// with it load what it draws.
     fn reading(&self) -> crate::tiles::Reading {
@@ -695,16 +681,28 @@ impl View {
                 if let crate::Mark::Lines(lines) = &shown.mark
                     && let Some(field) = lines.trace.as_ref().and_then(|trace| trace.field())
                 {
-                    fields.push((style.data.clone(), style.table.clone(), field.clone(), true));
+                    fields.push((
+                        style.data.clone(),
+                        style.table.clone(),
+                        field.clone(),
+                        crate::tiles::FieldReads::TRACE,
+                    ));
                 }
                 continue;
             };
-            for column in compiled.program.columns.iter().filter(|c| !c.derived) {
+            for (i, column) in compiled.program.columns.iter().enumerate().filter(|(_, c)| !c.derived) {
                 let (data, table) = column.from.clone().unwrap_or_else(|| (style.data.clone(), style.table.clone()));
-                fields.push((data, table, column.name.clone(), column.trace));
+                let reads = crate::tiles::FieldReads {
+                    trace: column.trace,
+                    sample: !column.trace,
+                    history: compiled.program.histories.iter().any(|&(_, c)| c as usize == i),
+                };
+                fields.push((data, table, column.name.clone(), reads));
             }
         }
-        crate::tiles::Reading { across, columns, most, at: self.at, fields }
+        let mut reading = crate::tiles::Reading { across, columns, most, at: self.at, fields };
+        reading.group_fields();
+        reading
     }
 
     /// Syncs every mark's columns to its data and, for a paged table, to its latest drawing. Column
@@ -959,9 +957,18 @@ fn history(
     }
     seen.retain(|(c, _)| *c != constant);
     seen.push((constant, version));
+    if let Some((_, domain)) = samples.recorded {
+        return domain;
+    }
+    let frames = samples.start()..samples.end();
+    if samples.contains_run(&crate::data::Run { level: 0, entries: frames.clone() }) {
+        let extent = samples.value_extent(frames);
+        if extent.iter().all(|v| v.is_finite()) {
+            return Some(extent);
+        }
+    }
     let envelope = table.envelope(field, samples.span()?, 1, None).ok()?;
-    let finite = |values: &[f32]| values.iter().copied().filter(|v| v.is_finite()).collect::<Vec<_>>();
-    let least = finite(&envelope.least).into_iter().reduce(f32::min)?;
-    let most = finite(&envelope.greatest).into_iter().reduce(f32::max)?;
+    let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
+    let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
     Some([least, most])
 }

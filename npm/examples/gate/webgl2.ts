@@ -1,8 +1,7 @@
 /** Compiles the generated GLSL ES 3.00 raster shaders in WebGL2 with WebGPU disabled, then
  * executes integer scans against a CPU reference. This checks the actual translated source,
  * including unsigned overflow, tails, recursive totals, and exact 32-bit texture reads. */
-import fs from 'node:fs';
-import path from 'node:path';
+import { readShaders, type Stage } from './shaders.ts';
 import { deadline, launch, STEP } from './browser.ts';
 
 interface Binding {
@@ -10,40 +9,40 @@ interface Binding {
   group: number;
   binding: number;
 }
-interface Entry {
-  file: string;
-  entry: string;
-  stage: 'Vertex' | 'Fragment';
+interface Entry extends Stage {
+  label: string;
   textures: Binding[];
   uniforms: Binding[];
-  code: string;
 }
+
+function bindings(module: string, stage: Stage): Entry {
+  const textures: Binding[] = [];
+  const uniforms: Binding[] = [];
+  for (const match of stage.code.matchAll(/^\/\/@(\w+) (\w+) (\d+) (\d+)(?: \d+ \d+)?$/gm)) {
+    const [, kind, name, group, binding] = match;
+    (kind === 'uniform' ? uniforms : textures).push({
+      name: name!,
+      group: Number(group),
+      binding: Number(binding),
+    });
+  }
+  return { ...stage, label: `${module} ${stage.entry}`, textures, uniforms };
+}
+
 const directory = process.argv[2];
 if (!directory) throw new Error('Usage: node gate/webgl2.ts <generated shader directory>');
-const modules: Record<string, Entry[]> = {};
-const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'shaders.json'), 'utf8')) as {
-  file: string;
-}[];
+const { modules: all, dimensions } = readShaders(directory);
 const filter = process.argv.find((arg) => arg.startsWith('--filter='))?.slice('--filter='.length);
 const integer = process.argv.includes('--integer');
-for (const file of manifest
-  .map(({ file }) => file + '.glsl.json')
-  .filter((name) => !filter || name.includes(filter))
-  .filter((name) => !integer || /^raster\.(words|order)\./.test(name))) {
-  const entries = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8')) as Entry[];
-  modules[file] = entries.map((entry) => ({
-    ...entry,
-    code: fs.readFileSync(path.join(directory, entry.file), 'utf8'),
-  }));
-}
+const modules = Object.fromEntries(
+  all
+    .filter(
+      ({ name }) =>
+        (!filter || name.includes(filter)) && (!integer || /^raster\.(words|order)\./.test(name)),
+    )
+    .map(({ name, stages }) => [name, stages.map((stage) => bindings(name, stage))] as const),
+);
 if (!Object.keys(modules).length) throw new Error('No translated WebGL2 shaders found');
-const constants = fs.readFileSync(path.join(directory, 'shaders.rs'), 'utf8');
-const dimension = (name: string) => {
-  const value = constants.match(new RegExp(`const ${name}: u32 = (0x[0-9a-f]+);`))?.[1];
-  if (!value) throw new Error(`Missing generated ${name}`);
-  return Number(value);
-};
-const dimensions = [dimension('WORD_WIDTH'), dimension('WORD_HEIGHT')];
 // SwiftShader (`--software`, and always on Linux) draws each of the sort's points on the CPU, about
 // 8 ms per thousand. Sorting enough records to cross a texture layer would take minutes there, so
 // only a GPU sorts that many. The native radix test sorts them too.
@@ -69,7 +68,7 @@ try {
           context.shaderSource(shader, entry.code);
           context.compileShader(shader);
           if (!context.getShaderParameter(shader, context.COMPILE_STATUS))
-            throw new Error(`${entry.file}: ${context.getShaderInfoLog(shader)}`);
+            throw new Error(`${entry.label}: ${context.getShaderInfoLog(shader)}`);
           return shader;
         };
         for (const [name, entries] of Object.entries(modules)) {
@@ -78,14 +77,14 @@ try {
           const vs = compile(vertex);
           for (const entry of entries.filter((entry) => entry.stage === 'Fragment')) {
             const started = performance.now();
-            console.log(`Compiling ${entry.file}`);
+            console.log(`Compiling ${entry.label}`);
             const fs = compile(entry);
             const program = gl.createProgram()!;
             gl.attachShader(program, vs);
             gl.attachShader(program, fs);
             gl.linkProgram(program);
             if (!gl.getProgramParameter(program, gl.LINK_STATUS))
-              throw new Error(`${entry.file}: ${gl.getProgramInfoLog(program)}`);
+              throw new Error(`${entry.label}: ${gl.getProgramInfoLog(program)}`);
             gl.useProgram(program);
             const locations = (bindings: Binding[]) =>
               [...new Set(bindings.map((b) => `${b.group}:${b.binding}`))].sort();
@@ -114,14 +113,13 @@ try {
               steps.set(program, Math.max(steps.get(program) ?? 0, size));
             }
             programs.set(`${name}:${entry.entry}`, program);
-            console.log(`Compiled ${entry.file} in ${(performance.now() - started).toFixed(1)}ms`);
+            console.log(`Compiled ${entry.label} in ${(performance.now() - started).toFixed(1)}ms`);
             gl.deleteShader(fs);
           }
           gl.deleteShader(vs);
         }
-        if (!programs.has('raster.words.main.wgsl.glsl.json:scan'))
-          return { programs: programs.size };
-        const [WIDTH, HEIGHT] = dimensions as [number, number];
+        if (!programs.has('raster.words.main:scan')) return { programs: programs.size };
+        const [WIDTH, HEIGHT] = dimensions;
         const ROW = WIDTH * 4,
           LAYER = ROW * HEIGHT;
         interface Words {
@@ -180,7 +178,7 @@ try {
         gl.bindBuffer(gl.UNIFORM_BUFFER, uniform);
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, uniform);
         gl.enable(gl.SCISSOR_TEST);
-        const group = 'raster.words.main.wgsl.glsl.json';
+        const group = 'raster.words.main';
         function run(
           entry: string,
           source: Words,
@@ -193,9 +191,9 @@ try {
           if (source.texture === output.texture || other.texture === output.texture)
             throw new Error('sample/attachment alias');
           const module = ['histogram', 'by_digit', 'rank'].includes(entry)
-            ? 'raster.order.main.wgsl.glsl.json'
+            ? 'raster.order.main'
             : entry === 'scatter'
-              ? 'raster.order.scatter.wgsl.glsl.json'
+              ? 'raster.order.scatter'
               : group;
           const program = programs.get(`${module}:${entry}`);
           if (!program) throw new Error(`Missing ${entry}`);

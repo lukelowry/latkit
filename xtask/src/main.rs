@@ -6,12 +6,12 @@
 //!   - `format`: Prettier over every file. CI's `format` job has no Rust toolchain, so it runs
 //!     `pnpm format:check` itself.
 //!   - `rust`: formats, lints, tests (with GPU tests required), documents, and packages the crates.
-//!     Lints the native build with every feature, and the npm package's browser build.
+//!     Lints the native build with every feature.
 //!   - `native-cli`: tests the CLI's native code, which CI runs on Windows, and on macOS when it
 //!     changes.
-//!   - `npm`: builds the npm package as a release does and holds its WebAssembly to its size
-//!     budget, then lints, documents, type-checks, and tests it, and runs the browser gate over
-//!     that build. The release runs `package` and `package-test`.
+//!   - `npm`: lints the browser crates, builds the npm package as a release does and holds its WebAssembly to its size
+//!     budget, then lints, documents, type-checks, and tests it. Local `check` also runs the
+//!     browser gate over that build.
 //! - `browser`: the browser gate (`npm/examples/gate/gate.ts`) over a fresh `wasm --dev`. Checks
 //!   that every shader variant's pipelines compile in Chrome within budget, and that every example
 //!   page draws and responds to the pointer without errors or missed frames. On `SwiftShader`,
@@ -24,15 +24,16 @@
 //!   CPU and GPU time per frame, and exact work, and judges them against their allowed growth with
 //!   size, the committed work, and this machine's times. A lost device stops the sweep. `--quick`
 //!   visits each scenario once at its smallest size. See `benchmark/run.ts`.
-//! - `wasm [--dev]`: builds `latkit-js` and the modules a page loads on demand (`latkit-jobs`,
-//!   `latkit-wgsl`), binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
+//! - `wasm [--dev]`: builds `latkit-js` and the on-demand worker module `latkit-jobs`,
+//!   binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
 //!   the npm wrapper. `--dev` builds faster, without link-time optimization.
 //! - `bindgen-version`: prints the `wasm-bindgen` version in `Cargo.lock`. CI installs that version
 //!   of the CLI.
 //! - `version`: sets the crates' version to the npm package's, as changesets set it.
 //! - `package`: builds an isolated, optimized npm tarball, the one `pnpm release` publishes, and
 //!   reports its sizes and hashes.
-//! - `package-test`: installs the latest tarball into a consumer and verifies it in Chrome.
+//! - `package-test`: installs the tarball offline, checks its types and Node API, and bundles the consumer.
+//! - `package-browser`: draws the bundled consumer from `package-test` in a local browser.
 //! - `release`: runs `npm/release.mjs`, which verifies or publishes each artifact, then tags the
 //!   release.
 //! - `examples [--open]`: `wasm --dev`, then serves the example suite at <http://127.0.0.1:5200>.
@@ -48,19 +49,20 @@ fn main() -> ExitCode {
         "check" => check(),
         "ci" => ci(&std::env::args().nth(2).unwrap_or_default()),
         "browser" => browser(),
-        "bench" => wasm(false).and_then(|_| {
+        "bench" => build_wasm(false, "npm", ShaderGate::Skip).and_then(|_| {
             let flags: Vec<String> = std::env::args().skip(2).collect();
             let mut args = vec!["benchmark/run.ts"];
             args.extend(flags.iter().map(String::as_str));
             run("node", &args)
         }),
-        "wasm" => wasm(dev).map(drop),
+        "wasm" => build_wasm(dev, "npm", ShaderGate::Skip).map(drop),
         "bindgen-version" => bindgen_version().map(|version| println!("{version}")),
         "version" => version(),
         "package" => package(),
         "package-test" => package_test(),
+        "package-browser" => run("node", &["npm/examples/gate/package.ts"]),
         "release" => run("node", &["npm/release.mjs"]),
-        "examples" => wasm(true).and_then(|_| {
+        "examples" => build_wasm(true, "npm", ShaderGate::Skip).and_then(|_| {
             let mut vite = vec!["--dir", "npm/examples", "exec", "vite"];
             if std::env::args().any(|a| a == "--open") {
                 vite.push("--open");
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|bindgen-version|version|package|package-test|release|examples [--open]>"
+                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|bindgen-version|version|package|package-test|package-browser|release|examples [--open]>"
             );
             return ExitCode::FAILURE;
         }
@@ -112,12 +114,12 @@ fn pnpm(args: &[&str]) -> Result {
 /// The jobs of `.github/workflows/ci.yml` that `ci` runs the steps of, in its order.
 const JOBS: [&str; 4] = ["format", "rust", "native-cli", "npm"];
 
-/// Runs every CI job's steps in CI's order.
+/// Runs the CI checks, then uses the same npm build for the local browser checks.
 fn check() -> Result {
-    for job in JOBS {
-        ci(job)?;
-    }
-    Ok(())
+    ci("format")?;
+    rust()?;
+    native_cli()?;
+    browser_gate(&npm_checks(ShaderGate::Generate)?)
 }
 
 /// Runs the steps of CI job `job`.
@@ -126,7 +128,7 @@ fn ci(job: &str) -> Result {
         "format" => pnpm(&["format:check"]),
         "rust" => rust(),
         "native-cli" => native_cli(),
-        "npm" => npm(),
+        "npm" => npm_checks(ShaderGate::Skip).map(drop),
         _ => Err(format!("no CI job {job:?}; the jobs are {}", JOBS.join(", "))),
     }
 }
@@ -134,21 +136,15 @@ fn ci(job: &str) -> Result {
 fn rust() -> Result {
     // Lavapipe, CI's Vulkan on the CPU, crashed with tests' devices working on several threads at
     // once, so the tests run one at a time.
-    let gpu = [("LATKIT_REQUIRE_GPU", "1"), ("RUST_TEST_THREADS", "1")];
     cargo(&["fmt", "--all", "--check"])?;
     cargo(&["clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"])?;
     cargo(&["check", "--locked", "-p", "latkit", "--no-default-features"])?;
-    // The npm package's browser build, which the native lint does not compile.
-    let browser = ["-p", "latkit-js", "-p", "latkit-jobs", "-p", "latkit-wgsl", "--target", "wasm32-unknown-unknown"];
-    cargo(&[&["clippy", "--locked"][..], &browser, &["--", "-D", "warnings"]].concat())?;
-    run_with(env!("CARGO"), &["test", "--locked", "--workspace"], &gpu)?;
+    cargo(&["test", "--locked", "--workspace", "--", "--test-threads=1"])?;
     run_with(
         env!("CARGO"),
         &["doc", "--locked", "-p", "latkit", "--no-deps", "--all-features"],
         &[("RUSTDOCFLAGS", "-D warnings")],
     )?;
-    // The published package builds from its own files. The wasm clippy above builds the browser
-    // target.
     let mut package = vec!["package", "--locked", "-p", "latkit"];
     // CI's tree is clean. Locally, package uncommitted work as is.
     if std::env::var_os("CI").is_none() {
@@ -158,43 +154,39 @@ fn rust() -> Result {
 }
 
 fn native_cli() -> Result {
-    // One run, so latkit builds once per platform.
-    cargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "latkit",
-        "-p",
-        "latkit-cli",
-        "--features",
-        "latkit/native",
-        "--lib",
-        "--bins",
-        "--test",
-        "validation",
-        "--test",
-        "cli",
-    ])
+    // Both runs resolve the same native crates and features. The host tests need no rendering adapter.
+    let native = ["test", "--locked", "-p", "latkit", "-p", "latkit-cli", "--features", "latkit/native"];
+    cargo(&[&native[..], &["--lib", "host::"]].concat())?;
+    cargo(&[&native[..], &["--bins", "--test", "contracts", "--test", "cli", "--", "--skip", "renderer::"]].concat())
 }
 
-fn npm() -> Result {
+const BROWSER_CRATES: &[&str] = &["-p", "latkit-js", "-p", "latkit-jobs", "--target", "wasm32-unknown-unknown"];
+
+#[derive(Clone, Copy)]
+enum ShaderGate {
+    Skip,
+    Generate,
+}
+
+fn npm_checks(gate: ShaderGate) -> Result<String> {
+    cargo(&[&["clippy", "--locked"][..], BROWSER_CRATES, &["--", "-D", "warnings"]].concat())?;
     // The release build. Its size is checked here, so growth shows before a release. The release
     // packs the tarball and tests it in a consumer, once.
-    let shaders = wasm(false)?;
+    let shaders = build_wasm(false, "npm", gate)?;
     run("node", &["npm/build.mjs", "budget", "npm"])?;
     pnpm(&["lint"])?;
     run("node", &["npm/docs.mjs", "--check"])?;
     pnpm(&["typecheck"])?;
     pnpm(&["test"])?;
-    browser_gate(&shaders)
+    Ok(shaders)
 }
 
 /// Builds the wasm package, then runs the browser gate over the shaders the build linked.
 fn browser() -> Result {
-    browser_gate(&wasm(true)?)
+    browser_gate(&build_wasm(true, "npm", ShaderGate::Generate)?)
 }
 
-/// Runs the browser gate over the linked shaders and `shaders.json` in `shaders`, then checks WebGL2
+/// Runs the browser gate over the reference programs in `shaders`, then checks WebGL2
 /// itself: the integer scans and sorts against a CPU reference, the package's views, exports, and
 /// recovery, and the WebGL2 device through the Rust API.
 fn browser_gate(shaders: &str) -> Result {
@@ -204,32 +196,21 @@ fn browser_gate(shaders: &str) -> Result {
     run("node", &["npm/examples/gate/webgl2-driver.ts"])
 }
 
-fn wasm(dev: bool) -> Result<String> {
-    build_wasm(dev, "npm")
-}
-
-/// Builds the wasm package into `output`: latkit, the jobs its workers run, and the WGSL translator
-/// a page loads when it draws a custom marker. Returns where latkit's build script wrote the linked
-/// shaders and `shaders.json`, which the browser gate reads.
-fn build_wasm(dev: bool, output: &str) -> Result<String> {
+/// Builds the npm modules and wrapper. Returns Cargo's output directory; local gate builds
+/// also write the complete reference programs there.
+fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
     let profile = if dev { "wasm-dev" } else { "wasm" };
-    let args = [
-        "build",
-        "--locked",
-        "-p",
-        "latkit-js",
-        "-p",
-        "latkit-jobs",
-        "-p",
-        "latkit-wgsl",
-        "--profile",
-        profile,
-        "--target",
-        "wasm32-unknown-unknown",
-    ];
+    let args = [&["build", "--locked"][..], BROWSER_CRATES, &["--profile", profile]].concat();
     eprintln!("$ cargo {}", args.join(" "));
     let built = Command::new(env!("CARGO"))
         .args(args)
+        .env(
+            "LATKIT_SHADER_GATE",
+            match gate {
+                ShaderGate::Skip => "0",
+                ShaderGate::Generate => "1",
+            },
+        )
         .arg("--message-format=json-render-diagnostics")
         .current_dir(root())
         .stderr(Stdio::inherit())
@@ -257,8 +238,7 @@ fn build_wasm(dev: bool, output: &str) -> Result<String> {
         ));
     }
     let pkg = format!("{output}/pkg");
-    for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs"), ("latkit_wgsl", "latkit_wgsl")]
-    {
+    for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs")] {
         let wasm = format!("target/wasm32-unknown-unknown/{profile}/{crate_name}.wasm");
         run("wasm-bindgen", &[wasm.as_str(), "--target", "web", "--weak-refs", "--out-dir", &pkg, "--out-name", name])?;
     }
@@ -271,7 +251,7 @@ fn package() -> Result {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
     let stage = format!("target/npm/stage-{stamp}");
     run("node", &["npm/build.mjs", "prepare", &stage, env!("CARGO_PKG_VERSION")])?;
-    build_wasm(false, &stage)?;
+    build_wasm(false, &stage, ShaderGate::Skip)?;
     run(
         if cfg!(windows) { "npm.cmd" } else { "npm" },
         &["pack", &format!("./{stage}"), "--ignore-scripts", "--pack-destination", "target/npm"],
@@ -280,12 +260,13 @@ fn package() -> Result {
 }
 
 fn package_test() -> Result {
-    // Creates an isolated consumer and adds its path to the package report for the browser runner.
+    // Creates an isolated consumer. The local browser task can reuse its bundled output.
     run("node", &["npm/build.mjs", "consumer"])?;
     let report = std::fs::read_to_string(root().join("target/npm/package.json")).map_err(|e| e.to_string())?;
     let report: serde_json::Value = serde_json::from_str(&report).map_err(|e| e.to_string())?;
     let tarball = report["tarball"].as_str().ok_or("package report has no tarball")?;
     let consumer = report["consumer"].as_str().ok_or("package report has no consumer")?;
+    let sha256 = report["sha256"].as_str().ok_or("package report has no tarball digest")?;
     run(
         if cfg!(windows) { "npm.cmd" } else { "npm" },
         &[
@@ -300,8 +281,8 @@ fn package_test() -> Result {
             tarball,
         ],
     )?;
-    run("node", &["npm/examples/gate/package.ts"])?;
-    run("node", &["npm/build.mjs", "verified"])
+    run("node", &["npm/examples/gate/verify-package.ts", consumer])?;
+    run("node", &["npm/build.mjs", "verified", sha256])
 }
 
 /// Sets the crates' version to the npm package's, which changesets sets, so everything released

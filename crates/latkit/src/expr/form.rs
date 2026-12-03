@@ -20,7 +20,7 @@
 //! | `{ "units": a, "atLeast": 2, "atMost": 20 }` (sizes only)    | `units(a).at_least(..)`            |
 //!
 //! `neg`, `not`, `abs`, `sqrt`, `sin`, `cos`, `floor`, `ln`, and `exp` take one argument. `add`,
-//! `sub`, `mul`, `div`, `rem`, `pow`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `and`, and
+//! `sub`, `mul`, `div`, `rem`, `pow`, `brightness`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `and`, and
 //! `or` take two. `is` and `contains` take a value and a plain text, which is neither a field nor a
 //! color. A field whose name starts with `$` is written `{ "field": "$x" }`. An object may have
 //! only its kind's keys, and a key of another kind is an error. A colormap is a catalog name or
@@ -382,7 +382,7 @@ enum Operation {
 }
 
 /// Each operation a call can name: the key that names it, what it computes, and its description.
-const OPERATIONS: [(&str, Operation, &str); 28] = [
+const OPERATIONS: [(&str, Operation, &str); 29] = [
     ("neg", Operation::Unary(Unary::Neg), "The value negated."),
     ("not", Operation::Unary(Unary::Not), "1 where the value is at most 0.5, else 0."),
     ("abs", Operation::Unary(Unary::Abs), "The absolute value."),
@@ -404,6 +404,11 @@ const OPERATIONS: [(&str, Operation, &str); 28] = [
         "rem",
         Operation::Binary(Binary::Rem),
         "The remainder of the first value divided by the second, with the sign of the second: -1 and 3 give 2.",
+    ),
+    (
+        "brightness",
+        Operation::Binary(Binary::Brightness),
+        "The color with RGB multiplied by the factor, clamped to 0..1, preserving alpha.",
     ),
     ("pow", Operation::Binary(Binary::Pow), "The first value raised to the power of the second."),
     ("min", Operation::Binary(Binary::Min), "The smaller of the two values."),

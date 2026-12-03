@@ -103,8 +103,7 @@ pub(crate) struct ShaderSource {
     constants: &'static [Constant<'static>],
     /// Constants reached by a pipeline's vertex and selected fragment entry together.
     entry_constants: &'static [(&'static str, &'static [&'static str])],
-    /// Each specialization pipelines use, with its constant branches removed. One that hooks
-    /// complete keeps every declaration, since the hooks are written at runtime.
+    /// Each specialization used by draw pipelines, with its constant branches removed.
     #[cfg(not(target_arch = "wasm32"))]
     specializations: &'static [Specialization],
     /// Whether it reads the view and mark groups. A shader that does not gets empty groups in their

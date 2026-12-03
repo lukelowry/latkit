@@ -59,8 +59,8 @@ mod wire;
 #[cfg(feature = "gpu")]
 pub use data::Source;
 pub use data::{
-    Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest, FieldDescription, Id, Ids, Kind, Name, Patch,
-    Recording, Row, Rows, Snapshot, Table, TableDescription, Value, Values,
+    Appended, Archive, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest, FieldDescription, Id, Ids,
+    Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table, TableDescription, Value, Values,
 };
 pub use data::{Order, Patches, Query, QueryResult, Reading};
 pub use error::{Error, Path, Result, Step};
@@ -82,7 +82,7 @@ pub use {
         Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, Fill,
         FlowTheme, FocusTheme, Gestures, Glow, Grid, GridTheme, Interpolation, Label, Layered, Layout, Legend,
         LineTheme, Lines, Mark, Marker, Meet, Motion, Parallel, Place, Plane, Plot, PlotTheme, Projection, Reach,
-        Route, Scene, Shade, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,
+        Route, Scene, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,
         Vertices,
     },
     shot::{Capture, Shot},

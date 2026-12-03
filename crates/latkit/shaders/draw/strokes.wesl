@@ -8,8 +8,7 @@
 // cost the pixels they cover and a segment off screen costs nothing (see `raster/comets.wesl`). A
 // trace's comets draw a quad for each segment, spanning only the comets on it this frame. A quad no
 // comet reaches draws nothing. The focus variant redraws the lit rows' segments over
-// everything, comets included, with quads enlarged for their glow. The shaded variants call an
-// application's `shade` for each pixel.
+// everything, comets included, with quads enlarged for their glow.
 
 import package::lib::types::{
     NONE, PATH_TRACE, ALONG_UNITS, FLOW_UNITS, DRAW_OPAQUE, DRAW_COMETS, MARK_EDGES, THEME_EDGE_HALO, THEME_LINE_HALO,
@@ -19,10 +18,9 @@ import package::lib::path::PATH;
 import package::lib::bind::{frame, mark, eye, theme_word, comet_color};
 import package::lib::along::{along, blend_on, blend_weight};
 import package::lib::project::{to_clip, nearer, culled};
-import package::lib::hooks::{MarkerColor, ShadeFragment};
+import package::lib::marker::MarkerColor;
 import package::lib::marker::glow;
 import package::lib::glow::{glow_strength, exterior_glow};
-import package::lib::shade::shade_fragment;
 import package::lib::focus::focus_of;
 import package::lib::mark::{coverage, fringe, px_per_length};
 import package::lib::stroke::{
@@ -47,9 +45,9 @@ override HALO: bool = false;
 // the color their corners carry.
 override ALONG: bool = false;
 
-@if(!focused && !shaded)
+@if(!focused)
 override GLOW: bool = false;
-@if(focused || shaded)
+@if(focused)
 const GLOW: bool = false;
 
 struct Varyings {
@@ -63,7 +61,7 @@ struct Varyings {
     // Width, distance along at `a` and at `b` in CSS pixels, and flow.
     @location(2) @interpolate(flat) style: vec4f,
     // x: bit 1 dashes, bits 2 and 3 a shared end at `a` and at `b`, bit 4 comets with a rim. y: focus
-    // bits for the glow. z: the held row, whose inputs a shade reads.
+    // bits for the glow. z: the held row.
     @location(3) @interpolate(flat) bits: vec3u,
     // Distance along at `a` and at `b` in position units, and how far the row's comets have traveled.
     @location(4) @interpolate(flat) comet: vec3f,
@@ -293,52 +291,21 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
     if comets & (color.a <= 0.0) {
         discard;
     }
-    @if(!shaded) {
-        if LIT_DRAW {
-            let straight = vec4f(color.rgb / max(color.a, 1e-6), color.a);
-            return output(glow(MarkerColor(straight, d.x), v.bits.y));
-        }
-        if opaque & ((s.color.a < OPAQUE) | (covered(d, s) < 1.0)) {
-            discard;
-        }
-        var base = color;
-        @if(!focused) {
-            if HALO { base = select(haloed(color, d, s), color, comets); }
-        }
-        if GLOW && !gap(d, s) {
-            base = exterior_glow(base, d.x, s.color, bitcast<f32>(v.bits.y));
-        }
-        return output(painted(base));
+    if LIT_DRAW {
+        let straight = vec4f(color.rgb / max(color.a, 1e-6), color.a);
+        return output(glow(MarkerColor(straight, d.x), v.bits.y));
     }
-    @if(shaded) {
-        // The shade sees the painted color, straight, and may change its alpha, which the opaque
-        // test then reads.
-        let straight = shade(stroke_fragment(vec4f(color.rgb / max(color.a, 1e-6), color.a), v, s));
-        if LIT_DRAW {
-            return output(glow(MarkerColor(straight, d.x), v.bits.y));
-        }
-        if opaque & (straight.a < OPAQUE) {
-            discard;
-        }
-        let shaded = vec4f(straight.rgb * straight.a, straight.a);
-        @if(!focused) {
-            if HALO {
-                return output(painted(select(haloed(shaded, d, s), shaded, comets)));
-            }
-        }
-        return output(painted(shaded));
+    if opaque & ((s.color.a < OPAQUE) | (covered(d, s) < 1.0)) {
+        discard;
     }
-}
-
-// The pixel of segment `s` that `v` draws, colored `color` (straight), as the mark's shade sees it:
-// along the segment from its start, and across from its middle.
-@if(shaded)
-fn stroke_fragment(color: vec4f, v: Varyings, s: Stroke) -> ShadeFragment {
-    let dir = normalize(s.b - s.a + vec2f(1e-6, 0.0));
-    let q = pixel(v) - s.a;
-    // A slate's page lies `mark.shift` target pixels from where the view shows it.
-    let at = v.clip.xy + vec2f(mark.shift, 0.0);
-    return shade_fragment(color, at, vec2f(dot(q, dir), dot(q, vec2f(-dir.y, dir.x))), v.bits.z);
+    var base = color;
+    @if(!focused) {
+        if HALO { base = select(haloed(color, d, s), color, comets); }
+    }
+    if GLOW && !gap(d, s) {
+        base = exterior_glow(base, d.x, s.color, bitcast<f32>(v.bits.y));
+    }
+    return output(painted(base));
 }
 
 @if(!top && !cover && !second)

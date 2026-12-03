@@ -2475,7 +2475,7 @@ mod tests {
 
     #[test]
     fn direct_trace_cursors_pack_aligned_across_row_pages_steps_and_buckets() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let mut inner = gpu.0.lock();
         for level in [0, 1] {
             let first = 1_u64 << 40;
@@ -2554,7 +2554,7 @@ mod tests {
 
     #[test]
     fn moving_trace_windows_keep_records_through_wrap_and_growth() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let mut inner = gpu.0.lock();
         let rows = wgsl::PAGE_ROWS as usize + 1;
         let coordinates: Vec<_> = (0..64).map(f64::from).collect();

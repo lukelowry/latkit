@@ -457,8 +457,9 @@ pub(super) mod tests {
         pub(crate) readbacks: crate::gpu::readback::Readbacks,
     }
 
-    pub(crate) fn fixture() -> Option<Fixture> {
-        let result = pollster::block_on(async {
+    #[track_caller]
+    pub(crate) fn fixture() -> Fixture {
+        pollster::block_on(async {
             let backend =
                 if std::env::var_os("LATKIT_TEST_GL").is_some() { wgpu::Backends::GL } else { wgpu::Backends::PRIMARY };
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -482,17 +483,13 @@ pub(super) mod tests {
             let pipelines = Pipelines::new(&device, std::sync::Arc::clone(&counters), std::sync::Weak::new());
             let readbacks = crate::gpu::readback::Readbacks::counted(counters, queue.retired());
             Ok::<_, String>(Fixture { device, queue, pipelines, readbacks })
-        });
-        match result {
-            Ok(fixture) => Some(fixture),
-            Err(error) if std::env::var_os("LATKIT_REQUIRE_GPU").is_some() => panic!("GPU required: {error}"),
-            Err(_) => None,
-        }
+        })
+        .expect("raster tests require a graphics adapter with WebGL2 limits")
     }
 
     #[test]
     fn segmented_lengths_reset_at_rows_and_keep_short_local_distances() {
-        let Some(mut fixture) = fixture() else { return };
+        let mut fixture = fixture();
         let (device, queue) = (&fixture.device, &fixture.queue);
         let mut input = Words::new(device, queue.retired(), "test lengths input");
         let mut output = Words::new(device, queue.retired(), "test lengths output");
@@ -541,7 +538,7 @@ pub(super) mod tests {
 
     #[test]
     fn raster_scan_preserves_integer_bits_and_sparse_neighbors() {
-        let Some(mut fixture) = fixture() else { return };
+        let mut fixture = fixture();
         let (device, queue) = (&fixture.device, &fixture.queue);
         let mut input = Words::new(device, queue.retired(), "scan input test");
         let mut output = Words::new(device, queue.retired(), "scan output test");
@@ -617,7 +614,7 @@ pub(super) mod tests {
 
     #[test]
     fn gather_copies_pages_across_rows_and_layers_and_keeps_neighbors() {
-        let Some(mut fixture) = fixture() else { return };
+        let mut fixture = fixture();
         let (device, queue) = (&fixture.device, &fixture.queue);
         let mut input = Words::new(device, queue.retired(), "gather input test");
         let mut output = Words::new(device, queue.retired(), "gather output test");
@@ -658,7 +655,7 @@ pub(super) mod tests {
 
     #[test]
     fn raster_radix_is_stable_across_blocks_and_texture_layers() {
-        let Some(mut fixture) = fixture() else { return };
+        let mut fixture = fixture();
         let (device, queue) = (&fixture.device, &fixture.queue);
         let mut input = Words::new(device, queue.retired(), "radix input test");
         let mut output = Words::new(device, queue.retired(), "radix output test");

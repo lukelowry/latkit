@@ -32,7 +32,7 @@ use super::{Frame, View};
 use crate::Space;
 use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
-use crate::gpu::pipelines::{Asked, Projection, Variant};
+use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::retired::Retired;
 use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::MarkKind;
@@ -463,11 +463,10 @@ pub(crate) struct Slate {
     pub(crate) version: u64,
     pub(crate) shaped: u64,
     repaints: u64,
-    /// The length of a dash, in CSS pixels, where the plot's range starts, and the slate's opacity:
+    /// The length of a dash, in CSS pixels, and the slate's opacity:
     /// a selection dims it to its mark's theme's `dim`, and the lit draw then draws the lit rows
     /// over it.
     dash: f32,
-    start: f64,
     opacity: f32,
     /// Frames in a row that left the spare textures unused.
     idle: u32,
@@ -673,7 +672,7 @@ impl View {
     /// Whether mark `shown` draws a slate of rows: its color reads what moves while its rows stay
     /// where they are (the clock, the pointer, the selection, the camera, a fitted domain, or
     /// sampled values at the coordinate shown), and nothing it draws needs each pixel's own color:
-    /// no glow, halo, shade, marker, or blend along its strokes.
+    /// no glow, halo, marker, or blend along its strokes.
     pub(super) fn rowed(&self, shown: &super::marks::Shown) -> bool {
         let Some(compiled) = shown.compiled.as_ref().filter(|_| self.on_slate(shown)) else { return false };
         let mark = &shown.mark;
@@ -681,8 +680,6 @@ impl View {
         let plain = !fills
             && mark.active_glow().is_none()
             && mark.theme_or(&self.scene.theme).line.halo.value() <= 0.0
-            && compiled.drawing.shade.is_none()
-            && mark.hooks().is_empty()
             && !mark.marked()
             && !mark.blended();
         let moving = Deps::SAMPLES | Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::DOMAIN | Deps::CAMERA;
@@ -709,7 +706,7 @@ impl View {
     /// the frame's view-wide options and lengths. A slate of colors takes the program's constants
     /// too, and one of rows only the
     /// tables that the channels shaping its rows read.
-    fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content, first: i64) -> u64 {
+    fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content) -> u64 {
         let shown = &self.marks[i];
         let Some(compiled) = &shown.compiled else { return 0 };
         let mut mark = super::uniforms::mark(i, shown, &self.labels, &self.clock, &self.scene, projected);
@@ -749,24 +746,18 @@ impl View {
             grid_fade: 0.0,
             ..frame
         };
-        // A shade that reads where a pixel lies in the view paints anew as the range moves.
-        let placed = compiled.drawing.shade.as_ref().is_some_and(|shade| shade.placed).then_some(first);
-        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, placed, bytemuck::bytes_of(&frame)))
+        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, bytemuck::bytes_of(&frame)))
     }
 
     /// Whether mark `i` paints its rows anew into a slate of `content` this frame: the frame
-    /// writes them, they were written since its slate last drew, or its shade reads the clock or
-    /// the pointer. A slate of rows paints anew only when what shapes its rows is written.
+    /// writes them or their version changed. A row slate depends only on geometry.
     fn repaints(&self, i: usize, work: &Work, content: Content) -> bool {
         let shown = &self.marks[i];
         let Some(slate) = &shown.slate else { return false };
         if content == Content::Rows {
             return work.reshapes(i, shown) || slate.shaped != shown.place_version;
         }
-        let shading = shown.compiled.as_ref().and_then(|compiled| compiled.drawing.shade.as_ref());
-        work.redraws(i)
-            || slate.version != shown.version
-            || shading.is_some_and(|shading| shading.timed || shading.pointed)
+        work.redraws(i) || slate.version != shown.version
     }
 
     /// Plans every slate's draws for this frame, and how the frame shows each (see the module).
@@ -817,7 +808,7 @@ impl View {
                 continue;
             }
             let content = if self.rowed(&self.marks[i]) { Content::Rows } else { Content::Colors };
-            let paint = self.paint(i, uniform, &projected, content, first);
+            let paint = self.paint(i, uniform, &projected, content);
             let repaints = self.repaints(i, work, content);
             let reach = self.stroke_reach(&self.marks[i], &projected);
             let theme = self.marks[i].mark.theme_or(&self.scene.theme);
@@ -832,7 +823,7 @@ impl View {
                 continue;
             };
             slate.repaints += u64::from(repaints);
-            (slate.dash, slate.start, slate.opacity) = (dash, x[0], opacity);
+            (slate.dash, slate.opacity) = (dash, opacity);
             let paint = stamp_of((paint, slate.repaints));
             let basis = Basis { look, paint, lineage: course.lineage, content };
             slate.plan(&planning, &course, basis, reach, rows, &mut allowance);
@@ -886,8 +877,6 @@ impl View {
                         uniform.per_row = uniform.trace_points - 1;
                         uniform.focus = wgsl::NONE;
                         uniform.phase = layer.phase(page, slate.dash);
-                        let look = &layer.basis.look;
-                        uniform.shift = (page * look.ring() - look.first(slate.start)) as f32;
                         write(at, &uniform);
                         at += 1;
                     }
@@ -934,7 +923,7 @@ impl View {
                 let first = block;
                 block += strips.iter().map(|strip| strip.pieces.len()).sum::<usize>();
                 let fills = fills.then(|| Variant::draw(Shader::Fills, textures.format, 1).projection(projection));
-                let Some(draws) = passes(inner, resources, device, &variants, textures, fills) else { continue };
+                let draws = passes(inner, resources, device, &variants, textures, fills);
                 // Each page's camera, written before the passes that draw through it.
                 let mut cameras: Vec<(i64, wgpu::BindGroup)> = Vec::new();
                 for (page, _, _) in paged(strips, look.ring()) {
@@ -1015,7 +1004,6 @@ impl Layer {
 
 /// What each pass over `textures` draws with, for a mark of `variants`: one pass for a slate of
 /// colors, the area the mark fills (through `fills`) under its strokes, and two for one of rows.
-/// `None` until every pipeline has landed.
 fn passes(
     inner: &mut Inner,
     resources: &mut Resources,
@@ -1023,26 +1011,22 @@ fn passes(
     variants: &MarkVariants,
     textures: &Textures,
     fills: Option<Variant>,
-) -> Option<Vec<Vec<Drawing>>> {
+) -> Vec<Vec<Drawing>> {
     let corners = variants.corners(Draw::Rows);
-    let pipeline = |inner: &mut Inner, draw: Draw| match variants.draw(draw, textures.format, 1) {
-        Asked::Shader(variant) => Some(inner.pipelines.render(device, variant)),
-        Asked::Hooked(hooks, variant) => inner.pipelines.hooked(device, &hooks, variant),
-        Asked::Kernel(source, variant) => Some(inner.pipelines.kernel(device, &source, variant)),
-    };
+    let pipeline = |inner: &mut Inner, draw| inner.pipelines.render(device, variants.draw(draw, textures.format, 1));
     if textures.under.is_none() {
-        let rows = pipeline(inner, Draw::Rows)?;
+        let rows = pipeline(inner, Draw::Rows);
         let group = resources.pass(device, inner, variants.shader(Draw::Rows));
         let fills =
             fills.map(|fills| (inner.pipelines.render(device, fills), resources.pass(device, inner, Shader::Fills), 4));
-        return Some(vec![fills.into_iter().chain([(rows, group, corners)]).collect()]);
+        return vec![fills.into_iter().chain([(rows, group, corners)]).collect()];
     }
     let top = resources.pass(device, inner, Shader::StrokesTop);
     let over = resources.bind(device, inner, Shader::StrokesCover, &[(17, &textures.view)]);
-    let first = (pipeline(inner, Draw::Top)?, top, corners);
+    let first = (pipeline(inner, Draw::Top), top, corners);
     let beneath =
-        [(pipeline(inner, Draw::Cover)?, over.clone(), corners), (pipeline(inner, Draw::Second)?, over, corners)];
-    Some(vec![vec![first], beneath.into()])
+        [(pipeline(inner, Draw::Cover), over.clone(), corners), (pipeline(inner, Draw::Second), over, corners)];
+    vec![vec![first], beneath.into()]
 }
 
 /// One pass of a layer's strips into one of its textures: what it draws into and tests depth

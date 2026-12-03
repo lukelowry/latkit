@@ -241,7 +241,7 @@ export class Data extends Dataset {
   /** Applies {@link Patch.append}: records frames of `table` at the axis coordinates `at`. */
   append(
     table: string,
-    at: number | readonly number[],
+    at: number | Float64Array | readonly number[],
     fields: Readonly<Record<string, Values>>,
     options?: {
       /** The rows the frames cover. Defaults to every row. Other rows keep their last values. */

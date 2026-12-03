@@ -1306,13 +1306,6 @@ impl View {
         !self.can_use(Stage::Draw)
     }
 
-    /// Whether a drawn mark's shade passes `test`.
-    fn shades(&self, test: impl Fn(&crate::scene::mark::Shading) -> bool) -> bool {
-        self.marks
-            .iter()
-            .any(|m| m.drawable() && m.compiled.as_ref().and_then(|c| c.drawing.shade.as_ref()).is_some_and(&test))
-    }
-
     /// Whether a new frame would differ from the last one: something changed, animates, or streams
     /// in, or pending work arrived. While the view only waits, it needs no frame. The work it waits
     /// on wakes it.
@@ -1332,7 +1325,7 @@ impl View {
     }
 
     /// The motion the view makes on its own, once it draws and while motion is enabled: whether
-    /// comets travel, and whether anything else moves: an orbit, or options or shades that read
+    /// comets travel, and whether anything else moves: an orbit, or options that read
     /// `elapsed()`. Under reduced motion, all of them hold still.
     fn own_motion(&self) -> (bool, bool) {
         if !self.can_use(Stage::Draw) || !self.moves() {
@@ -1340,7 +1333,7 @@ impl View {
         }
         let timed =
             self.marks.iter().any(|m| m.compiled.as_ref().is_some_and(|c| c.program.reads().intersects(Deps::TIME)));
-        (self.flowing(), self.rig.orbit != 0.0 || timed || self.shades(|shading| shading.timed))
+        (self.flowing(), self.rig.orbit != 0.0 || timed)
     }
 
     /// Whether a new frame would differ from the last one other than by the motion the view makes

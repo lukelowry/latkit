@@ -11,13 +11,13 @@
  * On SwiftShader (`--software`, and always on Linux) the CPU draws, slower than any budget, so the
  * gate checks pipeline compilation and the standalone monitors' traces. Timing requires a GPU.
  *
- * Usage: `node gate/gate.ts <dir holding shaders.json> [--software] [--shaders] [page...]`, which
+ * Usage: `node gate/gate.ts <dir holding shader-gate.json.gz> [--software] [--shaders] [page...]`, which
  * `cargo xtask browser` runs. Naming pages visits only those and skips timing the shaders. Chrome
  * is `$LATKIT_CHROME`, or else the newest Chromium that Playwright installed. `--shaders` runs
  * only the complete pipeline timing gate, with the same per-pipeline budget.
  */
 
-import fs from 'node:fs';
+import { readShaders } from './shaders.ts';
 import http from 'node:http';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
@@ -105,15 +105,6 @@ async function monitor(page: Page, colors: number[]): Promise<void> {
   );
 }
 
-/** Generated modules and each translated entry's GLSL ES 3.00 source. */
-interface Module {
-  file: string;
-}
-interface Entry {
-  file: string;
-  entry: string;
-  stage: 'Vertex' | 'Fragment';
-}
 interface Pipeline {
   label: string;
   vertex: string;
@@ -134,20 +125,15 @@ function cold(): Promise<Chrome> {
 
 /** Reads only the current manifest, so stale files from earlier builds never enter the gate. */
 function pipelines(dir: string): Pipeline[] {
-  const modules = JSON.parse(fs.readFileSync(path.join(dir, 'shaders.json'), 'utf8')) as Module[];
-  return modules.flatMap((module) => {
-    const entries = JSON.parse(
-      fs.readFileSync(path.join(dir, `${module.file}.glsl.json`), 'utf8'),
-    ) as Entry[];
+  return readShaders(dir).modules.flatMap(({ name, stages: entries }) => {
     const vertex = entries.find((entry) => entry.stage === 'Vertex');
-    if (!vertex) throw new Error(`${module.file}: no vertex entry`);
-    const read = (entry: Entry) => fs.readFileSync(path.join(dir, entry.file), 'utf8');
+    if (!vertex) throw new Error(`${name}: no vertex entry`);
     return entries
       .filter((entry) => entry.stage === 'Fragment')
       .map((entry) => ({
-        label: `${module.file} ${entry.entry}`,
-        vertex: read(vertex),
-        fragment: read(entry),
+        label: `${name} ${entry.entry}`,
+        vertex: vertex.code,
+        fragment: entry.code,
       }));
   });
 }
@@ -539,7 +525,7 @@ async function suite(only: string[]): Promise<string[]> {
 const [dir, ...only] = args.filter((arg) => arg !== '--software' && arg !== '--shaders');
 if (!dir) {
   console.error(
-    'usage: node gate/gate.ts <dir holding shaders.json> [--software] [--shaders] [page...]',
+    'usage: node gate/gate.ts <dir holding shader-gate.json.gz> [--software] [--shaders] [page...]',
   );
   process.exit(2);
 }

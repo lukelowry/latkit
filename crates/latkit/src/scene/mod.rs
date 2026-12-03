@@ -14,7 +14,6 @@ pub(crate) mod lines;
 pub(crate) mod mark;
 mod marker;
 pub(crate) mod path;
-mod shade;
 mod space;
 mod tables;
 #[cfg(test)]
@@ -36,7 +35,6 @@ pub use layout::{Direction, Interpolation, Layered, Layout, Route, Stress};
 pub use lines::{Fill, Lines, Trace};
 pub use mark::Mark;
 pub use marker::{Marker, Shape, StrokeMarker};
-pub use shade::Shade;
 pub(crate) use space::sun;
 pub use space::{Axis, Earth, Grid, Plane, Plot, Projection, Space, Vertical};
 pub use theme::{

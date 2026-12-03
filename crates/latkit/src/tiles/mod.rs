@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(crate) use cache::Cache;
 pub use index::{LayerDescription, TilesDescription};
-pub(crate) use sets::{Asked, Reading, TileSets};
+pub(crate) use sets::{Asked, FieldReads, Reading, TileSets};
 
 use crate::Pending;
 use crate::data::Name;
@@ -82,7 +82,7 @@ pub struct Tiles {
 /// entries, so a view drawing them finds them even when the publication came before its frame,
 /// the sets yet to take that head, and its span template.
 pub(crate) struct Live {
-    pub(crate) recording: crate::Recording,
+    pub(crate) recording: crate::RecordingHead,
     pub(crate) previous: Option<Arc<Handoff>>,
     waiting: Vec<u64>,
     pub(crate) template: String,
@@ -136,7 +136,7 @@ impl Tiles {
     pub fn live(
         name: impl Into<Name>,
         url: impl Into<Arc<str>>,
-        recording: crate::Recording,
+        recording: crate::RecordingHead,
         template: String,
     ) -> Self {
         let mut tiles = Self::new(name, url);
@@ -152,50 +152,25 @@ impl Tiles {
             .ok_or_else(|| crate::Error::invalid("expected a live recording"))
     }
 
-    /// The recording as it stands, or an error for tiles of files.
-    pub fn recording(&self) -> crate::Result<crate::Recording> {
-        Ok(self.recording_state()?.recording.clone())
-    }
-
-    /// Appends batch `seq` to the recording (see [`Recording::append`](crate::Recording::append)),
-    /// and wakes every view drawing it.
-    pub fn append(&self, seq: u64, patch: crate::Patch) -> crate::Result<()> {
-        self.recording_state()?.recording.append(seq, patch)?;
+    /// Shares accepted pages directly with native views of the same recording.
+    pub fn advance(&self, batch: &crate::Appended<'_>) -> crate::Result<()> {
+        self.recording_state()?.recording.advance(batch)?;
         self.refreshes.views.wake_all();
         Ok(())
     }
 
-    /// Takes a batch an ingest worker appended to its copy of the recording, as
-    /// [`Recording::install`](crate::Recording::install) does, and wakes every view drawing it.
-    pub fn install(&self, bytes: &[u8]) -> crate::Result<()> {
-        self.recording_state()?.recording.install(bytes)?;
-        self.refreshes.views.wake_all();
-        Ok(())
-    }
-
-    /// Appends a batch whose publication arrived first. Returns false and changes nothing if the
-    /// batch disagrees with its archived ends. Once it agrees, [`Self::publish`] releases the entries.
-    pub fn append_published(
-        &self,
-        seq: u64,
-        patch: crate::Patch,
-        ends: &[Vec<u64>],
-        terminal: bool,
-    ) -> crate::Result<bool> {
-        let taken = self.recording_state()?.recording.append_if(seq, patch, Some((ends, terminal)))?;
+    /// Installs one prepared batch, validating a publication that arrived ahead of it.
+    pub fn install(&self, seq: u64, bytes: &[u8], published: Option<(&[Vec<u64>], bool)>) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.install(seq, bytes, published)?;
         if taken {
             self.refreshes.views.wake_all();
         }
         Ok(taken)
     }
 
-    /// Like [`Self::append_published`], for a batch prepared by the recording's worker.
-    pub fn install_published(&self, bytes: &[u8], ends: &[Vec<u64>], terminal: bool) -> crate::Result<bool> {
-        let taken = self.recording_state()?.recording.install_if(bytes, Some((ends, terminal)))?;
-        if taken {
-            self.refreshes.views.wake_all();
-        }
-        Ok(taken)
+    /// The coverage that this reader can release from the entries it already holds.
+    pub fn publishable(&self) -> crate::Result<String> {
+        Ok(self.recording_state()?.recording.ends_json(false))
     }
 
     /// Releases the entries a publication archived (see [`Recording::publish`](crate::Recording::publish)),
@@ -289,8 +264,8 @@ impl Key for TileKey {
 }
 
 /// A span of a sampled field's history. At level 0 it is `chunk` frames starting at frame
-/// `index × chunk`. At level `k` it is `chunk` buckets of `8^k` frames starting at bucket
-/// `index × chunk`, each bucket holding every row's minimum and maximum over its frames. Eight
+/// `index Ã— chunk`. At level `k` it is `chunk` buckets of `8^k` frames starting at bucket
+/// `index Ã— chunk`, each bucket holding every row's minimum and maximum over its frames. Eight
 /// spans make the span one level up, as four tiles make the tile one zoom out.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) struct Span {

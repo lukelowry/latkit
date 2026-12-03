@@ -190,7 +190,7 @@ mod tests {
 
     #[expect(clippy::too_many_lines, reason = "one complete sparse evaluation and relocation cycle")]
     fn evaluated_rows(width: u32) {
-        let Some(mut fixture) = super::super::raster::tests::fixture() else { return };
+        let mut fixture = super::super::raster::tests::fixture();
         let (device, queue) = (&fixture.device, &fixture.queue);
         let rows = 8193u32;
         let state_words = rows * width;
