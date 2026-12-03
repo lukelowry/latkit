@@ -50,7 +50,7 @@ fn higher_priority_rows_draw_on_top() {
         let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(mark));
         view.set_camera(camera());
         view.set_sources([&data]).expect("a source");
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert!(close(at(&pixels, center, center), want), "priority {priority}: {:?}", at(&pixels, center, center));
     }
 }
@@ -69,7 +69,7 @@ fn a_table_that_starts_empty_draws_its_rows() {
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let center = SIZE / 2;
     assert!(close(at(&pixels, center, center), [255, 255, 255, 255]), "its constant color and visibility evaluate");
 }
@@ -106,7 +106,7 @@ fn a_paged_table_draws_the_tiles_in_view_and_its_selected_rows() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     let stats = view.stats();
     assert_eq!(stats.rows, (columns * rows) as u64);
@@ -147,7 +147,7 @@ fn a_paged_table_on_the_globe_draws_its_finest_tiles_close_up() {
     // So close that the camera's horizon is nearer than a sixty-fourth of the coarsest tile.
     view.set_camera(Camera::Map { center: [-74.0, 40.7, 0.0], zoom: 15.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     let lit = pixels.iter().filter(|p| p[0] > 128).count();
     assert!(view.stats().drawn > 100, "the buses in view draw: {}", view.stats().drawn);
@@ -177,16 +177,17 @@ fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
         // Every frame not waiting on a page draws every row in view. After a camera move, the
         // view is complete, with edges and their endpoints.
         for _ in 0..4 {
-            let pixels = common::step(&gpu, &mut view);
+            let target = common::step(&gpu, &mut view);
             let waiting = view.waiting();
             if step > 0 && !waiting.data && !waiting.marks {
+                let pixels = target.pixels();
                 let pixel = |dx: u32, dy: u32| at(&pixels, center + dx, center + dy);
                 assert!(close(pixel(0, 0), [255, 255, 255, 255]), "step {step}, as pages arrive: {:?}", pixel(0, 0));
                 assert!(close(pixel(4, 0), [0, 255, 0, 255]), "step {step}, as pages arrive: {:?}", pixel(4, 0));
                 whole += 1;
             }
         }
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert_eq!(errors(&mut view), []);
         assert!(view.complete(), "every row in view draws once the camera rests");
         let stats = view.stats();
@@ -205,7 +206,7 @@ fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
     // evaluates again.
     let before = gpu.work();
     view.set_camera(camera(100.0));
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let work = gpu.work() - before;
     assert_eq!((work.packed, work.uploaded, work.evaluated), (0, 0, 0), "returning needs no work");
     assert!(close(at(&pixels, center, center), [255, 255, 255, 255]), "{:?}", at(&pixels, center, center));
@@ -243,7 +244,7 @@ fn a_paged_table_reads_each_rows_own_samples_and_packs_nothing_as_the_coordinate
     let mut before = gpu.work();
     for (t, middle, right) in [(0.25, red, blue), (1.25, blue, red)] {
         view.set_at(t);
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert_eq!(errors(&mut view), []);
         assert!(view.stats().drawn < view.stats().rows / 4, "the table is paged");
         for (dx, want) in [(0, middle), (8, right)] {
@@ -279,7 +280,7 @@ fn appending_to_a_paged_table_never_thins_it() {
         let id = (columns * rows) as u64 + u64::from(added);
         let row = Table::new("Bus", vec![id]).field("x", vec![-50.0]).field("y", vec![f64::from(added)]);
         data.apply(row).expect("valid");
-        let pixels = common::step(&gpu, &mut view);
+        let pixels = common::step(&gpu, &mut view).pixels();
         assert_eq!(errors(&mut view), []);
         let pixel = |dx: u32| at(&pixels, center + dx, center);
         assert!(close(pixel(0), [255, 255, 255, 255]), "append {added}: a row at the middle: {:?}", pixel(0));
@@ -404,7 +405,7 @@ fn a_fitted_domain_covers_every_row_of_a_paged_table() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     assert!(view.stats().drawn < view.stats().rows / 4, "the table is paged");
     // The domain is fitted over every row, 0 to 10, so the center row's 0.5 draws near black, not
@@ -441,7 +442,7 @@ fn a_join_into_a_paged_table_reads_every_row() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     assert!(view.stats().drawn < view.stats().rows / 4, "the buses are paged");
     let probe = view.screen([300.5, 250.5, 0.0]).expect("in view");
@@ -471,7 +472,7 @@ fn a_row_written_in_another_table_evaluates_the_slots_of_a_paged_table_reading_i
         assert!(view.stats().drawn < view.stats().rows / 4, "the buses are paged");
         let before = gpu.work();
         data.apply(Table::new("Meter", vec![middle]).field("load", vec![1.0_f32])).expect("valid");
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         let work = gpu.work() - before;
         let pixel = at(&pixels, SIZE / 2, SIZE / 2);
         assert!(close(pixel, [255, 255, 255, 255]), "the bus reads the written meter: {pixel:?}");
@@ -497,14 +498,14 @@ fn pages_made_resident_mid_ease_enter_as_the_rest_keep_easing() {
         view
     };
     let mut pulled = view(1.0);
-    let want = frame(&gpu, &mut pulled);
+    let want = frame(&gpu, &mut pulled).pixels();
     // A sample draws first. Then the pyramid arrives, and its rows ease in from the sample...
     let mut easing = view(3.0);
     common::step(&gpu, &mut easing);
     common::step(&gpu, &mut easing);
     // ...while the camera pulls back, needing more resident pages than before.
     easing.set_camera(camera(1.0));
-    let pixels = frame(&gpu, &mut easing);
+    let pixels = frame(&gpu, &mut easing).pixels();
     assert_eq!(errors(&mut easing), []);
     let differ = pixels.iter().zip(&want).filter(|(a, b)| !close(**a, **b)).count();
     assert_eq!(differ, 0, "settles to the frame of a view pulled back at once");
@@ -532,7 +533,7 @@ fn paged_areas_fill_the_drawn_pages_as_the_camera_moves() {
     view.set_sources([&data]).expect("a source");
     for (x, y) in [(300.25, 250.25), (80.25, 60.25)] {
         view.set_camera(camera(x, y));
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert_eq!(errors(&mut view), []);
         let stats = view.stats();
         assert!(stats.drawn < stats.rows / 4, "the cells are paged: {} of {} draw", stats.drawn, stats.rows);
@@ -586,12 +587,12 @@ fn a_kept_edge_draws_between_its_endpoints() {
     view.set_sources([lattice(600, 500)]).expect("a source");
     let center = SIZE / 2;
     let green = |p: [u8; 4]| p[1] > 150 && p[0] < 100 && p[2] < 100;
-    let before = frame(&gpu, &mut view);
+    let before = frame(&gpu, &mut view).pixels();
     assert!(!green(at(&before, center, center)), "the edge is not drawn: {:?}", at(&before, center, center));
     // Line 150050 runs from bus 150300 to bus 150301, (300, 250) to (301, 250). Selecting it keeps
     // it and its endpoints.
     view.set_selection([Row::new("grid", "Line", 150_050_u64).into()]);
-    let after = frame(&gpu, &mut view);
+    let after = frame(&gpu, &mut view).pixels();
     gpu.set_budget(budget);
     assert_eq!(errors(&mut view), []);
     assert!(green(at(&after, center, center)), "kept, it draws between its ends: {:?}", at(&after, center, center));
@@ -626,7 +627,7 @@ fn placeholder_lanes_of_a_paged_table_read_missing_past_its_rows() {
     // A grid too large to draw whole replaces it. Its lanes take a job, and until the job finishes
     // the pair's lanes are the placeholder, covering none of the grid's rows past the first two.
     view.set_sources([lattice(600, 500)]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     assert!(view.stats().drawn < view.stats().rows / 4, "the grid is paged");
     let pixel = at(&pixels, SIZE / 2 + 4, SIZE / 2);
@@ -665,7 +666,7 @@ fn a_change_to_one_row_of_a_paged_table_updates_only_its_page() {
     assert_eq!(view.stats().drawn, u64::from(rows), "every row draws, in priority order");
     let before = gpu.work();
     data.apply(Table::new("P", vec![u64::from(middle)]).field("v", vec![1.0])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let work = gpu.work() - before;
     let center = SIZE / 2;
     assert!(close(at(&pixels, center, center), [255, 255, 255, 255]), "{:?}", at(&pixels, center, center));
@@ -725,7 +726,7 @@ fn paged_edges_draw_with_their_endpoints() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Map { center: [300.0, 250.5, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     assert!(view.stats().drawn < view.stats().rows / 4, "edges and vertices both draw the tiles in view");
     // The center pixel row lies half a unit above a row of vertices, between rows of edges. Four
@@ -887,7 +888,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
         let along = (0..SIZE).filter(|&x| close(at(pixels, x, center + 4), [0, 255, 0, 255])).count();
         assert!(along > 0, "{when}: edges run along a row");
     };
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     level(&pixels, "first");
     // Zoomed out, the drawn edges end at more kept rows, so the end table grows, and so does the
@@ -896,7 +897,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
     view.set_camera(Camera::Map { center: [250.0, 250.5, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
     frame(&gpu, &mut view);
     view.set_camera(near);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     level(&pixels, "after the table grew");
 }
@@ -920,7 +921,7 @@ fn traces_too_large_for_the_budget_thin_in_time() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Plot { x: [0.0, f64::from(frames - 1)], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
     let stats = view.stats();
     assert_eq!(stats.drawn, rows as u64, "every row traces");
@@ -973,7 +974,7 @@ fn a_path_longer_than_a_chunk_draws_whole() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let center = SIZE / 2;
     for x in [center - 50, center, center + 50] {
         assert!(

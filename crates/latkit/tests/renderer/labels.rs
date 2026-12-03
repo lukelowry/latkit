@@ -84,7 +84,7 @@ fn shown(gpu: &latkit::Gpu, x: Vec<f64>, shape: impl Fn(Vertices) -> Vertices) -
 fn labels_show_beside_their_rows() {
     let gpu = gpu();
     let mut view = view(&gpu, vec![-50.0, 10.0]);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     // A label starts four pixels past its marker's right edge, vertically centered on it.
     let first = at(&pixels, c - 50 + 12, c);
@@ -99,14 +99,14 @@ fn panning_reclaims_labels_for_rows_entering_the_view() {
     let gpu = gpu();
     let mut view = view(&gpu, vec![0.0, 500.0]);
     let c = SIZE / 2;
-    let first = at(&frame(&gpu, &mut view), c + 12, c);
+    let first = at(&frame(&gpu, &mut view).pixels(), c + 12, c);
     assert!(first[0] > 200 && first[2] < 60, "the initial row's label: {first:?}");
     let latkit::Camera::Map { zoom, pitch, bearing, .. } = camera() else { unreachable!() };
     view.set_camera(latkit::Camera::Map { center: [500.0, 0.0, 0.0], zoom, pitch, bearing });
-    let entered = at(&frame(&gpu, &mut view), c + 12, c);
+    let entered = at(&frame(&gpu, &mut view).pixels(), c + 12, c);
     assert!(entered[2] > 200 && entered[0] < 60, "the entering row's label: {entered:?}");
     view.set_camera(camera());
-    let returned = at(&frame(&gpu, &mut view), c + 12, c);
+    let returned = at(&frame(&gpu, &mut view).pixels(), c + 12, c);
     assert!(returned[0] > 200 && returned[2] < 60, "the returning row's label: {returned:?}");
 }
 
@@ -134,11 +134,11 @@ fn an_edge_label_follows_its_unlabeled_endpoints() {
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
     let c = SIZE / 2;
-    let initial = frame(&gpu, &mut view);
+    let initial = frame(&gpu, &mut view).pixels();
     assert!(at(&initial, c, c + 25)[0] > 200, "the edge is labeled at its first position");
     // The edge's own fields are unchanged. Only the mark supplying its endpoints moves.
     data.apply(Table::new("V", Ids::count(2)).field("y", vec![25.0; 2])).expect("valid");
-    let moved = frame(&gpu, &mut view);
+    let moved = frame(&gpu, &mut view).pixels();
     let label = at(&moved, c, c - 25);
     assert!(label[0] > 200 && label[1] < 60, "the label follows its endpoints: {label:?}");
     assert!(at(&moved, c, c + 25)[0] < 60, "no label remains at the old position");
@@ -167,7 +167,7 @@ fn a_label_follows_every_frame_of_its_rows_transition() {
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![15.0])).expect("valid");
     let mut positions = Vec::new();
     for _ in 0..30 {
-        let pixels = step(&gpu, &mut view);
+        let pixels = step(&gpu, &mut view).pixels();
         let row = |x| at(&pixels, x, SIZE / 2);
         let marker: Vec<_> = (0..SIZE)
             .filter(|&x| {
@@ -198,11 +198,11 @@ fn dense_label_draws_keep_the_same_winners_as_a_small_scene() {
     // rows include an overlap and several labels spanning multiple cells; each winner draws once.
     let visible = vec![-50.0, -46.0, 10.0, 14.0];
     let mut sparse = view(&gpu, visible.clone());
-    let expected = frame(&gpu, &mut sparse);
+    let expected = frame(&gpu, &mut sparse).pixels();
     let mut many = visible;
     many.resize(2000, 10_000.0);
     let mut dense = view(&gpu, many);
-    let actual = frame(&gpu, &mut dense);
+    let actual = frame(&gpu, &mut dense).pixels();
     assert!(actual.iter().zip(&expected).all(|(&a, &b)| common::close(a, b)), "cell enumeration preserves the image");
     assert_eq!(errors(&mut dense), Vec::new());
     // Moving the camera changes the first winning cells, including labels clipped by the edge.
@@ -211,8 +211,8 @@ fn dense_label_draws_keep_the_same_winners_as_a_small_scene() {
         let moved = latkit::Camera::Map { center, zoom, pitch, bearing };
         sparse.set_camera(moved);
         dense.set_camera(moved);
-        let expected = frame(&gpu, &mut sparse);
-        let actual = frame(&gpu, &mut dense);
+        let expected = frame(&gpu, &mut sparse).pixels();
+        let actual = frame(&gpu, &mut dense).pixels();
         assert!(actual.iter().zip(&expected).all(|(&a, &b)| common::close(a, b)), "panned claims preserve the image");
     }
 }
@@ -237,7 +237,7 @@ fn a_hovered_marker_grows_and_its_label_stays() {
         let marker = (0..SIZE).filter(|&x| row(x)[1] > 200 && row(x)[0] < 60).count();
         (text, marker)
     };
-    let normal = seen(&frame(&gpu, &mut view));
+    let normal = seen(&frame(&gpu, &mut view).pixels());
     let pointer = |point| latkit::Input::Move {
         pointer: 1,
         point,
@@ -245,11 +245,11 @@ fn a_hovered_marker_grows_and_its_label_stays() {
         device: latkit::Device::Mouse,
     };
     view.input(&pointer([SIZE as f32 / 2.0; 2]), common::now());
-    let hovered = seen(&frame(&gpu, &mut view));
+    let hovered = seen(&frame(&gpu, &mut view).pixels());
     assert!(hovered.1 > normal.1, "the focus draw grows the hovered marker: {normal:?} -> {hovered:?}");
     assert_eq!(hovered.0, normal.0, "a hover moves no label");
     view.input(&pointer([0.0; 2]), common::now());
-    assert_eq!(seen(&frame(&gpu, &mut view)), normal, "the marker shrinks back when the hover leaves");
+    assert_eq!(seen(&frame(&gpu, &mut view).pixels()), normal, "the marker shrinks back when the hover leaves");
     assert_eq!(errors(&mut view), Vec::new());
 }
 
@@ -274,18 +274,18 @@ fn a_sized_shape_holds_its_label_where_it_fits_in_a_color_that_reads_on_it() {
     // The second row's label is blue, 36 by 10 pixels. A black shape 60 by 20 holds it, lightened
     // to read on black.
     let mut wide = shown(&gpu, vec![-1000.0, 0.0], |v| v.size(60.0, 20.0).color(black));
-    let middle = at(&frame(&gpu, &mut wide), c, c);
+    let middle = at(&frame(&gpu, &mut wide).pixels(), c, c);
     assert!(middle[2] > 200 && (60..140).contains(&middle[0]), "the label inside, lighter: {middle:?}");
     // A 20 by 20 shape does not hold it, so it shows beside the shape in its own color.
     let mut narrow = shown(&gpu, vec![-1000.0, 0.0], |v| v.size(20.0, 20.0).color(black));
-    let pixels = frame(&gpu, &mut narrow);
+    let pixels = frame(&gpu, &mut narrow).pixels();
     let (middle, beside) = (at(&pixels, c, c), at(&pixels, c + 24, c));
     assert!(middle[2] < 60, "only the shape: {middle:?}");
     assert!(beside[2] > 200 && beside[0] < 60, "the label beside it: {beside:?}");
     // Where shapes overlap, only the top one's label shows: the red one inside the shape below
     // never draws over the shape above it.
     let mut stacked = shown(&gpu, vec![0.0, 8.0], |v| v.size(60.0, 20.0).color(black));
-    let pixels = frame(&gpu, &mut stacked);
+    let pixels = frame(&gpu, &mut stacked).pixels();
     let count = |hue: fn([u8; 4]) -> bool| (c - 30..c + 40).filter(|&x| hue(at(&pixels, x, c))).count();
     assert_eq!(count(|p| p[0] > 100 && p[2] < 60), 0, "the lower shape's label is hidden");
     assert!(count(|p| p[2] > 200) > 0, "the top shape's label shows");
@@ -297,14 +297,14 @@ fn where_labels_would_overlap_the_row_drawn_on_top_shows_its_label() {
     let c = SIZE / 2;
     // The two labels, each 36 pixels wide, would start 4 pixels apart: the first red, the second
     // blue. The second row draws on top, so its label shows and the first's does not.
-    let pixels = frame(&gpu, &mut view(&gpu, vec![0.0, 4.0]));
+    let pixels = frame(&gpu, &mut view(&gpu, vec![0.0, 4.0])).pixels();
     let first = at(&pixels, c + 7, c);
     assert!(first[0] < 60, "no first label: {first:?}");
     let second = at(&pixels, c + 20, c);
     assert!(second[2] > 200 && second[0] < 60, "the second label: {second:?}");
     // Given a higher priority, the first row draws on top instead, and its label shows.
     let mut first_on_top = shown(&gpu, vec![0.0, 4.0], |v| v.radius(2.0).priority(-field("hue")));
-    let pixels = frame(&gpu, &mut first_on_top);
+    let pixels = frame(&gpu, &mut first_on_top).pixels();
     let first = at(&pixels, c + 7, c);
     assert!(first[0] > 200 && first[2] < 60, "the first label: {first:?}");
     let after = at(&pixels, c + 44, c);
@@ -331,7 +331,7 @@ fn no_label_shows_under_a_legend_in_a_corner() {
         let mut view = View::new(&gpu, Scene::new(plane()).theme(haloless()).draw(mark));
         view.set_camera(camera());
         view.set_sources([&data]).expect("a source");
-        frame(&gpu, &mut view)
+        frame(&gpu, &mut view).pixels()
     };
     assert!(pixels(false, true) != pixels(false, false), "without a legend, the label shows");
     assert!(pixels(true, true) == pixels(true, false), "under the legend, it shows nowhere");
@@ -352,7 +352,7 @@ fn an_empty_text_gives_no_label_and_claims_no_room() {
     let mut view = View::new(&gpu, Scene::new(plane()).theme(haloless()).draw(mark));
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let first = at(&frame(&gpu, &mut view), c + 7, c);
+    let first = at(&frame(&gpu, &mut view).pixels(), c + 7, c);
     assert!(first[0] > 200, "the first label: {first:?}");
     assert!(view.complete(), "waiting on {}", view.waiting());
 }
@@ -381,7 +381,7 @@ fn only_labels_that_show_near_the_view_have_their_text_rasterized() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // Only the labels that keep their room among the forty need texts.
     let texts = set.load(Ordering::Relaxed);
     assert!((1..40).contains(&texts), "some of the texts of the rows in view, and no others: {texts}");
@@ -474,7 +474,7 @@ fn a_conditional_text_labels_only_the_rows_it_names() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     // Y points up on the plane. Each label starts beside its marker.
     let labeled = |y: f64| {
@@ -501,7 +501,7 @@ fn a_number_label_writes_its_value_as_an_axis_writes_ticks() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     // Each label's width: from its first red pixel to its last.
     let width = |columns: std::ops::Range<u32>| {
@@ -538,12 +538,12 @@ fn a_label_keeps_showing_while_its_mark_gains_texts() {
         let p = at(pixels, c - 50 + 12, c);
         p[0] > 200 && p[2] < 60
     };
-    assert!(red(&frame(&gpu, &mut view)), "the label shows");
+    assert!(red(&frame(&gpu, &mut view).pixels()), "the label shows");
     // Seventy more names outgrow the mark's run table of 64 texts. The table grows, and the label
     // shows in every frame while it does.
     data.apply(table(71)).expect("valid");
     for _ in 0..SETTLE {
-        assert!(red(&step(&gpu, &mut view)), "the label shows in every frame");
+        assert!(red(&step(&gpu, &mut view).pixels()), "the label shows in every frame");
         if !view.needs_render() {
             return;
         }
@@ -604,7 +604,7 @@ fn a_label_sits_on_the_side_its_place_names_moved_by_its_rows_offset() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     let red = |x: u32, y: u32| at(&pixels, x, y)[0] > 200 && at(&pixels, x, y)[2] < 60;
     // The text is 36 wide and 10 tall, and ends four pixels from its marker. The second row's

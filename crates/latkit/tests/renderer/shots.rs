@@ -38,7 +38,7 @@ fn a_picture_draws_the_same_pixels_as_the_view() {
     let gpu = gpu();
     let (scene, data) = dot(20.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = view(&gpu, scene, &data);
-    let shown = frame(&gpu, &mut view);
+    let shown = frame(&gpu, &mut view).pixels();
     let image = pollster::block_on(Shot::new([SIZE, SIZE]).image(&mut [&mut view])).expect("a picture");
     assert_eq!(image.size, [SIZE, SIZE]);
     for (x, y) in [(SIZE / 2 + 20, SIZE / 2), (SIZE / 2, SIZE / 2), (3, 3)] {
@@ -151,7 +151,7 @@ fn an_opaque_picture_of_a_translucent_background_still_has_opaque_bytes() {
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let scene = scene.theme(Theme { background: Color::rgba(0.0, 0.0, 1.0, 0.5), ..plain_theme() });
     let mut view = view(&gpu, scene, &data);
-    let shown = frame(&gpu, &mut view);
+    let shown = frame(&gpu, &mut view).pixels();
     let image = pollster::block_on(Shot::new([SIZE, SIZE]).image(&mut [&mut view])).expect("a picture");
     let mut background = at(&shown, 3, 3);
     background[3] = 255;

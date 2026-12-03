@@ -27,7 +27,7 @@ const BLACK: [u8; 4] = [0, 0, 0, 255];
 #[test]
 fn a_gauge_fills_up_to_its_value() {
     let (mut view, gpu) = one(Marker::Gauge { fill: field("v"), shape: Shape::Rectangle });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     assert!(close(at(&pixels, c, c + 10), WHITE), "filled below half: {:?}", at(&pixels, c, c + 10));
     assert!(close(at(&pixels, c, c - 10), BLACK), "empty above: {:?}", at(&pixels, c, c - 10));
@@ -39,7 +39,7 @@ fn a_pie_cuts_slices_in_their_colors() {
     let red = Color::rgb(1.0, 0.0, 0.0);
     let blue = Color::rgb(0.0, 0.0, 1.0);
     let (mut view, gpu) = one(Marker::Pie { slices: vec![1.0.into(), 1.0.into()], colors: vec![red, blue], hole: 0.0 });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     // Slices run clockwise from the top: the first fills the right half.
     assert!(close(at(&pixels, c + 10, c), [255, 0, 0, 255]), "{:?}", at(&pixels, c + 10, c));
@@ -51,7 +51,7 @@ fn icons_show_the_image_at_their_index() {
     let solid = |rgba: [u8; 4]| Image { size: [2, 2], rgba: Arc::from(rgba.repeat(4)) };
     let images = vec![solid([255, 0, 0, 255]), solid([0, 255, 0, 255])];
     let (mut view, gpu) = one(Marker::Icon { images, index: 1.0.into() });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     assert!(close(at(&pixels, c + 5, c + 5), [0, 255, 0, 255]), "{:?}", at(&pixels, c + 5, c + 5));
 }
@@ -63,7 +63,7 @@ fn custom_markers_draw_their_wgsl_and_bad_ones_are_reported() {
         return MarkerColor(vec4f(f.input[0], 1.0, 0.0, clamp(0.5 - d / fwidth(d), 0.0, 1.0)), d);
     }";
     let (mut view, gpu) = one(Marker::Wgsl { source: source.into(), inputs: vec![field("v")] });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     let pixel = at(&pixels, c + 15, c + 15);
     assert!(pixel[0].abs_diff(128) <= 4 && pixel[1] == 255, "a square in the input's color: {pixel:?}");
@@ -71,7 +71,7 @@ fn custom_markers_draw_their_wgsl_and_bad_ones_are_reported() {
 
     let (mut view, gpu) =
         one(Marker::Wgsl { source: "fn marker(f: MarkerFragment) -> MarkerColor { oops }".into(), inputs: vec![] });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     frame(&gpu, &mut view);
     let failures: Vec<String> = view.failures().map(|f| f.to_string()).collect();
     let listed = failures.iter().any(|f| f.starts_with("marks[0].marker: the custom marker does not compile"));
@@ -97,7 +97,7 @@ fn status_rings_surround_their_markers() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     let ring = at(&pixels, c + 11, c);
     assert!(ring[0] > 200 && ring[1] < 80, "a red ring just outside: {ring:?}");
@@ -123,7 +123,7 @@ fn a_missing_status_draws_no_ring_in_either_branch() {
         let mut view = View::new(&gpu, scene);
         view.set_camera(camera());
         view.set_sources([&data]).expect("a source");
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         let c = SIZE / 2;
         let alarmed = at(&pixels, c - 30 + 11, c);
         assert!(alarmed[0] > 200 && alarmed[1] < 80, "the alarmed row has a ring: {alarmed:?}");
@@ -154,7 +154,7 @@ fn symbols_draw_their_paths_turned_by_each_rows_bearing() {
         let mut view = View::new(&gpu, scene);
         view.set_camera(camera());
         view.set_sources([&data]).expect("a source");
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert!(
             close(at(&pixels, on[0], on[1]), WHITE),
             "the bar at bearing {bearing}: {:?}",
@@ -164,5 +164,5 @@ fn symbols_draw_their_paths_turned_by_each_rows_bearing() {
         assert_eq!(errors(&mut view), Vec::new());
     }
     let (mut view, gpu) = one(Marker::None);
-    assert!(close(at(&frame(&gpu, &mut view), c, c), BLACK), "a marker of none draws nothing");
+    assert!(close(at(&frame(&gpu, &mut view).pixels(), c, c), BLACK), "a marker of none draws nothing");
 }

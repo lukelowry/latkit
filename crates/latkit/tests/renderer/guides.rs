@@ -71,7 +71,7 @@ fn a_flat_legend_shortens_to_fit_a_narrow_view() {
     let mut view = View::new(&gpu, dots(Some(Legend::new("v"))));
     view.set_camera(common::camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // Where viridis's low and high ends show below the vertices.
     let near = |p: [u8; 4], c: [u8; 3]| p.iter().zip(c).all(|(x, y)| x.abs_diff(y) <= 24);
     let columns = |c: [u8; 3]| {
@@ -110,7 +110,7 @@ fn a_title_aligns_its_text_with_the_padding() {
         latkit::Theme { text: latkit::TextTheme { color: Color::WHITE, ..plain_theme().text }, ..plain_theme() };
     let mut view = View::new(&gpu, Scene::new(plane()).theme(theme).title("Grid"));
     view.set_camera(common::camera());
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // The text starts 1.5 ems, 16.5 pixels at 11-pixel text, from the view's top left, without the
     // padding of its raster or of its distance field.
     let lit = |x: u32, y: u32| at(&pixels, x, y)[0] > 128;
@@ -128,7 +128,7 @@ fn a_twin_mark_draws_nothing_and_the_rest_draws() {
     let mut view = View::new(&gpu, scene.clone());
     view.set_camera(common::camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let failures: Vec<String> = view.failures().map(|f| f.to_string()).collect();
     assert_eq!(failures, ["marks[1]: draws the same table as an earlier mark of its kind. Give one a `name`."]);
     let c = SIZE / 2;
@@ -143,7 +143,7 @@ fn a_twin_mark_draws_nothing_and_the_rest_draws() {
     frame(&gpu, &mut view);
     assert_eq!(view.failures().count(), 1, "the twin still says why it draws nothing");
     view.set_scene(Scene::new(plane()).theme(plain_theme()).draw(dot.clone()).draw(dot.radius(20.0).named("big")));
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(view.failures().count(), 0, "a name tells them apart");
     assert!(at(&pixels, c + 60, c)[0] > 200, "and both draw");
 }

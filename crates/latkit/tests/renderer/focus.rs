@@ -56,7 +56,7 @@ fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
     frame(&gpu, &mut view);
     let bus = Rows::new("grid", "Bus", [2_u64]);
     view.set_selection([bus.clone()]);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(view.selection(), [bus], "a selected row no mark here draws stays selected");
     // The machine at the selected bus is related, and bright. The other dims.
     let (left, right) = (at(&pixels, C - 30, C), at(&pixels, C + 30, C));
@@ -67,7 +67,7 @@ fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
     bright.focus.dim = 1.0;
     let mark = Vertices::of("grid", "Machine").position(field("x"), field("y")).radius(6.0).theme(bright);
     view.set_scene(Scene::new(plane()).theme(plain_theme()).draw(mark.color(Color::WHITE)));
-    let left = at(&frame(&gpu, &mut view), C - 30, C);
+    let left = at(&frame(&gpu, &mut view).pixels(), C - 30, C);
     assert!(left[1] > 200, "machine 10 keeps its opacity: {left:?}");
     // A row the data drops leaves the selection.
     data.apply(Patch::new().remove("Bus", [2_u64])).expect("valid");
@@ -83,7 +83,7 @@ fn marks_that_do_not_pick_show_the_selection() {
     let mut view = shown(&gpu, &data, false);
     frame(&gpu, &mut view);
     view.set_selection([Rows::new("grid", "Bus", [1_u64]), Rows::new("grid", "Machine", [20_u64])]);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let (left, right) = (at(&pixels, C - 30, C), at(&pixels, C + 30, C));
     assert!(left[0] > 200 && left[1] < 60, "machine 10, at bus 1, is related: {left:?}");
     assert!(right[1] > 200, "machine 20 is selected, so it does not dim: {right:?}");
@@ -102,22 +102,22 @@ fn focus_pages_begin_with_an_interaction_and_reuse_their_storage() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("source");
-    let initial = frame(&gpu, &mut view);
+    let initial = frame(&gpu, &mut view).pixels();
     let before = gpu.resident();
 
     view.set_hovered(Some(Row::new("grid", "Bus", 1_u64)));
-    let hovered = frame(&gpu, &mut view);
+    let hovered = frame(&gpu, &mut view).pixels();
     assert!(at(&hovered, C - 30, C)[1] < 60, "the first interaction evaluates its related channel");
     assert!(gpu.resident() > before, "the first interaction allocates its pages");
     let initialized = gpu.work();
 
     view.set_hovered(None);
-    assert_eq!(frame(&gpu, &mut view), initial, "clearing focus restores the original pixels");
+    assert_eq!(frame(&gpu, &mut view).pixels(), initial, "clearing focus restores the original pixels");
     view.set_selection([Rows::new("grid", "Bus", [2_u64])]);
-    let selected = frame(&gpu, &mut view);
+    let selected = frame(&gpu, &mut view).pixels();
     assert!(at(&selected, C + 30, C)[1] < 60, "selection reuses the focus pages");
     view.set_selection([]);
-    assert_eq!(frame(&gpu, &mut view), initial, "clearing selection also restores the pixels");
+    assert_eq!(frame(&gpu, &mut view).pixels(), initial, "clearing selection also restores the pixels");
     assert_eq!((gpu.work() - initialized).cleared, 0, "later interactions reuse their storage");
     assert_eq!(errors(&mut view), Vec::new());
 }
@@ -156,7 +156,7 @@ fn a_hover_the_application_sets_stays_until_the_pointer_hovers_a_row() {
     frame(&gpu, &mut view);
     let bus = Row::new("grid", "Bus", 1_u64);
     view.set_hovered(Some(bus.clone()));
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(view.hovered(), Some(&bus));
     assert!(!view.events().any(|e| matches!(e, Event::Hovered { .. })), "setting it reports nothing");
     let (left, right) = (at(&pixels, C - 30, C), at(&pixels, C + 30, C));
@@ -173,7 +173,7 @@ fn a_hover_the_application_sets_stays_until_the_pointer_hovers_a_row() {
         step(&gpu, &mut view);
     }
     assert_eq!(view.hovered(), Some(&Row::new("grid", "Machine", 20_u64)));
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(at(&pixels, C - 30, C)[1] > 200, "machine 10 is no longer related: {:?}", at(&pixels, C - 30, C));
 }
 

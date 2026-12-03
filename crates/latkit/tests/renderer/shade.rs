@@ -63,7 +63,7 @@ fn a_shade_colors_vertices_edges_and_areas() {
         .draw(Edges::of("d", "Link").ends("from", "to").width(6.0).color(RED).shade(swap()))
         .draw(Vertices::of("d", "Node").position(field("x"), field("y")).radius(8.0).color(RED).shade(swap()));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(green(at(&pixels, C - 50, C)), "a vertex: {:?}", at(&pixels, C - 50, C));
     assert!(green(at(&pixels, C, C)), "an edge: {:?}", at(&pixels, C, C));
     assert!(green(at(&pixels, C, C + 45)), "an area: {:?}", at(&pixels, C, C + 45));
@@ -86,7 +86,7 @@ fn a_shade_reads_its_inputs_and_where_its_pixel_is() {
     let scene =
         Scene::new(plane()).draw(Vertices::of("d", "V").position(field("x"), field("y")).radius(30.0).shade(shade));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let [top_left, bottom_right] = [at(&pixels, C - 10, C - 10), at(&pixels, C + 10, C + 10)];
     assert!(top_left[0] > 250 && top_left[2] > 250, "left of the middle, in the top half: {top_left:?}");
     assert!(bottom_right[0] < 5 && bottom_right[2] < 5, "right, in the bottom half: {bottom_right:?}");
@@ -107,7 +107,7 @@ fn a_shade_on_a_custom_marker_colors_the_marker_s_pixels() {
     let marker = Marker::Wgsl { source: square.into(), inputs: vec![] };
     let vertices = Vertices::of("d", "Node").position(field("x"), field("y")).radius(10.0).marker(marker);
     let mut view = view(&gpu, Scene::new(plane()).draw(vertices.shade(Shade::new(SWAP))), &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // The square's corner lies outside a circle of its radius.
     assert!(red(at(&pixels, C - 50 + 8, C + 8)), "the marker's green, swapped: {:?}", at(&pixels, C - 42, C + 8));
     assert_eq!(errors(&mut view), Vec::new());
@@ -126,8 +126,12 @@ fn a_shade_reading_the_time_draws_every_frame() {
             .draw(Edges::of("d", "Link").ends("from", "to").width(6.0).color(RED))
             .draw(vertices.clone().shade(pulse.clone()));
         let mut view = view(&gpu, scene, &data);
-        let before = step(&gpu, &mut view);
-        let after = (0..8).map(|_| step(&gpu, &mut view)).last().expect("frames");
+        let target = step(&gpu, &mut view);
+        let before = target.pixels();
+        for _ in 0..8 {
+            target.draw(&mut view);
+        }
+        let after = target.pixels();
         assert!(view.needs_render(), "it keeps drawing");
         (before, after, view.stats().draws)
     };
@@ -167,10 +171,10 @@ fn a_shade_reading_the_pointer_draws_as_it_moves() {
     frame(&gpu, &mut view);
     view.input(&moved([left.0 as f32 + 8.0, left.1 as f32]), common::now());
     assert!(view.needs_render(), "the pointer moved");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, left.0 + 8, left.1)), "lit under the pointer: {:?}", at(&pixels, left.0 + 8, left.1));
     view.input(&moved([left.0 as f32 - 8.0, left.1 as f32]), common::now());
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, left.0 - 8, left.1)), "the light follows: {:?}", at(&pixels, left.0 - 8, left.1));
     assert!(at(&pixels, left.0 + 8, left.1)[1] > 200, "and leaves: {:?}", at(&pixels, left.0 + 8, left.1));
 }
@@ -182,7 +186,7 @@ fn a_shade_that_does_not_compile_is_its_mark_s_failure() {
     let broken = Shade::new("fn shade(f: ShadeFragment) -> vec4f { oops }");
     let vertices = Vertices::of("d", "Node").position(field("x"), field("y")).radius(10.0).color(Color::WHITE);
     let mut view = view_of(&gpu, vertices.shade(broken), &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     frame(&gpu, &mut view);
     let failures: Vec<String> = view.failures().map(|f| f.to_string()).collect();
     let listed = failures.iter().any(|f| f.starts_with("marks[0].shade: the shade does not compile"));

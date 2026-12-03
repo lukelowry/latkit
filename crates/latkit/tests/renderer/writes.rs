@@ -75,7 +75,7 @@ fn a_written_row_uploads_its_texel_into_the_page_it_was_in() {
     let mut view = shown(&gpu, scene([gray()]), [&data]);
     let (before, resident) = (gpu.work(), gpu.resident());
     write(&data, 1.0);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let work = gpu.work() - before;
     assert!(close(pixel(&pixels, 0), WHITE), "the row draws as written: {:?}", pixel(&pixels, 0));
     assert_eq!((work.uploaded, work.uploads), (16, 1), "one texel of the page that holds the row");
@@ -114,7 +114,7 @@ fn marks_reading_one_field_rewrite_its_page_once() {
     let mut view = shown(&gpu, scene([sized, gray()]), [&data]);
     let (before, resident) = (gpu.work(), gpu.resident());
     write(&data, 1.0);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let work = gpu.work() - before;
     assert!(close(pixel(&pixels, 0), WHITE), "both marks read the row as written: {:?}", pixel(&pixels, 0));
     assert_eq!((work.uploaded, work.uploads), (16, 1), "the page both marks pin is written once");
@@ -136,13 +136,13 @@ fn written_texts_and_positions_rewrite_in_place() {
     // color it selects is opaque white, whose bits a text's code starts with.
     let before = gpu.work();
     data.apply(Table::new("P", vec![u64::from(SHOWN)]).field("kind", vec!["on"])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(pixel(&pixels, 0), WHITE), "the row reads its new text: {:?}", pixel(&pixels, 0));
     assert_eq!((gpu.work() - before).uploaded, 16, "one texel of codes");
     // A position reads each value and the part `f32` drops, from two pages.
     let before = gpu.work();
     data.apply(Table::new("P", vec![u64::from(SHOWN)]).field("x", vec![20.0])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(pixel(&pixels, 20), WHITE), "the row moved: {:?}", pixel(&pixels, 20));
     assert!(!close(pixel(&pixels, 0), WHITE), "away from where it was");
     assert_eq!((gpu.work() - before).uploaded, 32, "one texel of each page");
@@ -170,7 +170,7 @@ fn a_write_through_a_join_evaluates_the_rows_reading_it() {
         // and eases: once as the transition begins and once as it ends.
         let before = gpu.work();
         other.apply(Table::new("P", vec![u64::from(SHOWN)]).field("load", vec![1.0_f32])).expect("valid");
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         let work = gpu.work() - before;
         assert!(close(pixel(&pixels, 0), WHITE), "the row reads the joined row: {:?}", pixel(&pixels, 0));
         assert_eq!(work.uploaded, 16, "one texel of the joined page");
@@ -200,14 +200,14 @@ fn a_field_of_a_referenced_row_follows_that_row() {
     // Writing the point changes the tag naming it: one texel uploads, and only the tags evaluate.
     let before = gpu.work();
     write(&data, 1.0);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let work = gpu.work() - before;
     assert!(close(pixel(&pixels, 20), WHITE), "the tag reads its point: {:?}", pixel(&pixels, 20));
     assert_eq!(work.uploaded, 16, "one texel of the point's page");
     assert!(work.evaluated <= 2, "only the tags evaluate: {}", work.evaluated);
     // A tag that names another point reads that one.
     data.apply(Table::new("Tag", vec![0_u64]).reference("of", "P", vec![7_u64])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(!close(pixel(&pixels, 20), WHITE), "the tag reads the point it names now: {:?}", pixel(&pixels, 20));
     assert_eq!(errors(&mut view), []);
 }
@@ -222,8 +222,8 @@ fn a_view_of_an_earlier_version_keeps_drawing_it() {
     // The earlier version's view pins the page, so the written page uploads whole beside it.
     let before = gpu.work();
     write(&data, 1.0);
-    assert!(close(pixel(&frame(&gpu, &mut live), 0), WHITE), "the data's view draws the write");
-    assert!(!close(pixel(&frame(&gpu, &mut kept), 0), WHITE), "the snapshot's view draws what it was given");
+    assert!(close(pixel(&frame(&gpu, &mut live).pixels(), 0), WHITE), "the data's view draws the write");
+    assert!(!close(pixel(&frame(&gpu, &mut kept).pixels(), 0), WHITE), "the snapshot's view draws what it was given");
     let uploaded = (gpu.work() - before).uploaded;
     assert_eq!(uploaded, u64::from(LAST * 4), "the page uploads whole, into a block of its own");
     // Once only the data's view reads the page, a write goes into it again.
@@ -250,7 +250,7 @@ fn rows_appended_removed_and_restored_draw_as_written() {
         .field("v", vec![1.0_f32])
         .field("kind", vec!["off"]);
     data.apply(added).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(pixel(&pixels, 30), WHITE), "the appended row draws: {:?}", pixel(&pixels, 30));
     assert!(close(pixel(&pixels, 0), WHITE), "beside the rows before it");
     let uploaded = (gpu.work() - before).uploaded;
@@ -258,13 +258,13 @@ fn rows_appended_removed_and_restored_draw_as_written() {
     // A row removed moves the rows after it, so their pages upload again, and the old ones go.
     let resident = gpu.resident();
     data.apply(Patch::new().remove("P", [u64::from(SHOWN)])).expect("valid");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(!close(pixel(&pixels, 0), WHITE), "the removed row is gone: {:?}", pixel(&pixels, 0));
     assert!(close(pixel(&pixels, 30), WHITE), "and the row after it stays where it was");
     assert!(gpu.resident() <= resident, "the pages replaced were freed: {} > {resident}", gpu.resident());
     // An earlier version restored draws again, though its pages were written over.
     data.restore(&written).expect("a version of the dataset");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(pixel(&pixels, 0), WHITE), "the restored row draws: {:?}", pixel(&pixels, 0));
     assert!(!close(pixel(&pixels, 30), WHITE), "without the row appended since");
     assert_eq!(errors(&mut view), []);

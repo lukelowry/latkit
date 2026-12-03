@@ -58,20 +58,34 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           filters: |
-            rust: &rust
-              - 'crates/**'
+            shared: &shared
               - 'xtask/**'
               - '.cargo/**'
               - '*.toml'
+              - 'crates/*/Cargo.toml'
               - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+            rust:
+              - *shared
+              - 'crates/**'
+              - 'npm/examples/gate/driver/**'
               - 'docs/reference/**'
               - 'docs/_static/theme.json'
               - 'npm/colormaps.json'
               - 'npm/schema.json'
               - 'npm/test/scenes.js'
-              - '.github/workflows/ci.yml'
             npm:
-              - *rust
+              - *shared
+              - 'crates/latkit/{src,build,shaders,colormaps}/**'
+              - 'crates/latkit/build.rs'
+              - 'crates/latkit/README.md'
+              - 'crates/latkit/tests/fixtures/**'
+              - 'crates/latkit-{js,jobs,wgsl}/**'
+              - 'crates/latkit-cli/examples/wecc240-fault/recording/**'
+              - 'crates/latkit-cli/examples/branch-opening/states.geojson'
+              - 'docs/gallery/**'
+              - 'docs/_static/**/*.{js,mjs,ts}'
+              - 'docs/reference/**'
               - 'npm/**'
               - 'benchmark/**'
               - 'package.json'

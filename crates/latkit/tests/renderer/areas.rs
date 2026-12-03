@@ -43,7 +43,7 @@ fn areas_fill_their_polygons_and_leave_their_holes() {
     let data = polygons(vec![vec![square(-40.0, -40.0, 80.0), square(-10.0, -10.0, 20.0)]]);
     let scene = Scene::new(plane()).draw(Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, C - 25, C)), "filled: {:?}", at(&pixels, C - 25, C));
     assert!(dark(at(&pixels, C, C)), "the hole is open: {:?}", at(&pixels, C, C));
     assert!(dark(at(&pixels, 4, 4)), "outside is open");
@@ -65,7 +65,7 @@ fn areas_triangulated_in_a_job_ease_in_with_each_row_s_color() {
     let middle = f64::from(side) / 2.0;
     view.set_camera(Camera::Map { center: [middle, middle, 0.0], zoom: 0.75, pitch: 0.0, bearing: 0.0 });
     // The triangles landing start a transition. Once it settles, each row shows its own color.
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let cell = |x: f64, y: f64| {
         let [px, py] = view.screen([x + 0.5, y + 0.5, 0.0]).expect("in view");
         at(&pixels, px as u32, py as u32)
@@ -104,7 +104,7 @@ fn lines_trace_the_rings_of_polygons() {
     let scene =
         Scene::new(plane()).draw(Lines::of("map", "Zone").width(3.0).color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, C - 40, C)), "the ring: {:?}", at(&pixels, C - 40, C));
     assert!(dark(at(&pixels, C, C)), "inside stays open");
     assert_eq!(errors(&mut view), Vec::new());
@@ -122,7 +122,7 @@ fn earth_areas_stay_whole_across_the_antimeridian() {
     // past the view's at zoom 4. An area streaked the other way around the world would leave this
     // side of it empty.
     view.set_camera(Camera::Map { center: [174.0, 0.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, C, C)), "whole up to the antimeridian: {:?}", at(&pixels, C, C));
     assert!(red(at(&pixels, C - 10, C)) && red(at(&pixels, C + 10, C)), "on both sides of the middle");
     assert_eq!(errors(&mut view), Vec::new());
@@ -140,7 +140,7 @@ fn an_area_on_the_globe_fills_to_the_globe_s_edge() {
     let scene = Scene::new(earth).draw(Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
     view.set_camera(Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // Places on the equator from the middle of the globe out to 10° short of its edge. The globe
     // shades its fill toward the edge, so the fill shows as red over the other channels.
     for longitude in [0.0, 60.0, -75.0, 80.0] {
@@ -164,7 +164,7 @@ fn large_areas_triangulate_in_a_job_and_then_draw() {
     let data = polygons(vec![vec![ring]]);
     let scene = Scene::new(plane()).draw(Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, C, C)), "drawn once the job finishes: {:?}", at(&pixels, C, C));
     assert_eq!(errors(&mut view), Vec::new());
 }

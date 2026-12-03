@@ -30,7 +30,8 @@ cargo xtask bench --quick     # every benchmark scenario once, at its smallest s
 
 The core crate has two public integration test targets. Add adapter-free scene, schema and
 validation cases to `crates/latkit/tests/contracts`. Add drawing and interaction cases to
-`crates/latkit/tests/renderer`, using its shared `common` module. Each target can run on its own.
+`crates/latkit/tests/renderer`, using its shared `common` module. A call to `step`, `frame`, or `settle` returns the GPU target.
+Call `.pixels()` when an assertion inspects the rendered image. Each test target can run on its own.
 
 ```sh
 cargo test -p latkit --test contracts
@@ -76,7 +77,9 @@ SwiftShader checks shader compilation and monitor rendering without GPU timing l
 latkit requests pipelines before drawing and polls
 [`KHR_parallel_shader_compile`](https://registry.khronos.org/webgl/extensions/KHR_parallel_shader_compile/)
 where available. Without the extension, checking link status can block. Built-in shaders are
-translated to GLSL at build time. Custom markers and shades are translated on first use.
+translated to GLSL by the Wasm build. Local `cargo xtask browser` and `cargo xtask check` also
+generate `shader-gate.json.gz` with complete reference programs for the browser checks. Native builds
+emit the WGSL declarations their pipelines use. Custom markers and shades are translated on first use.
 See the [benchmark notes](benchmark/README.md) for workloads and thresholds.
 
 [Releasing](RELEASING.md) covers versions and publishing.

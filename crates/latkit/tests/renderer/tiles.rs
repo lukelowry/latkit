@@ -68,18 +68,21 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
                 Ok(())
             })
             .unwrap();
-        let expected = common::settle(&gpu, &mut reference);
-        let drawn = common::settle(&gpu, &mut view);
+        let expected = common::settle(&gpu, &mut reference).pixels();
+        let drawn = common::settle(&gpu, &mut view).pixels();
         assert!(drawn == expected, "live pixels before publication at {end}");
         if matches!(end, 21 | 64 | 70) {
             let mut fresh = open(data.snapshot().into(), [0., 80.]);
-            assert!(common::settle(&gpu, &mut fresh) == drawn, "full and incremental plans agree at {end}");
+            assert!(common::settle(&gpu, &mut fresh).pixels() == drawn, "full and incremental plans agree at {end}");
         }
         tiles.publish(seq, state.publishable(false), false).unwrap();
         let uploaded = gpu.work().uploaded;
-        assert!(common::settle(&gpu, &mut peer) == expected, "a second view draws the published tail at {end}");
+        assert!(
+            common::settle(&gpu, &mut peer).pixels() == expected,
+            "a second view draws the published tail at {end}"
+        );
         assert_eq!(gpu.work().uploaded, uploaded, "a peer borrows the already uploaded pages");
-        assert!(common::settle(&gpu, &mut view) == drawn, "publishing leaves visible pixels in place");
+        assert!(common::settle(&gpu, &mut view).pixels() == drawn, "publishing leaves visible pixels in place");
     }
     assert!(reads.lock().unwrap().is_empty(), "an attached view fetched its own recording");
     miss.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -96,7 +99,7 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     miss.store(false, std::sync::atomic::Ordering::Relaxed);
     tiles.refresh();
     reference.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
-    assert_eq!(common::settle(&gpu, &mut history), common::settle(&gpu, &mut reference));
+    assert_eq!(common::settle(&gpu, &mut history).pixels(), common::settle(&gpu, &mut reference).pixels());
     assert!(!reads.lock().unwrap().is_empty(), "a late view reads archived spans");
     reads.lock().unwrap().clear();
     check_live_detail(&gpu, &mut view, &tiles, &data, &files, open);
@@ -131,10 +134,10 @@ fn check_live_detail(
             })
             .unwrap();
         tiles.publish(seq, state.publishable(false), false).unwrap();
-        let actual = common::settle(gpu, view);
+        let actual = common::settle(gpu, view).pixels();
         if i >= 17 {
             let mut fresh = open(data.snapshot().into(), [0., 1500.]);
-            assert!(actual == common::settle(gpu, &mut fresh), "coarse trace at batch {i}");
+            assert!(actual == common::settle(gpu, &mut fresh).pixels(), "coarse trace at batch {i}");
         }
     }
 }
@@ -282,7 +285,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     let mut view = View::new(&gpu, scene.clone());
     view.set_camera(camera);
     view.set_sources([&tiles]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     let fetched = served.fetched.lock().expect("unpoisoned").clone();
     assert!(!fetched.is_empty() && fetched.iter().all(|url| url.starts_with("tiles/")), "{fetched:?}");
     let ids = |view: &View| -> Vec<latkit::Id> {
@@ -413,11 +416,11 @@ fn time_tiles_draw_the_spans_a_plot_window_needs() {
     let mut whole = View::new(&gpu, scene.clone());
     whole.set_sources([&data]).expect("a source");
     whole.set_camera(camera);
-    let expected = frame(&gpu, &mut whole);
+    let expected = frame(&gpu, &mut whole).pixels();
     let mut tiled = View::new(&gpu, scene);
     tiled.set_sources([Tiles::new("signals", "history/frames.json")]).expect("a source");
     tiled.set_camera(camera);
-    let pixels = frame(&gpu, &mut tiled);
+    let pixels = frame(&gpu, &mut tiled).pixels();
     assert_eq!(errors(&mut tiled), Vec::new());
     let stats = tiled.stats();
     assert_eq!(stats.tiles_loading, 0, "every requested span arrived");
@@ -492,15 +495,16 @@ fn time_tiles_draw_the_columns_a_span_reaches_as_it_lands_and_start_over_on_a_ne
         view.set_camera(camera);
         view
     };
-    // Renders until settled with `waiting` fetches held back, returning the pixels and the
+    // Renders until settled with `waiting` fetches held back, returning the target and the
     // instances every frame drew.
     let settle = |view: &mut View, waiting: u64| {
+        let target = common::Target::new(&gpu);
         let mut drawn = 0;
         for _ in 0..SETTLE {
-            let pixels = step(&gpu, view);
+            target.draw(view);
             drawn += view.stats().instances;
             if !view.needs_render() && view.stats().tiles_loading == waiting {
-                return (pixels, drawn);
+                return (target, drawn);
             }
         }
         panic!("the view settles within {SETTLE} frames");
@@ -526,12 +530,12 @@ fn time_tiles_draw_the_columns_a_span_reaches_as_it_lands_and_start_over_on_a_ne
     record(1600..1800);
     write();
     tiles.refresh();
-    let (pixels, _) = settle(&mut live, 0);
+    let pixels = settle(&mut live, 0).0.pixels();
     assert!((1790.0..1800.0).contains(&last(&live)), "the frames the new index lists, up to {}", last(&live));
     let asked = asked.lock().expect("unpoisoned").clone();
     let count = |path: &str| asked.iter().filter(|url| *url == path).count();
     assert_eq!((count("frames.json"), count("base.latk")), (2, 2), "the new index opens anew: {asked:?}");
-    let (drawn_whole, _) = settle(&mut open(), 0);
+    let drawn_whole = settle(&mut open(), 0).0.pixels();
     let differ = pixels.iter().zip(&drawn_whole).filter(|(a, b)| a != b).count();
     assert_eq!(differ, 0, "the plot equals one drawn whole");
     assert!(pixels.iter().any(|&p| p != pixels[0]), "the traces draw");
@@ -589,7 +593,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
     assert!((30.0..40.0).contains(&short_last), "the short history, up to {short_last}");
     // A scene drawing other tiles, set before them: both load while the view goes on drawing
     // the old ones, and swap in together once the tiles can draw.
-    let drawn = frame(&gpu, &mut long);
+    let drawn = frame(&gpu, &mut long).pixels();
     let held = Held::default();
     let later = written("later", 100, Some(held.clone()));
     long.set_scene(scene("later"));
@@ -597,7 +601,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
     assert!(matches!(long.sources(), [Source::Tiles(tiles)] if *tiles == later), "the sources given");
     for _ in 0..3 {
         let release: Vec<_> = held.lock().expect("unpoisoned").drain(..).collect();
-        assert_eq!(frame(&gpu, &mut long), drawn, "the old tiles draw meanwhile");
+        assert_eq!(frame(&gpu, &mut long).pixels(), drawn, "the old tiles draw meanwhile");
         assert!((190.0..200.0).contains(&last(&long, "signals")), "the long history, up to {}", last(&long, "signals"));
         for (resolver, file) in release {
             resolver.resolve(file.ok_or_else(|| latkit::Error::Io("no such file".into())));
@@ -637,7 +641,7 @@ fn geojson_draws_as_lines_and_vertices_on_the_globe() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.5, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(at(&pixels, C, C)[0] > 150, "the long line bends over the globe through its middle");
     let dot = view.screen([0.0, 30.0, 0.0]).expect("in view");
     assert!(at(&pixels, dot[0] as u32, dot[1] as u32)[0] > 150, "the point");

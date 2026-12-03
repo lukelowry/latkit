@@ -42,14 +42,14 @@ fn moved_vertices_start_where_they_were_and_their_edges_follow() {
     let data = graph();
     view.set_sources([&data]).expect("a source");
     let c = SIZE / 2;
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c), WHITE), "{:?}", at(&pixels, c - 30, c));
     data.apply(Table::new("Node", vec![1_u64]).field("y", vec![40.0])).expect("valid");
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c), WHITE), "the moved vertex starts where it was");
     assert!(close(at(&pixels, c - 30, c - 40), BLACK), "and has not jumped");
     assert!(view.needs_render(), "the transition runs");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c - 40), WHITE), "it ends at its new position");
     assert!(close(at(&pixels, c - 30, c), BLACK));
     let middle = at(&pixels, c, c - 20);
@@ -73,11 +73,11 @@ fn removed_rows_fade_where_they_stood_and_new_rows_grow() {
             .set(Table::new("Node", vec![3_u64]).field("x", vec![0.0]).field("y", vec![-40.0])),
     )
     .expect("valid");
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c), WHITE), "the removed vertex still shows: {:?}", at(&pixels, c - 30, c));
     assert!(close(at(&pixels, c + 30, c), WHITE), "the remaining one stays");
     assert!(at(&pixels, c, c + 40)[0] < 60, "the new vertex starts from nothing: {:?}", at(&pixels, c, c + 40));
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c), BLACK), "the removed vertex is gone");
     assert!(close(at(&pixels, c + 30, c), WHITE));
     assert!(close(at(&pixels, c, c + 40), WHITE), "the new one has grown in");
@@ -97,10 +97,10 @@ fn another_dataset_of_the_same_name_replaces_rows_rather_than_moving_them() {
     let other = graph();
     other.apply(Table::new("Node", vec![1_u64]).field("y", vec![40.0])).expect("valid");
     view.set_sources([&other]).expect("a source");
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c), WHITE), "the replaced vertex fades where it stood");
     assert!(at(&pixels, c - 30, c - 40)[0] < 60, "its replacement grows from nothing");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c - 40), WHITE), "{:?}", at(&pixels, c - 30, c - 40));
     assert!(close(at(&pixels, c - 30, c), BLACK));
     assert_eq!(errors(&mut view), Vec::new());
@@ -116,7 +116,7 @@ fn zero_ease_moves_a_vertex_at_once() {
     let c = SIZE / 2;
     frame(&gpu, &mut view);
     data.apply(Table::new("Node", vec![1_u64]).field("y", vec![40.0])).expect("valid");
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c - 40), WHITE), "without ease the vertex moves at once");
 }
 
@@ -144,11 +144,11 @@ fn sampled_fields_and_new_frames_change_at_once() {
     frame(&gpu, &mut view);
     // The scene eases over two seconds, but a sampled field shows its value at `at` at once.
     view.set_at(1.0);
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c - 40), WHITE), "the vertex shows the value at the new coordinate");
     data.apply(Patch::new().append("Node", [2.0], [("y", vec![-40.0, 0.0])])).expect("valid");
     view.set_at(2.0);
-    let pixels = step(&gpu, &mut view);
+    let pixels = step(&gpu, &mut view).pixels();
     assert!(close(at(&pixels, c - 30, c + 40), WHITE), "a new frame shows at once");
     assert_eq!(errors(&mut view), Vec::new());
 }
@@ -168,7 +168,7 @@ fn a_transition_evaluates_once_and_eases_without_evaluating() {
     // One second into a two-second transition.
     let mut pixels = Vec::new();
     for _ in 0..60 {
-        pixels = step(&gpu, &mut view);
+        pixels = step(&gpu, &mut view).pixels();
     }
     assert_eq!(gpu.work().evaluated, evaluated, "easing evaluates no channel");
     assert!(view.needs_render(), "the transition still runs");

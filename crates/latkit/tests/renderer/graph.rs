@@ -49,7 +49,7 @@ fn edges_joining_the_same_vertices_run_side_by_side_a_step_apart_at_any_zoom() {
     // the middle, whatever the zoom.
     for zoom in [0.0, 1.0] {
         view.set_camera(latkit::Camera::Map { center: [0.0; 3], zoom, pitch: 0.0, bearing: 0.0 });
-        let pixels = frame(&gpu, &mut view);
+        let pixels = frame(&gpu, &mut view).pixels();
         assert!(lit(at(&pixels, C, C - 3)) && lit(at(&pixels, C, C + 2)), "two lanes at zoom {zoom}");
         assert!(!lit(at(&pixels, C, C)) && !lit(at(&pixels, C, C - 1)), "apart at zoom {zoom}");
         // Each lane draws as one stroke, its fans included: half white where it covers a pixel
@@ -120,9 +120,9 @@ fn comets_keep_their_spacing_on_screen_along_every_path() {
             let zoom = zoom - less;
             let center = [0.3, 60.04 * stretch, 0.0];
             view.set_camera(latkit::Camera::Map { center, zoom, pitch, bearing: 0.0 });
-            let apart = common::rest(&gpu, &mut view);
+            let apart = common::rest(&gpu, &mut view).pixels();
             view.set_at(zoom + pitch);
-            let frames = [apart, step(&gpu, &mut view)];
+            let frames = [apart, step(&gpu, &mut view).pixels()];
             let on = |i: usize| view.screen([x[i], y[i] * stretch, 0.0]).expect("on screen");
             // A point `t` along the path from `a` to `b`, `beside` pixels to its side: a lane beside
             // the family's middle lies a step away, its width plus the gap.
@@ -178,7 +178,7 @@ fn a_theme_without_parallel_edges_draws_edges_joining_the_same_vertices_over_one
     let mut view = View::new(&gpu, scene.theme(latkit::Theme { edge: straight, ..plain_theme() }));
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(lit(at(&pixels, C, C)), "both run through the middle: {:?}", at(&pixels, C, C));
     assert!(!lit(at(&pixels, C, C - 5)) && !lit(at(&pixels, C, C + 5)), "and neither runs beside the other");
     // The backdrop, and one instance an edge and a vertex: no lane is derived or listed.
@@ -204,7 +204,7 @@ fn edges_bend_through_their_points_and_pick_there() {
         .draw(Edges::of("graph", "Link").ends("from", "to").bends("bends").width(3.0).color(latkit::Color::WHITE))
         .draw(Vertices::of("graph", "Node").position(field("x"), field("y")).radius(2.0));
     let mut view = view(&gpu, scene, &data);
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     assert!(lit(at(&pixels, C, C - 30)), "through its bend");
     assert!(!lit(at(&pixels, C, C)), "not straight across");
     assert!(lit(at(&pixels, C + 40, C + 20)), "a row without bends runs straight");
@@ -288,7 +288,7 @@ fn markers_sit_along_strokes_which_part_under_them() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = common::rest(&gpu, &mut view);
+    let pixels = common::rest(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), Vec::new());
     let on = |i: usize| view.screen([x[i], y[i], 0.0]).expect("on screen").map(|v| v.round() as i32);
     let [start, tip, bent, point] = [on(0), on(1), on(3), on(5)];
@@ -391,7 +391,7 @@ fn edges_meet_a_bar_where_their_path_leads_and_a_halo_parts_the_edge_under_it() 
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
-    let pixels = frame(&gpu, &mut view);
+    let pixels = frame(&gpu, &mut view).pixels();
     // The first edge drops square from the bar at the small vertex's x, where their boxes overlap.
     assert!(lit(at(&pixels, C + 30, C - 15)) && lit(at(&pixels, C + 30, C + 15)), "a square drop at x 30");
     assert!(!lit(at(&pixels, C + 8, C - 15)), "not aimed at the bar's middle");

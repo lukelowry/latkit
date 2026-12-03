@@ -59,13 +59,14 @@ pub(super) const SETTLE: u32 = 600;
 
 /// Renders frames until `pending` resolves, within `SETTLE` frames.
 pub(super) fn answer<T>(gpu: &Gpu, view: &mut View, pending: impl Future<Output = latkit::Result<T>>) -> T {
+    let target = Target::new(gpu);
     let mut pending = pin!(pending);
     let mut context = Context::from_waker(Waker::noop());
     for _ in 0..SETTLE {
         if let Poll::Ready(value) = pending.as_mut().poll(&mut context) {
             return value.expect("an answer");
         }
-        step(gpu, view);
+        target.draw(view);
     }
     panic!("the query answers within {SETTLE} frames");
 }
@@ -75,72 +76,105 @@ pub(super) fn finish(gpu: &Gpu) {
     gpu.device().poll(wait).expect("the GPU finishes within the deadline");
 }
 
-/// Renders frames until the view settles, including transitions, then returns the target's pixels.
-pub(super) fn frame(gpu: &Gpu, view: &mut View) -> Vec<[u8; 4]> {
-    let mut pixels = step(gpu, view);
-    for _ in 0..SETTLE {
-        if !view.needs_render() {
-            return pixels;
-        }
-        pixels = step(gpu, view);
-    }
-    panic!("the view settles within {SETTLE} frames");
+/// A rendered test target. Only pixel assertions copy its contents back to the CPU.
+pub(super) struct Target<'a> {
+    gpu: &'a Gpu,
+    texture: wgpu::Texture,
+    attachment: wgpu::TextureView,
 }
 
-/// Renders frames until the view is complete and settled, including work that lands later, such as
-/// a layout job on another thread, within `DEADLINE`. Returns the last frame's pixels.
-pub(super) fn settle(gpu: &Gpu, view: &mut View) -> Vec<[u8; 4]> {
+impl<'a> Target<'a> {
+    pub(super) fn new(gpu: &'a Gpu) -> Self {
+        let device = gpu.device();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("target"),
+            size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { gpu, texture, attachment: target_view }
+    }
+
+    pub(super) fn draw(&self, view: &mut View) {
+        wait(TICK);
+        let frame =
+            Frame { target: &self.attachment, format: FORMAT, size: [SIZE, SIZE], pixel_ratio: 1.0, time: now() };
+        let mut encoder = self.gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        view.render(&mut encoder, &frame);
+        self.gpu.queue().submit([encoder.finish()]);
+        finish(self.gpu);
+    }
+
+    fn draw_until_settled(&self, view: &mut View) {
+        self.draw(view);
+        for _ in 0..SETTLE {
+            if !view.needs_render() {
+                return;
+            }
+            self.draw(view);
+        }
+        panic!("the view settles within {SETTLE} frames");
+    }
+
+    #[must_use]
+    pub(super) fn pixels(&self) -> Vec<[u8; 4]> {
+        let device = self.gpu.device();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(SIZE * SIZE * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(SIZE * 4),
+                    rows_per_image: Some(SIZE),
+                },
+            },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        self.gpu.queue().submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |result| result.expect("mapped"));
+        finish(self.gpu);
+        bytemuck::cast_slice::<u8, [u8; 4]>(&slice.get_mapped_range().expect("mapped")).to_vec()
+    }
+}
+
+/// Advances one tick and renders one frame.
+pub(super) fn step<'a>(gpu: &'a Gpu, view: &mut View) -> Target<'a> {
+    let target = Target::new(gpu);
+    target.draw(view);
+    target
+}
+
+/// Renders until the view settles, including transitions.
+pub(super) fn frame<'a>(gpu: &'a Gpu, view: &mut View) -> Target<'a> {
+    let target = Target::new(gpu);
+    target.draw_until_settled(view);
+    target
+}
+
+/// Also waits for work that can arrive later, such as a layout on another thread.
+pub(super) fn settle<'a>(gpu: &'a Gpu, view: &mut View) -> Target<'a> {
     let started = std::time::Instant::now();
-    let mut pixels = frame(gpu, view);
+    let target = frame(gpu, view);
     while !view.complete() {
         assert!(started.elapsed() < DEADLINE, "the view completes within the deadline, waiting on {}", view.waiting());
         std::thread::sleep(std::time::Duration::from_millis(1));
-        pixels = frame(gpu, view);
+        target.draw_until_settled(view);
     }
-    pixels
-}
-
-/// Advances the test clock one tick, renders one frame, and returns the target's pixels.
-pub(super) fn step(gpu: &Gpu, view: &mut View) -> Vec<[u8; 4]> {
-    wait(TICK);
-    let device = gpu.device();
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("target"),
-        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let frame = Frame { target: &target_view, format: FORMAT, size: [SIZE, SIZE], pixel_ratio: 1.0, time: now() };
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    view.render(&mut encoder, &frame);
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: u64::from(SIZE * SIZE * 4),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(SIZE * 4),
-                rows_per_image: Some(SIZE),
-            },
-        },
-        wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
-    );
-    gpu.queue().submit([encoder.finish()]);
-    let slice = readback.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |result| result.expect("mapped"));
-    finish(gpu);
-    bytemuck::cast_slice::<u8, [u8; 4]>(&slice.get_mapped_range().expect("mapped")).to_vec()
+    target
 }
 
 /// The errors a view reported since its events were last drained. Other events are discarded.
@@ -158,9 +192,13 @@ pub(super) fn at(pixels: &[[u8; 4]], x: u32, y: u32) -> [u8; 4] {
 }
 
 /// Renders frames for as long as comets, which rest while the camera moves, take to come back
-/// once it holds still: four tenths of a second. Returns the last frame's pixels.
-pub(super) fn rest(gpu: &Gpu, view: &mut View) -> Vec<[u8; 4]> {
-    (0..24).map(|_| step(gpu, view)).last().expect("frames")
+/// once it holds still: four tenths of a second.
+pub(super) fn rest<'a>(gpu: &'a Gpu, view: &mut View) -> Target<'a> {
+    let target = Target::new(gpu);
+    for _ in 0..24 {
+        target.draw(view);
+    }
+    target
 }
 
 /// Where comet heads lie along the screen polyline through `points`, in pixels along it from the
