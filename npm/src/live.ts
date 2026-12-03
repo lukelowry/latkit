@@ -48,7 +48,11 @@ export interface LivePublished {
   kind: 'published';
   /** The recording's name. */
   recording: string;
-  /** The last batch the archive holds. */
+  /**
+   * The last batch taken when these spans were written. They hold only its whole spans, so the
+   * entries after them stay in memory: a feed keeps the batches after a checkpoint's cursor, not
+   * this, for the readers that open the recording (see {@link TileWriter.checkpoint}).
+   */
   seq: bigint;
   /**
    * Per field, in the writer's order, the end of the entries archived at each level from 0. Level
@@ -72,15 +76,11 @@ export interface TileStore {
   publish(path: string, bytes: Uint8Array): Promise<void>;
 }
 
-/** Options for opening a recording with {@link Tiles.live}. */
-export interface LiveTilesOptions extends TilesOptions, Wait {
-  /**
-   * The most bytes of entries not yet archived the reader holds. Defaults to the writer's. A reader
-   * that holds less can fail to take a batch, as `limit`: apply the next publication, which
-   * releases what is archived, then the batch again.
-   */
-  maxPendingBytes?: number;
-}
+/**
+ * Options for opening a recording with {@link Tiles.live}. A reader holds the entries not yet
+ * archived as its writer does, within the recording's `maxPendingBytes`.
+ */
+export type LiveTilesOptions = TilesOptions & Wait;
 
 /** Options for {@link TileWriter.create}. */
 export interface TileWriterOptions {
@@ -99,8 +99,8 @@ export interface TileWriterOptions {
    */
   chunk?: number;
   /**
-   * The most bytes of entries not yet archived. An append past it waits for the archive. Defaults
-   * to 256 MiB.
+   * The most bytes of entries not yet archived, for the writer and every reader. An append past it
+   * waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
    */
   maxPendingBytes?: number;
 }
@@ -130,6 +130,8 @@ interface Index {
   url: string;
   checkpoint: Checkpoint;
   published: Coverage;
+  /** The last batch of a recording whose finish began, which takes none after it. */
+  ending: string | null;
 }
 const encoder = new TextEncoder();
 const invalid = (reason: string) => thrown({ code: 'invalid', steps: ['recording'], reason });
@@ -174,6 +176,34 @@ function event(recording: string, c: Coverage): LivePublished {
     ...(c.final ? { final: true as const } : {}),
   };
 }
+/** Whether two lists of archived entry ends are equal. */
+const same = (a: Ends, b: Ends) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Files a writer puts at once. More only queue in the store, behind a slow one. */
+const PUTS = 8;
+
+/**
+ * Puts each of `files` under `prefix`, {@link PUTS} at a time. After a put fails, it starts no more,
+ * and fails as that put did once every put under way settled, so an archive that tries again never
+ * writes a file while it is still being written.
+ */
+async function putAll(store: TileStore, prefix: string, files: readonly FileBytes[]) {
+  let next = 0;
+  let failure: { cause: unknown } | undefined;
+  const put = async () => {
+    while (!failure && next < files.length) {
+      const [path, bytes] = files[next++]!;
+      try {
+        await store.put(prefix + path, bytes);
+      } catch (cause) {
+        failure ??= { cause };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PUTS, files.length) }, put));
+  if (failure) throw failure.cause;
+}
+
 function decodeIndex(bytes: Uint8Array): Index {
   try {
     const i = JSON.parse(new TextDecoder().decode(bytes)) as Index;
@@ -191,6 +221,7 @@ function decodeIndex(bytes: Uint8Array): Index {
     budget(i.maxPendingBytes);
     count(BigInt(i.checkpoint.seq));
     count(BigInt(i.published.seq));
+    if (i.ending !== null) count(BigInt(i.ending));
     return i;
   } catch (cause) {
     throw invalid('invalid live index: ' + String(cause));
@@ -205,7 +236,6 @@ function decodeIndex(bytes: Uint8Array): Index {
 export class LiveTiles extends Tiles {
   readonly #source: bindings.Source;
   readonly #index: Index;
-  readonly #limit: number;
   readonly #ingest = new Ingest();
   #seq: bigint;
   #coverage: Coverage;
@@ -224,7 +254,6 @@ export class LiveTiles extends Tiles {
   ) {
     super(name, url, options);
     this.#index = index;
-    this.#limit = budget(options.maxPendingBytes ?? index.maxPendingBytes);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#coverage = {
       seq: index.checkpoint.seq,
@@ -303,7 +332,7 @@ export class LiveTiles extends Tiles {
     if (this.#coverage.final || update.seq !== this.#seq + 1n)
       throw invalid('expected the next batch; replay from the cursor');
     const bytes = update.patch instanceof Uint8Array ? update.patch : framed(update.patch);
-    if (bytes.byteLength > this.#limit) throw limit('a batch past maxPendingBytes');
+    if (bytes.byteLength > this.#index.maxPendingBytes) throw limit('a batch past maxPendingBytes');
     this.#busy = true;
     try {
       if (recordingWorker) {
@@ -372,10 +401,7 @@ export class LiveTiles extends Tiles {
     if (!ahead) this.#pending = undefined;
     const final = !ahead && !!p.final;
     const seq = ahead ? this.#seq : p.seq;
-    if (
-      final === this.#coverage.final &&
-      JSON.stringify(archived) === JSON.stringify(this.#coverage.archived)
-    ) {
+    if (final === this.#coverage.final && same(archived, this.#coverage.archived)) {
       this.#coverage.seq = String(seq);
       return;
     }
@@ -405,7 +431,7 @@ export class LiveTiles extends Tiles {
       ...frontier,
       fields: this.#index.fields,
       chunk: this.#index.chunk,
-      maxPendingBytes: this.#limit,
+      maxPendingBytes: this.#index.maxPendingBytes,
     });
   }
   #progress(final: boolean): { archived: Ends; last: (number | null)[] } {
@@ -449,20 +475,24 @@ export class LiveTiles extends Tiles {
   static fromBase(name: string, index: Index, base: Uint8Array, options: LiveTilesOptions) {
     return new LiveTiles(name, 'live.json', index, base, options);
   }
-  /** @internal The spans complete since the last publication, and what they bring it to. */
+  /**
+   * @internal The spans complete since the last publication, and what they bring it to: the
+   * batches taken when they were written, which the worker that wrote them had taken too, since it
+   * answers in turn after each batch before.
+   */
   async archive(final: boolean): Promise<{ coverage: Coverage; files: FileBytes[] }> {
-    const archived = this.#progress(final).archived;
-    const coverage = { seq: String(this.#seq), archived, final };
-    const files: FileBytes[] = [];
-    if (final || JSON.stringify(archived) !== JSON.stringify(this.#coverage.archived)) {
+    let files: FileBytes[] = [];
+    const before = this.#progress(final).archived;
+    if (final || !same(before, this.#coverage.archived)) {
       if (recordingWorker) {
         const answer = await this.#request({ kind: 'spans', final });
         if (!answer.files) throw invalid('worker returned no archive response');
-        files.push(...answer.files);
+        files = answer.files;
       } else
         this.#source.spans(final, (path: string, bytes: Uint8Array) => files.push([path, bytes]));
     }
-    return { coverage, files };
+    const archived = this.#progress(final).archived;
+    return { coverage: { seq: String(this.#seq), archived, final }, files };
   }
   /** @internal A checkpoint to resume from, or with `base`, the base of the final archive. */
   capture(base: boolean) {
@@ -503,8 +533,8 @@ export class TileWriter {
   #archiving = false;
   #again = false;
   #failure?: Error;
-  /** Set once `finish()` was called: the recording takes no more batches. */
-  #ending = false;
+  /** The last batch, once `finish()` began: the recording takes none after it. */
+  #endsAt?: bigint;
   #closed = false;
   #released = false;
   readonly #published = new Set<(published: LivePublished) => void>();
@@ -551,11 +581,11 @@ export class TileWriter {
       url: recording + '/{field}/{level}/{index}.latk',
       checkpoint,
       published: { seq: '0', archived, final: false },
+      ending: null,
     };
     const bytes = base.toBytes();
     const source = LiveTiles.fromBase(base.name, index, bytes, {
       fetch: (path) => options.store.read(path),
-      maxPendingBytes,
     });
     const writer = new TileWriter(source, options.store, index);
     try {
@@ -569,20 +599,19 @@ export class TileWriter {
   }
 
   /**
-   * Opens the recording in `store` again, as dataset `name`, from its last checkpoint. Append the
-   * batches after {@link TileWriter.cursor} again, in order, before anything else.
+   * Opens the recording in `store` again, as dataset `name`, from its last checkpoint, with the
+   * options it was created with. Append the batches after {@link TileWriter.cursor} again, in
+   * order, before anything else. A recording whose finish began takes the batches up to where it
+   * ended, then only {@link TileWriter.finish}.
    */
-  static async resume(
-    name: string,
-    store: TileStore,
-    options: Omit<LiveTilesOptions, 'fetch'> = {},
-  ): Promise<TileWriter> {
+  static async resume(name: string, store: TileStore, wait: Wait = {}): Promise<TileWriter> {
     const { live, index } = await LiveTiles.restore(name, 'live.json', {
-      ...options,
+      ...wait,
       fetch: (path) => store.read(path),
     });
     const writer = new TileWriter(live, store, index);
     writer.#last = event(index.recording, index.published);
+    if (index.ending !== null) writer.#endsAt = BigInt(index.ending);
     return writer;
   }
 
@@ -594,18 +623,21 @@ export class TileWriter {
   /**
    * Appends the next batch: appends of every row of the recorded fields, at coordinates that do
    * not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-   * the numbered batch to give readers elsewhere. Waits for the archive only when the entries
-   * not yet archived would pass `maxPendingBytes`, and then fails as the archive failed.
+   * the numbered batch to give readers elsewhere, which holds its own copy of the batch, so the
+   * page may reuse `patch`. Waits for the archive only when the entries not yet archived would
+   * pass `maxPendingBytes`, and then fails as the archive failed.
    */
   async append(patch: Patch | Uint8Array): Promise<LiveAppend> {
     this.#check();
     if (this.#appending) throw limit('await the pending append');
-    if (this.#ending) throw invalid('the recording was finished');
+    const seq = this.cursor.seq + 1n;
+    if (this.#endsAt !== undefined && seq > this.#endsAt)
+      throw invalid('the recording was finished');
     const update: LiveAppend = {
       kind: 'append',
       recording: this.#index.recording,
-      seq: this.cursor.seq + 1n,
-      patch: patch instanceof Uint8Array ? patch : framed(patch),
+      seq,
+      patch: patch instanceof Uint8Array ? patch.slice() : patch.toBytes(),
     };
     this.#appending = true;
     try {
@@ -650,8 +682,9 @@ export class TileWriter {
 
   /**
    * Archives what is complete, then writes a checkpoint and points `live.json` to it. Readers that
-   * open the recording start there, so a feed may forget the batches before the cursor it
-   * resolves with.
+   * open the recording start there, and so does {@link TileWriter.resume}, so a feed may forget
+   * the batches before the cursor it resolves with. A checkpoint of the batches and archive of the
+   * last one writes nothing.
    */
   async checkpoint(): Promise<LiveCursor> {
     this.#ready();
@@ -659,26 +692,35 @@ export class TileWriter {
     return this.#serial(async () => {
       // Destroyed while the archive ran, the sources may be released.
       this.#check();
+      const last = this.#index.checkpoint;
       if (this.#index.published.final) return this.cursor;
       const { frontier, bytes } = this.#live.capture(false);
-      const path = `${this.#index.recording}/checkpoints/${frontier.seq}.latk`;
+      if (frontier.seq === last.seq && same(frontier.archived, last.archived))
+        return { recording: this.#index.recording, seq: BigInt(last.seq) };
+      // Each checkpoint has a name of its own, as the store keeps each file once.
+      const path = `${this.#index.recording}/checkpoints/${frontier.seq}-${random()}.latk`;
       await this.#store.put(path, bytes);
-      const index = { ...this.#index, checkpoint: { ...frontier, data: path } };
-      await this.#store.publish('live.json', format(index));
-      this.#index = index;
-      return { recording: index.recording, seq: BigInt(frontier.seq) };
+      await this.#reindex({ checkpoint: { ...frontier, data: path } });
+      return { recording: this.#index.recording, seq: BigInt(frontier.seq) };
     });
   }
 
   /**
-   * Ends the recording: archives every entry, the last spans partly full, and writes the archive's
-   * `frames.json`. Resolves with the final publication. Calling it again resolves with it again.
+   * Ends the recording at the last batch appended: archives every entry, the last spans partly
+   * full, and writes the archive's `frames.json`. Resolves with the final publication. Calling it
+   * again resolves with it again. `live.json` says where the recording ends before the partial
+   * spans are written, so a writer that resumes after a finish that failed ends there too.
    */
   async finish(): Promise<LivePublished> {
     this.#ready();
-    this.#ending = true;
+    this.#endsAt ??= this.cursor.seq;
+    if (this.cursor.seq !== this.#endsAt)
+      throw invalid('append the batches through the end of the recording again first');
+    const ending = String(this.#endsAt);
     return this.#serial(async () => {
+      this.#check();
       if (this.#last?.final) return this.#last;
+      if (this.#index.ending !== ending) await this.#reindex({ ending });
       const published = (await this.#publish(true))!;
       emit(this.#published, published);
       return published;
@@ -755,7 +797,7 @@ export class TileWriter {
     const { coverage, files } = await this.#live.archive(final);
     if (!final && !files.length) return undefined;
     const recording = this.#index.recording;
-    await Promise.all(files.map(([path, bytes]) => this.#store.put(`${recording}/${path}`, bytes)));
+    await putAll(this.#store, `${recording}/`, files);
     let checkpoint = this.#index.checkpoint;
     if (final) {
       const base = `${recording}/final.latk`;
@@ -764,13 +806,18 @@ export class TileWriter {
       await this.#store.publish('frames.json', this.#live.manifest(base));
       checkpoint = { ...frontier, archived: coverage.archived, final: true, data: base };
     }
-    const index = { ...this.#index, published: coverage, checkpoint };
-    await this.#store.publish('live.json', format(index));
+    await this.#reindex({ published: coverage, checkpoint });
     const publication = event(recording, coverage);
     await this.#live.apply(publication);
-    this.#index = index;
     this.#last = publication;
     return publication;
+  }
+
+  /** Publishes `live.json` with `change`, and keeps it as the writer's index. */
+  async #reindex(change: Partial<Index>) {
+    const index = { ...this.#index, ...change };
+    await this.#store.publish('live.json', format(index));
+    this.#index = index;
   }
 
   /** Releases both sources once destroyed and idle. */

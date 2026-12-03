@@ -1407,22 +1407,23 @@ impl View {
         let projected = self.projected();
         self.marks.iter().any(|m| {
             let flow = &m.mark.theme_or(&self.scene.theme).flow;
-            m.drawable() && m.mark.flows() && flow.color.a > 0.0 && !self.tiny(flow.length, &projected)
+            m.drawable() && m.mark.flows() && flow.color.a > 0.0 && !tiny(flow.length, &self.scene, &projected)
         })
     }
 
-    /// Whether every mark's comets are too small to see. Sized in position units, they shrink with
-    /// the drawing as the view zooms out. With tails under two CSS pixels they show nothing, so they
-    /// rest, and the view asks for no frames on their account.
-    pub(super) fn comets_tiny(&self) -> bool {
+    /// Rests the comets of each mark too small to see, and says whether every flowing mark's are.
+    /// Sized in position units, comets shrink with the drawing as the view zooms out. With tails
+    /// under two CSS pixels they show nothing, so they rest: a mark's draw and cost nothing, and
+    /// once every mark's do, the view asks for no frames on their account.
+    pub(super) fn rest_tiny_comets(&mut self) -> bool {
         let projected = self.projected();
-        let flowing = self.marks.iter().filter(|m| m.mark.flows());
-        flowing.map(|m| m.mark.theme_or(&self.scene.theme).flow.length).all(|length| self.tiny(length, &projected))
-    }
-
-    /// Whether comets whose tails are `length` long are too small to see at `projected`'s zoom.
-    fn tiny(&self, length: crate::Length, projected: &camera::Projected) -> bool {
-        matches!(length, crate::Length::Units(_)) && uniforms::px(length, &self.scene, projected) < 2.0
+        let mut all = true;
+        for shown in &mut self.marks {
+            let length = shown.mark.theme_or(&self.scene.theme).flow.length;
+            shown.comets_rest = shown.mark.flows() && tiny(length, &self.scene, &projected);
+            all &= !shown.mark.flows() || shown.comets_rest;
+        }
+        all
     }
 
     /// Whether this frame left work for the next one (taking `input` or not): pages over the
@@ -1680,4 +1681,10 @@ fn absent(shown: &Shown, snapshots: &[Snapshot], tiles: &crate::tiles::TileSets)
     let style = shown.mark.style();
     let data = snapshots.iter().find(|d| *d.name() == style.data)?;
     (shown.compiled.is_none() && !tiles.owns(&style.data)).then(|| shown.mark.absent_from(data)).flatten()
+}
+
+/// Whether comets whose tails are `length` long are too small to see at `projected`'s zoom in
+/// `scene`.
+fn tiny(length: crate::Length, scene: &Scene, projected: &camera::Projected) -> bool {
+    matches!(length, crate::Length::Units(_)) && uniforms::px(length, scene, projected) < 2.0
 }

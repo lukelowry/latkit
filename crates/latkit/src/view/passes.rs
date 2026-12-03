@@ -324,7 +324,7 @@ impl Marks<'_> {
             if !(self.layered && shown.kind().opaque_whole()) {
                 self.draw(pass, drawn, inner, i, shown, Draw::Rows);
             }
-            if comets && shown.mark.flows() {
+            if comets && shown.mark.flows() && !shown.comets_rest {
                 self.draw(pass, drawn, inner, i, shown, Draw::Comets);
             }
             self.stroke_markers(pass, drawn, inner, i, shown, Draw::Rows);

@@ -80,11 +80,27 @@ pub struct Tiles {
 
 /// A live recording's tiles: the recording, its head before the last publication released
 /// entries, so a view drawing them finds them even when the publication came before its frame,
-/// and its span template.
+/// the sets yet to take that head, and its span template.
 pub(crate) struct Live {
     pub(crate) recording: crate::Recording,
     pub(crate) previous: Option<Arc<Handoff>>,
+    waiting: Vec<u64>,
     pub(crate) template: String,
+}
+
+impl Live {
+    /// Notes that set `set` took `handoff`, once it drew what the publication released, or with
+    /// `None`, stopped drawing. Once every set that drew the recording when it was published has,
+    /// the head before it is dropped, freeing the entries the publication released.
+    pub(crate) fn took(&mut self, set: u64, handoff: Option<&Arc<Handoff>>) {
+        if handoff.is_some_and(|handoff| !self.previous.as_ref().is_some_and(|p| Arc::ptr_eq(p, handoff))) {
+            return;
+        }
+        self.waiting.retain(|&id| id != set);
+        if self.waiting.is_empty() {
+            self.previous = None;
+        }
+    }
 }
 
 /// A recording's head before a publication, and what was archived then.
@@ -124,7 +140,7 @@ impl Tiles {
         template: String,
     ) -> Self {
         let mut tiles = Self::new(name, url);
-        tiles.live = Some(Arc::new(Mutex::new(Live { recording, previous: None, template })));
+        tiles.live = Some(Arc::new(Mutex::new(Live { recording, previous: None, waiting: Vec::new(), template })));
         tiles
     }
 
@@ -165,7 +181,9 @@ impl Tiles {
         let archived = state.recording.archived().to_vec();
         state.recording.publish(seq, ends, terminal)?;
         if before != state.recording.snapshot() {
-            state.previous = Some(Arc::new(Handoff { head: before, archived }));
+            // Only the sets drawing the recording now may hold none of what it released.
+            state.waiting = self.refreshes.views.ids();
+            state.previous = (!state.waiting.is_empty()).then(|| Arc::new(Handoff { head: before, archived }));
         }
         drop(state);
         self.refreshes.views.wake_all();

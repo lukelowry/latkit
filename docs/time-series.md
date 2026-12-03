@@ -130,7 +130,8 @@ Each batch appends every row of the fields it names, at coordinates that do not 
 each append before the next: it resolves once views can draw the batch, and waits for the archive
 only when the entries not yet archived would pass `maxPendingBytes`. `finish()` archives the rest
 and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
-under the recording's directory, and must accept the same bytes written twice.
+under the recording's directory, each path once with the same bytes, and must accept the same
+bytes written twice.
 
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
 new name: the rows and fields of one never change.
@@ -152,10 +153,13 @@ for await (const update of subscribe(live.cursor)) await live.apply(update);
 
 An update a reader already took does nothing. After a gap, replay from its cursor. A
 publication may arrive before the batches it covers. `writer.checkpoint()` writes a checkpoint
-that new readers open, so the feed may forget the batches before it.
+that new readers open, so the feed may forget the batches before it. A publication's batch is not
+such a point: its spans hold only part of that batch.
 
 After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Append the batches
-after its cursor again, in order, then go on. See the [index format](formats.md#live-recording-index).
+after its cursor again, in order, then go on. A recording whose `finish()` began takes the
+batches up to its end again, then only `finish()`. See the
+[index format](formats.md#live-recording-index).
 
 ## Stream
 

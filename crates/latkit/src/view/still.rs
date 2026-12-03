@@ -188,7 +188,7 @@ impl View {
     /// The first mark whose comets travel.
     fn moving_comets(&self) -> Option<usize> {
         let comets = self.own_motion().0;
-        self.marks.iter().position(|m| comets && m.drawable() && m.instances() > 0 && m.mark.flows())
+        self.marks.iter().position(|m| comets && m.drawable() && m.instances() > 0 && m.mark.flows() && !m.comets_rest)
     }
 }
 

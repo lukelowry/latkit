@@ -14,13 +14,12 @@ type Answer = { ready?: boolean; bytes?: Uint8Array; files?: FileBytes[]; error?
 /**
  * A recording's worker. Requests run one at a time, in the order made. A worker that fails, times
  * out, or answers with an error other than `invalid` or `limit` is closed, and the next request
- * opens another from the recording's checkpoint. An idle worker closes after 30 seconds, releasing
- * its memory.
+ * opens another from the recording's checkpoint. Otherwise it lives as long as the recording, so a
+ * feed however slow never pays to open it again.
  */
 export class Ingest {
   #worker?: Worker;
   #generation = 0;
-  #idle?: ReturnType<typeof setTimeout>;
   #cancel?: () => void;
   #queue: Promise<unknown> = Promise.resolve();
   #disposed = false;
@@ -28,7 +27,6 @@ export class Ingest {
   /** Closes the worker. The next request opens another. */
   close() {
     this.#generation++;
-    clearTimeout(this.#idle);
     this.#worker?.terminate();
     this.#worker = undefined;
     this.#cancel?.();
@@ -59,7 +57,6 @@ export class Ingest {
     checkpoint: () => Extract<Command, { kind: 'open' }>,
   ): Promise<Answer> {
     if (this.#disposed) throw thrown({ code: 'destroyed', message: 'recording worker closed' });
-    clearTimeout(this.#idle);
     let answer: Answer;
     try {
       if (!this.#worker) {
@@ -87,10 +84,8 @@ export class Ingest {
       // A command it couldn't take leaves it as it was. Any other failure may have broken it.
       const code = (cause as { code?: unknown }).code;
       if (code !== 'invalid' && code !== 'limit') this.close();
-      else this.#idle = setTimeout(() => this.close(), 30_000);
       throw cause;
     }
-    this.#idle = setTimeout(() => this.close(), 30_000);
     return answer;
   }
 

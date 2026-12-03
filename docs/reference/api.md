@@ -234,16 +234,19 @@ writer.destroy();
   tables' rows, and publishes the recording's `live.json` to the store.
 
 {#tilewriter-resume .member}
-`static` **`resume`**`(name: string, store:` [`TileStore`](#tilestore)`, options?: Omit<`[`LiveTilesOptions`](#livetilesoptions)`, 'fetch'>): Promise<TileWriter>` [¶](#tilewriter-resume){.headerlink}
-: Opens the recording in `store` again, as dataset `name`, from its last checkpoint. Append the
-  batches after [`TileWriter.cursor`](#tilewriter-cursor) again, in order, before anything else.
+`static` **`resume`**`(name: string, store:` [`TileStore`](#tilestore)`, wait?:` [`Wait`](#wait)`): Promise<TileWriter>` [¶](#tilewriter-resume){.headerlink}
+: Opens the recording in `store` again, as dataset `name`, from its last checkpoint, with the
+  options it was created with. Append the batches after [`TileWriter.cursor`](#tilewriter-cursor) again, in
+  order, before anything else. A recording whose finish began takes the batches up to where it
+  ended, then only [`TileWriter.finish()`](#tilewriter-finish).
 
 {#tilewriter-append .member}
 **`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveAppend`](#liveappend)`>` [¶](#tilewriter-append){.headerlink}
 : Appends the next batch: appends of every row of the recorded fields, at coordinates that do
   not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-  the numbered batch to give readers elsewhere. Waits for the archive only when the entries
-  not yet archived would pass `maxPendingBytes`, and then fails as the archive failed.
+  the numbered batch to give readers elsewhere, which holds its own copy of the batch, so the
+  page may reuse `patch`. Waits for the archive only when the entries not yet archived would
+  pass `maxPendingBytes`, and then fails as the archive failed.
 
 {#tilewriter-on .member}
 **`on`**`(type: 'published', listener: (published:` [`LivePublished`](#livepublished)`) => void): () => void` [¶](#tilewriter-on){.headerlink}
@@ -259,13 +262,16 @@ writer.destroy();
 {#tilewriter-checkpoint .member}
 **`checkpoint`**`(): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-checkpoint){.headerlink}
 : Archives what is complete, then writes a checkpoint and points `live.json` to it. Readers that
-  open the recording start there, so a feed may forget the batches before the cursor it
-  resolves with.
+  open the recording start there, and so does [`TileWriter.resume()`](#tilewriter-resume), so a feed may forget
+  the batches before the cursor it resolves with. A checkpoint of the batches and archive of the
+  last one writes nothing.
 
 {#tilewriter-finish .member}
 **`finish`**`(): Promise<`[`LivePublished`](#livepublished)`>` [¶](#tilewriter-finish){.headerlink}
-: Ends the recording: archives every entry, the last spans partly full, and writes the archive's
-  `frames.json`. Resolves with the final publication. Calling it again resolves with it again.
+: Ends the recording at the last batch appended: archives every entry, the last spans partly
+  full, and writes the archive's `frames.json`. Resolves with the final publication. Calling it
+  again resolves with it again. `live.json` says where the recording ends before the partial
+  spans are written, so a writer that resumes after a finish that failed ends there too.
 
 {#tilewriter-destroy .member}
 **`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
@@ -324,7 +330,9 @@ Spans of a recording that its writer archived, readable from the recording's dir
 
 {#livepublished-seq .member}
 **`seq`**`: bigint` [¶](#livepublished-seq){.headerlink}
-: The last batch the archive holds.
+: The last batch taken when these spans were written. They hold only its whole spans, so the
+  entries after them stay in memory: a feed keeps the batches after a checkpoint's cursor, not
+  this, for the readers that open the recording (see [`TileWriter.checkpoint()`](#tilewriter-checkpoint)).
 
 {#livepublished-archived .member}
 **`archived`**`: readonly (readonly bigint[])[]` [¶](#livepublished-archived){.headerlink}
@@ -340,15 +348,10 @@ Spans of a recording that its writer archived, readable from the recording's dir
 ### `LiveTilesOptions`
 
 {.signature}
-`interface LiveTilesOptions extends` [`TilesOptions`](#tilesoptions)`,` [`Wait`](#wait)
+`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
 
-Options for opening a recording with [`Tiles.live()`](#tiles-live).
-
-{#livetilesoptions-maxpendingbytes .member}
-**`maxPendingBytes`**`?: number` [¶](#livetilesoptions-maxpendingbytes){.headerlink}
-: The most bytes of entries not yet archived the reader holds. Defaults to the writer's. A reader
-  that holds less can fail to take a batch, as `limit`: apply the next publication, which
-  releases what is archived, then the batch again.
+Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries not yet
+archived as its writer does, within the recording's `maxPendingBytes`.
 
 (liveupdate)=
 
@@ -409,8 +412,8 @@ Options for [`TileWriter.create()`](#tilewriter-create).
 
 {#tilewriteroptions-maxpendingbytes .member}
 **`maxPendingBytes`**`?: number` [¶](#tilewriteroptions-maxpendingbytes){.headerlink}
-: The most bytes of entries not yet archived. An append past it waits for the archive. Defaults
-  to 256 MiB.
+: The most bytes of entries not yet archived, for the writer and every reader. An append past it
+  waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
 
 (data)=
 

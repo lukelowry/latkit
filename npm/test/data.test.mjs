@@ -39,7 +39,8 @@ const next = (writer, type) =>
 test('a recording archives behind its appends, retries what failed, and resumes from its checkpoint', async () => {
   const files = new Map();
   const writes = [];
-  let fail = false;
+  // Publishing the path it accepts fails once.
+  let fail = () => false;
   let held;
   const store = {
     async read(path) {
@@ -53,8 +54,8 @@ test('a recording archives behind its appends, retries what failed, and resumes 
       writes.push(path);
     },
     async publish(path, bytes) {
-      if (fail) {
-        fail = false;
+      if (fail(path)) {
+        fail = () => false;
         throw new Error('interrupted');
       }
       files.set(path, bytes);
@@ -84,7 +85,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   // fails is reported, then tried again with the next batch.
   let release;
   held = new Promise((resolve) => (release = resolve));
-  fail = true;
+  fail = () => true;
   const failed = next(writer, 'error');
   const second = await writer.append(frames(7, 3));
   assert.deepEqual(writes, [], 'the append did not wait for the store');
@@ -92,7 +93,11 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   held = undefined;
   assert.match((await failed).message, /interrupted/);
   const published = next(writer, 'published');
-  const third = await writer.append(frames(10, 2));
+  // The batch it resolves with keeps its bytes, however the page reuses its own.
+  const reused = frames(10, 2).toBytes();
+  const third = await writer.append(reused);
+  reused.fill(0);
+  assert.deepEqual(third.patch, frames(10, 2).toBytes());
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -108,6 +113,9 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   assert.deepEqual(await again, ack, 'the last publication is announced again');
   assert.equal(writes.length, before, 'replaying reuses the archive');
   await writer.checkpoint();
+  const checkpointed = writes.length;
+  await writer.checkpoint();
+  assert.equal(writes.length, checkpointed, 'a checkpoint of nothing new writes nothing');
   const indexUrl = '/runs/42/live.json?token=a/b#cursor/c';
   const reads = [];
   const late = await Tiles.live('grid', indexUrl, {
@@ -116,10 +124,22 @@ test('a recording archives behind its appends, retries what failed, and resumes 
       return store.read(path === indexUrl ? 'live.json' : path.slice('/runs/42/'.length));
     },
   });
-  assert.deepEqual(reads, [indexUrl, '/runs/42/run/checkpoints/3.latk']);
+  assert.equal(reads[0], indexUrl);
+  assert.match(
+    reads[1],
+    /^\/runs\/42\/run\/checkpoints\/3-[0-9a-f]{24}\.latk$/,
+    'a name of its own',
+  );
   assert.deepEqual(late.cursor, reader.cursor);
   const batch = (seq) => ({ kind: 'append', recording: 'run', seq, patch: frames(12, 1) });
   await assert.rejects(late.apply(batch(5n)), { code: 'invalid' }, 'a gap');
+  // A finish cut short after its last spans are written ends the recording there, resumed or not,
+  // so no span is written again with other bytes.
+  fail = (path) => path === 'frames.json';
+  await assert.rejects(writer.finish(), /interrupted/);
+  writer.destroy();
+  writer = await TileWriter.resume('grid', store);
+  await assert.rejects(writer.append(frames(12, 1)), { code: 'invalid' }, 'past its end');
   const final = await writer.finish();
   assert.equal(final.final, true);
   await assert.rejects(writer.append(frames(12, 1)), { code: 'invalid' }, 'finished');

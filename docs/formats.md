@@ -117,16 +117,18 @@ relative to that directory. `fields` lists the recorded fields in order: a field
     "seq": "0",
     "archived": [["0", "0", "0", "0", "0", "0", "0"]],
     "final": false
-  }
+  },
+  "ending": null
 }
 ```
 
 Batch numbers and entry counts are unsigned 64-bit integers written as decimal strings, and
-`bigint`s in JavaScript. `published` names the last batch the archive holds, and per field, the
-end of the entries archived at levels 0 through 6. Level 0 counts frames, and level `k` buckets of
-`8^k` frames. Until the recording ends, each end is a multiple of `chunk`. `maxPendingBytes` is
-the most bytes of entries not yet archived the writer holds, which readers hold too unless they
-ask otherwise. `checkpoint.data` is a
-dataset holding the entries not yet archived, as of batch `seq`, and `last` the coordinate of each
-field's last frame. `published` may be newer than the checkpoint. Once `final`, the directory also
-holds a `frames.json` of the whole recording.
+`bigint`s in JavaScript. `published` names the last batch taken when its spans were written, and
+per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
+`k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of `chunk`.
+`maxPendingBytes` is the most bytes of entries not yet archived that the writer and every reader
+hold. `checkpoint.data` is a dataset holding the entries not yet archived, as of batch `seq`, and
+`last` the coordinate of each field's last frame. Each checkpoint is a file of its own under
+`checkpoints/`. `published` may be newer than the checkpoint. `ending` names the last batch once
+the writer began to finish, before it writes the last spans, which are partly full. Once `final`,
+the directory also holds a `frames.json` of the whole recording.

@@ -51,9 +51,14 @@ export async function recording(
   // Publications by the batch they follow: what a reader takes after that batch.
   const publications = new Map<number, LivePublished>();
   const landed: LivePublished[] = [];
+  // When each measured batch was appended, and how long its spans took to publish after.
+  const appended = new Map<bigint, number>();
+  const archive: number[] = [];
   writer?.on('published', (published) => {
     landed.push(published);
     publications.set(Number(published.seq) - 1, published);
+    const at = appended.get(published.seq);
+    if (at !== undefined) archive.push(performance.now() - at);
   });
   const producer = new Worker(new URL('./live-feed.ts', import.meta.url), { type: 'module' });
   const batch = (i: number) =>
@@ -98,8 +103,7 @@ export async function recording(
   const append: number[] = [],
     cpu: number[] = [],
     device: number[] = [],
-    uploaded: number[] = [],
-    boundaries: number[] = [];
+    uploaded: number[] = [];
   const samples = [];
   const warm = Math.floor(Math.min(10, batches / 3));
   let startedTasks = 0,
@@ -119,8 +123,10 @@ export async function recording(
           landed.push(ack);
           await reader.apply(ack);
         }
-      } else if (writer) await writer.append(patch);
-      else base.apply(patch);
+      } else if (writer) {
+        await writer.append(patch);
+        if (i >= warm) appended.set(BigInt(i + 1), performance.now());
+      } else base.apply(patch);
       const written = performance.now() - started;
       const rendered = await draw();
       if (i >= warm) {
@@ -130,7 +136,6 @@ export async function recording(
             JSON.stringify(ack, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
           ).length;
         append.push(written);
-        if (landed.length) boundaries.push(written);
         uploaded.push(gpu.work.uploaded - prior);
         cpu.push(rendered.cpu);
         device.push(...rendered.device);
@@ -157,7 +162,7 @@ export async function recording(
       controlBytes: control / (batches - warm),
       applyMs: quantile(append, 0.5),
       applyP95: quantile(append, 0.95),
-      sealMs: boundaries.length ? quantile(boundaries, 0.5) : null,
+      archiveMs: archive.length ? quantile(archive, 0.5) : null,
       renderCpuMs: quantile(cpu, 0.5),
       renderCpuP95: quantile(cpu, 0.95),
       gpuEarlyMs: half ? quantile(device.slice(0, half), 0.5) : null,
@@ -166,6 +171,8 @@ export async function recording(
       samples,
     };
   } finally {
+    // Archiving the last batches may still be writing files: let it end before they go.
+    await writer?.checkpoint().catch(() => undefined);
     producer.terminate();
     view.destroy();
     reader?.destroy();

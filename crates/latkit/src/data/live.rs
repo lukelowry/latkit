@@ -97,8 +97,18 @@ impl Recording {
     /// A recording of `fields` of the tables of `base`, in spans of `chunk` entries, holding at most
     /// `limit` bytes of entries not yet archived. A field's place in `fields` is its index in the
     /// archive's paths. Fails unless `chunk` is a multiple of 8 from 8 to 2^20, each field is a
-    /// sampled field or new, and a span of every level fits `limit`.
+    /// sampled field or new, a span of every level fits `limit`, and the frames `base` holds of
+    /// each field are all its frames, from the first, within `limit`.
     pub fn new(base: Snapshot, fields: Vec<(Name, Name)>, chunk: u32, limit: u64) -> Result<Self> {
+        let mut recording = Self::declared(base, fields, chunk, limit)?;
+        let last = recording.last.clone();
+        recording.check(last)?;
+        Ok(recording)
+    }
+
+    /// A recording of `fields` of `head`, as [`new`](Recording::new) makes one, before what `head`
+    /// holds is checked against what is archived.
+    fn declared(base: Snapshot, fields: Vec<(Name, Name)>, chunk: u32, limit: u64) -> Result<Self> {
         if !chunks(chunk) {
             return Err(Error::invalid("a span must hold a multiple of 8 entries, from 8 to 2^20"));
         }
@@ -148,9 +158,10 @@ impl Recording {
         self.seq
     }
 
-    /// A recording from checkpoint `bytes`, as [`new`](Recording::new) makes one from a base.
+    /// A recording from checkpoint `bytes`, as [`new`](Recording::new) makes one from a base, to take
+    /// up with [`resume`](Recording::resume), which checks it against what is archived.
     pub fn from_checkpoint(bytes: &[u8], fields: Vec<(Name, Name)>, chunk: u32, limit: u64) -> Result<Self> {
-        Self::new(Snapshot::from_bytes(bytes)?, fields, chunk, limit)
+        Self::declared(Snapshot::from_bytes(bytes)?, fields, chunk, limit)
     }
 
     /// Appends batch `seq` as [`append`](Recording::append) does, and returns the entries it added
@@ -399,31 +410,40 @@ impl Recording {
         let mut next = self.clone();
         next.seq = seq;
         next.publish(seq, ends, terminal)?;
-        for (i, coordinate) in last.iter_mut().enumerate() {
-            let samples = next.samples(i);
-            if seq == 0 && coordinate.is_none() {
-                *coordinate = samples.end().checked_sub(1).and_then(|f| samples.at(f));
+        if seq == 0 {
+            for (coordinate, &from) in last.iter_mut().zip(&self.last) {
+                *coordinate = coordinate.or(from);
             }
-            let coordinate = *coordinate;
+        }
+        next.check(last)?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Takes `last` as each field's last coordinate once the head holds what it should: every
+    /// frame from the first, the entries of every level not yet archived, and each field's last
+    /// frame at its `last` coordinate, within `limit` bytes.
+    fn check(&mut self, last: Vec<Option<f64>>) -> Result<()> {
+        for (i, &coordinate) in last.iter().enumerate() {
+            let samples = self.samples(i);
             if samples.start() != 0
                 || (samples.end() == 0) != coordinate.is_none()
                 || samples.end().checked_sub(1).and_then(|f| samples.at(f)).is_some_and(|t| Some(t) != coordinate)
             {
-                return Err(Error::invalid("checkpoint coordinates disagree with field head"));
+                return Err(Error::invalid("a field's frames must start at its first, and end at its last coordinate"));
             }
             for level in 0..=LEVELS {
-                let entries = next.archived[i][level as usize]..samples.end() / bucket_frames(level);
+                let entries = self.archived[i][level as usize]..samples.end() / bucket_frames(level);
                 if !entries.is_empty() && !samples.contains_run(&Run { level, entries }) {
-                    return Err(Error::invalid("checkpoint is missing unpublished entries"));
+                    return Err(Error::invalid("the head is missing entries not yet archived"));
                 }
             }
         }
-        let heads: Vec<_> = (0..next.fields.len()).map(|i| next.samples(i).end()).collect();
-        if next.size(&heads) > next.limit {
-            return Err(Error::Limit("checkpoint exceeds pending byte limit".into()));
+        let heads: Vec<_> = (0..self.fields.len()).map(|i| self.samples(i).end()).collect();
+        if self.size(&heads) > self.limit {
+            return Err(Error::Limit("the entries not yet archived pass the pending byte limit".into()));
         }
-        next.last = last;
-        *self = next;
+        self.last = last;
         Ok(())
     }
 
@@ -606,5 +626,14 @@ mod tests {
         assert!(r.samples(0).value(0, 7).is_none());
         r.append(2, Patch::new().append("Bus", [107.0], [("v", vec![2.0])])).unwrap();
         assert_eq!(r.samples(0).value(0, 8), Some(2.0));
+        // A base's frames are the recording's first, and count against its limit.
+        let held = Data::from(base(1));
+        let at: Vec<f64> = (0..1000).map(f64::from).collect();
+        held.apply(Patch::new().append("Bus", at, [("v", vec![1.0; 1000])])).unwrap();
+        let fields = || vec![("Bus".into(), "v".into())];
+        assert!(Recording::new(held.snapshot(), fields(), 8, 1536).is_err(), "past the limit");
+        Recording::new(held.snapshot(), fields(), 8, 1 << 20).unwrap();
+        held.apply(Patch::new().forget(900.0)).unwrap();
+        assert!(Recording::new(held.snapshot(), fields(), 8, 1 << 20).is_err(), "without its first frames");
     }
 }

@@ -456,6 +456,10 @@ impl View {
             else {
                 continue;
             };
+            // Resting comets draw nothing. Their slots are placed once they show again.
+            if shown.comets_rest {
+                continue;
+            }
             let ends: Vec<u64> = shown.ends.iter().filter_map(|end| end.mark).map(|m| draws[m]).collect();
             let seen = stamp_of(((list.header, list.items, list.kept), generation, first, view));
             let stamp = stamp_of((seen, draws[i], ends));
@@ -656,7 +660,8 @@ impl View {
         let resting = self.comets_shown == 0.0;
         let mut due = Vec::new();
         for (i, shown) in self.marks.iter_mut().enumerate() {
-            let read = shown.mark.dashes() || shown.mark.measures_markers() || shown.mark.blended() || !resting;
+            let comets = !resting && !shown.comets_rest;
+            let read = shown.mark.dashes() || shown.mark.measures_markers() || shown.mark.blended() || comets;
             if shown.segments.list.is_none()
                 || !shown.drawable()
                 || !shown.measures_paths()

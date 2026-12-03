@@ -173,6 +173,9 @@ pub(crate) struct Shown {
     /// Whether it measures distance along its paths in position units, for comets spaced in them or
     /// on a plane seen straight down, rather than in CSS pixels on screen.
     pub(crate) along_units: bool,
+    /// Whether its comets are too small to see this frame, so they rest while other marks' travel:
+    /// they draw nothing, and nothing places or measures them.
+    pub(crate) comets_rest: bool,
     /// What the lanes of an edge mark's table ask of its list, read when the lane column it draws
     /// was last replaced: `lanes_at` is that column's generation.
     pub(crate) lanes: crate::derive::Laned,
@@ -252,6 +255,7 @@ impl Shown {
             geodesic: false,
             fans: false,
             along_units: false,
+            comets_rest: false,
             lanes: crate::derive::Laned::default(),
             lanes_at: 0,
             version: 0,

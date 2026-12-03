@@ -126,6 +126,10 @@ impl Drawing {
         }
         if !updated.standing_in && !updated.renewing && updated.failure.is_none() {
             self.settled = Some((head.version(), reading.clone()));
+            // Settled, the set holds what it draws of what the last publication released.
+            if let Some(handoff) = &previous {
+                live.lock().unwrap_or_else(PoisonError::into_inner).took(set, Some(handoff));
+            }
         }
         updated
     }

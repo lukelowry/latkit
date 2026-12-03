@@ -117,8 +117,8 @@ struct Held {
     landed: u64,
     /// When it is fetched again, if its last fetch failed.
     retry: Option<Retry>,
-    /// The retry of its last failure, kept once bytes land until they decode, so a piece that keeps
-    /// landing unreadable waits longer each time, and stays failed meanwhile.
+    /// The retry of its last failure, kept for a piece the source must hold once bytes land until
+    /// they decode, so one that keeps landing unreadable waits longer each time.
     failed: Option<Retry>,
 }
 
@@ -184,7 +184,7 @@ impl<K: Key> Tiling<K> {
         jobs: &Jobs<'_>,
     ) -> Drawn<K> {
         self.tick = UPDATES.fetch_add(1, Ordering::Relaxed) + 1;
-        self.land(jobs.waker());
+        self.land(pieces.required(), jobs.waker());
         // Decode wanted keys once fetched, and the fetched ancestors of keys still loading as
         // placeholders. Fetch the rest. A piece decoded immediately draws immediately.
         let mut decode: Vec<K> = Vec::new();
@@ -309,7 +309,7 @@ impl<K: Key> Tiling<K> {
 
     /// Clears the failure once a fetch succeeds and no piece is failing.
     pub(crate) fn recovered(&mut self) {
-        if self.held.values().all(|held| held.retry.is_none() && held.failed.is_none()) {
+        if self.held.values().all(|held| held.retry.is_none()) {
             self.failure = None;
         }
     }
@@ -323,8 +323,9 @@ impl<K: Key> Tiling<K> {
     /// failed is fetched again after its retry, which wakes `waker`. A renewed piece keeps the
     /// bytes it held meanwhile, and a piece renewed during its fetch is renewed again once the
     /// bytes land. A cancelled fetch leaves the piece as it was, to be fetched again once wanted. A
-    /// decode of a piece evicted since is dropped.
-    fn land(&mut self, waker: &Waker) {
+    /// decode of a piece evicted since is dropped. A piece the source must hold, when `required`,
+    /// that lands empty is still failing, and waits longer for its next fetch.
+    fn land(&mut self, required: bool, waker: &Waker) {
         let fetched: Vec<_> = self.fetching.iter().filter_map(|(key, p)| p.take().map(|r| (*key, r))).collect();
         for (key, result) in fetched {
             self.fetching.remove(&key);
@@ -349,7 +350,9 @@ impl<K: Key> Tiling<K> {
                     if renewed {
                         self.decoding.retain(|(k, _), _| *k != key);
                     }
-                    let failed = self.held.get(&key).and_then(|held| held.retry.or(held.failed));
+                    // A piece the source must hold waits longer each time it lands unreadable.
+                    let failed = self.held.get(&key).and_then(|held| held.retry.or(held.failed)).filter(|_| required);
+                    let missing = required && bytes.is_empty();
                     self.hold(key, bytes, None);
                     if let Some(held) = self.held.get_mut(&key) {
                         held.failed = failed;
@@ -357,7 +360,9 @@ impl<K: Key> Tiling<K> {
                     if stale {
                         self.renewing.insert(key);
                     }
-                    self.recovered();
+                    if !missing {
+                        self.recovered();
+                    }
                 }
             }
         }
@@ -392,10 +397,9 @@ impl<K: Key> Tiling<K> {
             } else {
                 let bytes = result.unwrap_or_default();
                 held.decoded.push((stamp, Patch::from_bytes(&bytes).unwrap_or_default(), bytes.len()));
-                held.failed = None;
-                decoded_any = true;
             }
         }
+        // A span that landed missing reports its failure until one decodes.
         if decoded_any {
             self.recovered();
         }
@@ -458,19 +462,10 @@ impl<K: Key> Tiling<K> {
         }
         if held.bytes.is_empty() {
             held.decoded.push((stamp, Patch::new(), 0));
-            // A piece the source lacks is no failure. One whose fetch failed still is.
-            if held.retry.is_none() && held.failed.take().is_some() {
-                self.recovered();
-            }
             return;
         }
         match pieces.decode(key, &held.bytes, jobs) {
-            Decoding::Now(patch) => {
-                held.decoded.push((stamp, patch, held.bytes.len()));
-                if held.failed.take().is_some() {
-                    self.recovered();
-                }
-            }
+            Decoding::Now(patch) => held.decoded.push((stamp, patch, held.bytes.len())),
             Decoding::Job(pending) => {
                 self.decoding.insert((key, stamp), DecodeJob { archive: false, pending });
             }

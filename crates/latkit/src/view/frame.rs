@@ -244,13 +244,15 @@ impl View {
     /// In a frame the user steers (`input`), comets rest while the camera moves by anything but an
     /// orbit: they fade out over [`FADE`] seconds as they slow to a stop, and once the camera has
     /// held still for [`REST`] seconds, they fade back in and travel on. Comets too small to see
-    /// rest as well (see [`View::comets_tiny`]). Hidden, they cost a frame nothing. Pictures and
+    /// rest as well, each mark's on its own (see [`View::rest_tiny_comets`]). Hidden, they cost a
+    /// frame nothing. Pictures and
     /// videos, and reduced motion, keep them.
     fn comets_travel(&mut self, uniform: &mut wgsl::Frame, step: f64, input: bool) -> bool {
         let fades = input && self.moves();
         let resting = fades && self.rig.moved_at.is_some_and(|at| self.clock.now() - at < REST);
         let most = if fades { step / FADE } else { 1.0 };
-        let toward = if resting || self.comets_tiny() { 0.0 } else { 1.0 };
+        let tiny = self.rest_tiny_comets();
+        let toward = if resting || tiny { 0.0 } else { 1.0 };
         self.comets_shown += (toward - self.comets_shown).clamp(-most, most);
         uniform.flow_shown = self.comets_shown as f32;
         self.comet_clock += step * self.comets_shown;
