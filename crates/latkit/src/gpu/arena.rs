@@ -988,7 +988,7 @@ mod tests {
 
     #[test]
     fn untouched_blocks_are_zero_and_recarved_blocks_are_cleared() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         let zero = |arena: &Arena| read(&gpu, arena, 0, 256).iter().all(|&word| word == 0);
@@ -1020,7 +1020,7 @@ mod tests {
 
     #[test]
     fn a_reservation_grows_the_pool_once_and_retires_the_buffer_it_replaces() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         // Twenty pages of a whole chunk each, for a pool of eight chunks.
@@ -1043,7 +1043,7 @@ mod tests {
 
     #[test]
     fn a_rewritten_page_keeps_its_block_and_uploads_only_the_rows_written() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         let rows = 4096_u32;
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn a_rewrite_grows_a_page_within_its_block_and_a_second_one_does_nothing() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         // 100 rows take a 128-word block, which holds 20 more.
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn pages_side_by_side_rewrite_in_one_write() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         // Two pages that fill their blocks, as a column's pages do.
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn an_unpinned_page_stays_cached_and_a_discarded_one_frees_its_block() {
-        let Some(gpu) = gpu() else { return };
+        let gpu = gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut arena = pool(&gpu);
         let mut asks = [page(vec![1.0; 64]), page(vec![2.0; 64])];

@@ -17,7 +17,7 @@ myst_heading_anchors = 3
 copybutton_prompt_text = r"^\$ "
 copybutton_prompt_is_regexp = True
 
-# latkit's default themes, as `cargo test -p latkit --test schema` checks them.
+# latkit's default themes, as `cargo test -p latkit --test contracts schema::` checks them.
 THEMES = json.loads((HERE / "_static/theme.json").read_text())
 # Text and rules, from ink to faint: the same in every latkit and companion page.
 NEUTRAL = {

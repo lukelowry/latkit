@@ -1,15 +1,11 @@
 //! Videos: frames compose into NV12 on the GPU, a frame where nothing moved is held instead of
 //! drawn or encoded, keyframes fall at their times, and the encoder's output is written as MP4.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use common::{SIZE, camera, gpu, plain_theme, plane};
+use crate::common::{self, SIZE, camera, gpu, plain_theme, plane};
 use latkit::Ids;
 use latkit::host::{Encoder, Host, Raster, TextRun, Unit};
 use latkit::{Color, Data, Encoding, Label, Mp4, Pending, Pixels, Scene, Shot, Sink, Table, Vertices, View, field};
@@ -84,7 +80,7 @@ fn near(a: [u8; 3], b: [u8; 3]) -> bool {
 
 #[test]
 fn frames_compose_into_nv12_and_hold_where_nothing_moved() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let pictures = Pictures::default();
     gpu.set_host(Keeping(pictures.clone()));
     let mut view = view(&gpu);
@@ -119,7 +115,7 @@ fn frames_compose_into_nv12_and_hold_where_nothing_moved() {
 
 #[test]
 fn labeled_marks_easing_between_frames_complete_every_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Keeping(Pictures::default()));
     let scene = Scene::new(plane()).theme(plain_theme()).ease(Duration::from_millis(300)).draw(
         Vertices::of("graph", "Node").position(field("x"), field("y")).radius(6.0).label(Label::new(field("name"))),
@@ -148,7 +144,7 @@ fn labeled_marks_easing_between_frames_complete_every_frame() {
 
 #[test]
 fn a_video_needs_an_encoder_and_rounds_its_size_to_whole_blocks() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     assert!(Shot::new([SIZE, SIZE]).video(&gpu, 30.0, Mp4::new(Vec::new())).is_err(), "a host without an encoder");
     gpu.set_host(Keeping(Pictures::default()));
     assert!(Shot::new([SIZE, SIZE]).video(&gpu, 0.0, Mp4::new(Vec::new())).is_err(), "a frame rate above zero");
@@ -190,7 +186,7 @@ impl Sink for Frames {
 
 #[test]
 fn any_sink_takes_every_frame_in_order_and_held_ones_without_pixels() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu);
     // RGBA allows any width: there is no encoder, so no 4-pixel blocks.
     let mut video = Shot::new([SIZE + 2, SIZE]).video(&gpu, 30.0, Frames::default()).expect("a video");

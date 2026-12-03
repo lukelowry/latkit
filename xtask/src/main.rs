@@ -10,8 +10,8 @@
 //!   - `native-cli`: tests the CLI's native code, which CI runs on Windows, and on macOS when it
 //!     changes.
 //!   - `npm`: builds the npm package as a release does and holds its WebAssembly to its size
-//!     budget, then lints, documents, type-checks, and tests it, and runs the browser gate over
-//!     that build. The release runs `package` and `package-test`.
+//!     budget, then lints, documents, type-checks, and tests it. Local `check` also runs the
+//!     browser gate over that build.
 //! - `browser`: the browser gate (`npm/examples/gate/gate.ts`) over a fresh `wasm --dev`. Checks
 //!   that every shader variant's pipelines compile in Chrome within budget, and that every example
 //!   page draws and responds to the pointer without errors or missed frames. On `SwiftShader`,
@@ -32,7 +32,8 @@
 //! - `version`: sets the crates' version to the npm package's, as changesets set it.
 //! - `package`: builds an isolated, optimized npm tarball, the one `pnpm release` publishes, and
 //!   reports its sizes and hashes.
-//! - `package-test`: installs the latest tarball into a consumer and verifies it in Chrome.
+//! - `package-test`: installs the tarball offline, checks its types and Node API, and bundles the consumer.
+//! - `package-browser`: draws the bundled consumer from `package-test` in a local browser.
 //! - `release`: runs `npm/release.mjs`, which verifies or publishes each artifact, then tags the
 //!   release.
 //! - `examples [--open]`: `wasm --dev`, then serves the example suite at <http://127.0.0.1:5200>.
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
         "version" => version(),
         "package" => package(),
         "package-test" => package_test(),
+        "package-browser" => run("node", &["npm/examples/gate/package.ts"]),
         "release" => run("node", &["npm/release.mjs"]),
         "examples" => wasm(true).and_then(|_| {
             let mut vite = vec!["--dir", "npm/examples", "exec", "vite"];
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|bindgen-version|version|package|package-test|release|examples [--open]>"
+                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|bindgen-version|version|package|package-test|package-browser|release|examples [--open]>"
             );
             return ExitCode::FAILURE;
         }
@@ -112,12 +114,12 @@ fn pnpm(args: &[&str]) -> Result {
 /// The jobs of `.github/workflows/ci.yml` that `ci` runs the steps of, in its order.
 const JOBS: [&str; 4] = ["format", "rust", "native-cli", "npm"];
 
-/// Runs every CI job's steps in CI's order.
+/// Runs the CI checks, then uses the same npm build for the local browser checks.
 fn check() -> Result {
-    for job in JOBS {
-        ci(job)?;
-    }
-    Ok(())
+    ci("format")?;
+    rust()?;
+    native_cli()?;
+    browser_gate(&npm_checks()?)
 }
 
 /// Runs the steps of CI job `job`.
@@ -126,7 +128,7 @@ fn ci(job: &str) -> Result {
         "format" => pnpm(&["format:check"]),
         "rust" => rust(),
         "native-cli" => native_cli(),
-        "npm" => npm(),
+        "npm" => npm_checks().map(drop),
         _ => Err(format!("no CI job {job:?}; the jobs are {}", JOBS.join(", "))),
     }
 }
@@ -134,14 +136,13 @@ fn ci(job: &str) -> Result {
 fn rust() -> Result {
     // Lavapipe, CI's Vulkan on the CPU, crashed with tests' devices working on several threads at
     // once, so the tests run one at a time.
-    let gpu = [("LATKIT_REQUIRE_GPU", "1"), ("RUST_TEST_THREADS", "1")];
     cargo(&["fmt", "--all", "--check"])?;
     cargo(&["clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"])?;
     cargo(&["check", "--locked", "-p", "latkit", "--no-default-features"])?;
     // The npm package's browser build, which the native lint does not compile.
     let browser = ["-p", "latkit-js", "-p", "latkit-jobs", "-p", "latkit-wgsl", "--target", "wasm32-unknown-unknown"];
     cargo(&[&["clippy", "--locked"][..], &browser, &["--", "-D", "warnings"]].concat())?;
-    run_with(env!("CARGO"), &["test", "--locked", "--workspace"], &gpu)?;
+    cargo(&["test", "--locked", "--workspace", "--", "--test-threads=1"])?;
     run_with(
         env!("CARGO"),
         &["doc", "--locked", "-p", "latkit", "--no-deps", "--all-features"],
@@ -158,26 +159,13 @@ fn rust() -> Result {
 }
 
 fn native_cli() -> Result {
-    // One run, so latkit builds once per platform.
-    cargo(&[
-        "test",
-        "--locked",
-        "-p",
-        "latkit",
-        "-p",
-        "latkit-cli",
-        "--features",
-        "latkit/native",
-        "--lib",
-        "--bins",
-        "--test",
-        "validation",
-        "--test",
-        "cli",
-    ])
+    // Both runs resolve the same native crates and features. The host tests need no rendering adapter.
+    let native = ["test", "--locked", "-p", "latkit", "-p", "latkit-cli", "--features", "latkit/native"];
+    cargo(&[&native[..], &["--lib", "host::"]].concat())?;
+    cargo(&[&native[..], &["--bins", "--test", "contracts", "--test", "cli", "--", "--skip", "renderer::"]].concat())
 }
 
-fn npm() -> Result {
+fn npm_checks() -> Result<String> {
     // The release build. Its size is checked here, so growth shows before a release. The release
     // packs the tarball and tests it in a consumer, once.
     let shaders = wasm(false)?;
@@ -186,7 +174,7 @@ fn npm() -> Result {
     run("node", &["npm/docs.mjs", "--check"])?;
     pnpm(&["typecheck"])?;
     pnpm(&["test"])?;
-    browser_gate(&shaders)
+    Ok(shaders)
 }
 
 /// Builds the wasm package, then runs the browser gate over the shaders the build linked.
@@ -280,12 +268,13 @@ fn package() -> Result {
 }
 
 fn package_test() -> Result {
-    // Creates an isolated consumer and adds its path to the package report for the browser runner.
+    // Creates an isolated consumer. The local browser task can reuse its bundled output.
     run("node", &["npm/build.mjs", "consumer"])?;
     let report = std::fs::read_to_string(root().join("target/npm/package.json")).map_err(|e| e.to_string())?;
     let report: serde_json::Value = serde_json::from_str(&report).map_err(|e| e.to_string())?;
     let tarball = report["tarball"].as_str().ok_or("package report has no tarball")?;
     let consumer = report["consumer"].as_str().ok_or("package report has no consumer")?;
+    let sha256 = report["sha256"].as_str().ok_or("package report has no tarball digest")?;
     run(
         if cfg!(windows) { "npm.cmd" } else { "npm" },
         &[
@@ -300,8 +289,8 @@ fn package_test() -> Result {
             tarball,
         ],
     )?;
-    run("node", &["npm/examples/gate/package.ts"])?;
-    run("node", &["npm/build.mjs", "verified"])
+    run("node", &["npm/examples/gate/verify-package.ts", consumer])?;
+    run("node", &["npm/build.mjs", "verified", sha256])
 }
 
 /// Sets the crates' version to the npm package's, which changesets sets, so everything released

@@ -6,11 +6,7 @@
 //! placed around the rest until the view arranges every row again, which resolves to a patch that
 //! writes the positions into the data. The same graph always gets the same layout.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{Threads, answer, errors, frame, gpu, plain_theme, plane, settle};
+use crate::common::{self, Threads, answer, errors, frame, gpu, plain_theme, plane, settle};
 use latkit::{Camera, Data, Edges, Ids, Layered, Layout, Patch, Row, Scene, Stress, Table, Vertices, View, field};
 
 /// A chain 1 → 2 → 3 and a branch 2 → 4, with node 1 at `pin` if given.
@@ -64,7 +60,7 @@ fn located(gpu: &latkit::Gpu, view: &mut View, count: u64) -> Vec<[f64; 2]> {
 
 /// Each node's settled position under `layout`, in units.
 fn placed(layout: impl Into<Layout>, pin: Option<[f64; 2]>) -> Vec<[f64; 2]> {
-    let Some(gpu) = gpu() else { return Vec::new() };
+    let gpu = gpu();
     let mut view = view(&gpu, scene(layout), &graph(pin));
     let p = located(&gpu, &mut view, 4);
     assert_eq!(errors(&mut view), Vec::new());
@@ -73,7 +69,7 @@ fn placed(layout: impl Into<Layout>, pin: Option<[f64; 2]>) -> Vec<[f64; 2]> {
 
 #[test]
 fn a_moved_view_keeps_its_places_without_laying_out_again() {
-    let (Some(old), Some(new)) = (gpu(), gpu()) else { return };
+    let (old, new) = (gpu(), gpu());
     let data = graph(None);
     let mut view = view(&old, scene(Stress::default()), &data);
     let before = located(&old, &mut view, 4);
@@ -91,9 +87,6 @@ fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
 #[test]
 fn layered_ranks_follow_the_direction() {
     let p = placed(Layered::default(), None);
-    if p.is_empty() {
-        return;
-    }
     assert!(p.iter().all(|v| v[0].is_finite()), "every node placed and drawn: {p:?}");
     // Ranks are a rank gap apart, and rows within a rank a gap apart, center to center.
     let rank_gap = Layered::default().rank_gap;
@@ -106,7 +99,7 @@ fn layered_ranks_follow_the_direction() {
 #[test]
 fn stress_places_the_members_of_a_net_together() {
     // Nodes 1 to 3 belong to net 1 and nodes 4 to 6 to net 2. No edge links them.
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Patch::new()
@@ -138,9 +131,6 @@ fn stress_places_the_members_of_a_net_together() {
 #[test]
 fn stress_puts_neighbors_a_gap_apart() {
     let p = placed(Stress::default(), None);
-    if p.is_empty() {
-        return;
-    }
     let gap = Stress::default().gap;
     assert!(p.iter().all(|v| v[0].is_finite()), "every node placed and drawn: {p:?}");
     for (a, b) in [(0, 1), (1, 2), (1, 3)] {
@@ -154,9 +144,6 @@ fn stress_puts_neighbors_a_gap_apart() {
 fn pinned_vertices_stay_put() {
     for layout in [Layout::from(Stress::default()), Layout::from(Layered::default())] {
         let p = placed(layout, Some([-100.0, 60.0]));
-        if p.is_empty() {
-            return;
-        }
         assert!(apart(p[0], [-100.0, 60.0]) < 4.0, "{layout:?}: {p:?}");
         assert!(p.iter().all(|v| v[0].is_finite()), "{layout:?}: every node placed: {p:?}");
     }
@@ -164,7 +151,7 @@ fn pinned_vertices_stay_put() {
 
 #[test]
 fn rows_added_later_move_nothing_else() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = graph(None);
     let mut view = view(&gpu, scene(Layered::default()), &data);
     let before = located(&gpu, &mut view, 4);
@@ -215,7 +202,7 @@ fn rows_added_later_move_nothing_else() {
 
 #[test]
 fn a_plane_places_points_without_positions_by_its_layout() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let scene = |layout: Layout| {
         Scene::new(latkit::Plane::default())
             .theme(plain_theme())
@@ -237,7 +224,7 @@ fn a_plane_places_points_without_positions_by_its_layout() {
 
 #[test]
 fn a_fit_on_a_plane_frames_the_places_its_layout_gives() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A ring of two thousand nodes, laid out in a job that lands frames later, as in a page's
     // worker. Nodes 40 units apart span far beyond the 128 pixel view unless the fit waits for
     // their places.
@@ -278,7 +265,7 @@ fn a_fit_on_a_plane_frames_the_places_its_layout_gives() {
 
 #[test]
 fn places_that_land_later_ease_nothing_so_the_fit_frames_them_at_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The layout's job lands frames after the view first draws, as in a page's worker, and the
     // scene eases changes over its default 0.3 seconds: 18 frames.
     gpu.set_host(Threads);

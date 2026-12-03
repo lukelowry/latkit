@@ -2,13 +2,9 @@
 //! Panels compose side by side, a transparent picture keeps its alpha, and a frame reports whether
 //! it drew placeholders for pending work. Legends draw colormaps and named categories.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::time::Duration;
 
-use common::{SIZE, at, camera, close, frame, gpu, plain_theme, plane, step};
+use crate::common::{SIZE, at, camera, close, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Areas, Color, Data, Edges, Fit, Ids, Image, Label, Lines, Patch, Scene, Shot, Table, Theme, Vertices, View, field,
 };
@@ -39,7 +35,7 @@ fn pixel(image: &Image, x: u32, y: u32) -> [u8; 4] {
 
 #[test]
 fn a_picture_draws_the_same_pixels_as_the_view() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(20.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = view(&gpu, scene, &data);
     let shown = frame(&gpu, &mut view);
@@ -53,7 +49,7 @@ fn a_picture_draws_the_same_pixels_as_the_view() {
 
 #[test]
 fn every_kind_of_mark_draws_with_the_pipelines_it_requested() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     let square = vec![vec![[-60.0, -60.0], [-40.0, -60.0], [-40.0, -40.0], [-60.0, -40.0], [-60.0, -60.0]]];
     let nodes = Table::new("Node", vec![1_u64, 2, 3])
@@ -83,7 +79,7 @@ fn every_kind_of_mark_draws_with_the_pipelines_it_requested() {
 
 #[test]
 fn a_scaled_picture_draws_the_same_view_sharper() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(20.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = view(&gpu, scene, &data);
     let image =
@@ -97,7 +93,7 @@ fn a_scaled_picture_draws_the_same_view_sharper() {
 
 #[test]
 fn panels_compose_side_by_side() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (red_scene, red) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let (blue_scene, blue) = dot(0.0, Color::rgb(0.0, 0.0, 1.0));
     let mut left = view(&gpu, red_scene, &red);
@@ -114,7 +110,7 @@ fn panels_compose_side_by_side() {
 
 #[test]
 fn opaque_panels_copy_exact_rows_at_unaligned_origins() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (red_scene, red) = dot(7.0, Color::rgb(1.0, 0.0, 0.0));
     let (green_scene, green) = dot(-4.0, Color::rgb(0.0, 1.0, 0.0));
     let (blue_scene, blue) = dot(11.0, Color::rgb(0.0, 0.0, 1.0));
@@ -138,7 +134,7 @@ fn opaque_panels_copy_exact_rows_at_unaligned_origins() {
 
 #[test]
 fn a_transparent_picture_keeps_its_alpha() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let scene = scene.theme(Theme { background: Color::TRANSPARENT, ..plain_theme() });
     let mut view = view(&gpu, scene, &data);
@@ -151,7 +147,7 @@ fn a_transparent_picture_keeps_its_alpha() {
 
 #[test]
 fn an_opaque_picture_of_a_translucent_background_still_has_opaque_bytes() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let scene = scene.theme(Theme { background: Color::rgba(0.0, 0.0, 1.0, 0.5), ..plain_theme() });
     let mut view = view(&gpu, scene, &data);
@@ -165,7 +161,7 @@ fn an_opaque_picture_of_a_translucent_background_still_has_opaque_bytes() {
 
 #[test]
 fn a_picture_waits_for_easing_to_finish() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = view(&gpu, scene.ease(Duration::from_secs(2)), &data);
     frame(&gpu, &mut view);
@@ -179,7 +175,7 @@ fn a_picture_waits_for_easing_to_finish() {
 
 #[test]
 fn a_frame_reports_whether_it_drew_placeholders() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
@@ -200,7 +196,7 @@ fn timeouts_and_font_errors_return_the_view_without_a_partial_image() {
             Err(latkit::Error::Unsupported("test font failure".into()))
         }
     }
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (scene, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let mut view = view(&gpu, scene, &data);
     let result = pollster::block_on(Shot::new([33, 35]).deadline(Some(Duration::ZERO)).image(&mut [&mut view]));
@@ -224,7 +220,7 @@ fn timeouts_and_font_errors_return_the_view_without_a_partial_image() {
 
 #[test]
 fn fixed_effect_time_is_repeatable_and_independent_of_capture_steps() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (_, data) = dot(0.0, Color::rgb(1.0, 0.0, 0.0));
     let scene = Scene::new(plane()).theme(plain_theme()).ease(Duration::ZERO).draw(
         Vertices::of("graph", "Node")
@@ -245,7 +241,7 @@ fn fixed_effect_time_is_repeatable_and_independent_of_capture_steps() {
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 #[test]
 fn native_fonts_draw_visible_glyphs_into_the_export() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(latkit::host::Native::new());
     let data = Data::new("graph");
     data.apply(
@@ -289,7 +285,7 @@ fn bottom_right_bar(image: &Image) {
 
 #[test]
 fn a_legend_draws_its_marks_colormap_across_the_domain() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))
@@ -312,7 +308,7 @@ fn a_legend_draws_its_marks_colormap_across_the_domain() {
 
 #[test]
 fn a_legend_shows_the_domain_a_colormap_fits_to_its_values() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))
@@ -332,7 +328,7 @@ fn a_legend_shows_the_domain_a_colormap_fits_to_its_values() {
 
 #[test]
 fn a_colormap_over_equal_values_draws_its_middle() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("v", vec![5.0]))
         .expect("valid");
@@ -348,7 +344,7 @@ fn a_colormap_over_equal_values_draws_its_middle() {
 
 #[test]
 fn a_legend_beside_the_marks_takes_room_from_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     let frames: Vec<f64> = (0..10).map(f64::from).collect();
     let values: Vec<f32> = (0..10_u8).map(f32::from).collect();
@@ -378,7 +374,7 @@ fn a_legend_beside_the_marks_takes_room_from_them() {
 #[test]
 fn a_legend_lists_named_categories_by_their_colors() {
     use latkit::{Colormap, ColormapKind};
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))

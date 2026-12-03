@@ -1,10 +1,6 @@
 //! Frames rendered headless and read back to check where and how each mark draws.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
+use crate::common::{self, SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
     Areas, Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input,
     Lines, Modifiers, Patch, Phase, Plot, Scene, Shade, Table, Theme, Vertices, View, field,
@@ -12,7 +8,7 @@ use latkit::{
 
 #[test]
 fn local_tables_render_like_external_data_and_swap_with_the_scene() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let node = |x| Table::columns("Bus").field("x", vec![x]).field("y", vec![0.0]);
     let picture = |mark: Vertices| {
         Scene::new(plane())
@@ -46,7 +42,7 @@ fn local_tables_render_like_external_data_and_swap_with_the_scene() {
 
 #[test]
 fn changing_projection_draws_and_picks_like_a_fresh_view() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("Node", Ids::count(3)).field("x", vec![0.0, 35.0, 150.0]).field("y", vec![0.0, 20.0, 0.0]))
         .unwrap();
@@ -84,7 +80,7 @@ fn changing_projection_draws_and_picks_like_a_fresh_view() {
 
 #[test]
 fn area_triangles_across_geometry_pieces_follow_geometry_and_color_edits() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
         latkit::Areas::of("d", "Region")
@@ -124,7 +120,7 @@ fn area_triangles_across_geometry_pieces_follow_geometry_and_color_edits() {
 
 #[test]
 fn vertices_draw_at_their_positions_in_their_colors() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))
@@ -157,7 +153,7 @@ fn vertices_draw_at_their_positions_in_their_colors() {
 
 #[test]
 fn contains_ignores_case_and_rechecks_changed_texts() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(3))
@@ -185,7 +181,7 @@ fn contains_ignores_case_and_rechecks_changed_texts() {
 
 #[test]
 fn an_option_that_does_not_fit_draws_as_if_unset_until_its_data_arrives() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))
@@ -222,7 +218,7 @@ fn an_option_that_does_not_fit_draws_as_if_unset_until_its_data_arrives() {
 
 #[test]
 fn a_stroke_in_units_scales_with_the_zoom_and_one_in_pixels_does_not() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Patch::new()
@@ -252,7 +248,7 @@ fn a_stroke_in_units_scales_with_the_zoom_and_one_in_pixels_does_not() {
 
 #[test]
 fn channels_follow_the_selection_and_the_zoom() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(2)).field("x", vec![0.0, 30.0]).field("y", vec![0.0, 0.0]))
         .expect("valid");
@@ -285,7 +281,7 @@ fn channels_follow_the_selection_and_the_zoom() {
 
 #[test]
 fn edges_join_their_ends_and_colormaps_fit_the_values() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("grid");
     data.apply(
         Patch::new()
@@ -336,7 +332,7 @@ fn edges_join_their_ends_and_colormaps_fit_the_values() {
 
 #[test]
 fn an_edge_whose_color_is_missing_blends_its_ends_where_its_blend_says() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("grid");
     data.apply(
         Patch::new()
@@ -394,7 +390,7 @@ fn an_edge_whose_color_is_missing_blends_its_ends_where_its_blend_says() {
 
 #[test]
 fn a_colormap_draws_a_missing_value_in_the_themes_missing_color() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("grid");
     data.apply(
         Table::new("Bus", Ids::count(3))
@@ -428,7 +424,7 @@ fn a_colormap_draws_a_missing_value_in_the_themes_missing_color() {
 
 #[test]
 fn edges_ending_far_ahead_and_behind_the_eye_draw_whole() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A plane seen steeply from close by. From the center, one edge runs far ahead, its far end
     // deep in the view, and the other runs far back, under and past the eye. Each draws all the
     // way across the view. The one ahead is unbroken however much its ends' depths differ. The one
@@ -459,7 +455,7 @@ fn edges_ending_far_ahead_and_behind_the_eye_draw_whole() {
 
 #[test]
 fn great_circles_longer_than_their_list_coarsen_instead_of_stopping_short() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // One edge a third of the way around the equator: sixty arcs, where its list first holds six.
     let data = Data::new("grid");
     data.apply(
@@ -499,7 +495,7 @@ fn great_circles_longer_than_their_list_coarsen_instead_of_stopping_short() {
 
 #[test]
 fn new_data_versions_show_and_fit_frames_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![1000.0]).field("y", vec![1000.0])).expect("valid");
     let scene = Scene::new(plane())
@@ -518,7 +514,7 @@ fn new_data_versions_show_and_fit_frames_them() {
 
 #[test]
 fn a_camera_set_after_a_fit_replaces_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![1000.0]).field("y", vec![1000.0])).expect("valid");
     let scene = Scene::new(plane())
@@ -538,7 +534,7 @@ fn a_camera_set_after_a_fit_replaces_it() {
 
 #[test]
 fn a_mark_with_no_rows_does_not_delay_a_fit() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The links table is empty. It has nothing to frame and does not delay the fit.
     let data = Data::new("graph");
     data.apply(
@@ -566,7 +562,7 @@ fn a_mark_with_no_rows_does_not_delay_a_fit() {
 
 #[test]
 fn a_view_is_complete_only_once_a_frame_draws_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, Scene::new(plane()));
     view.set_camera(camera());
     let done = view.done();
@@ -577,7 +573,7 @@ fn a_view_is_complete_only_once_a_frame_draws_it() {
 
 #[test]
 fn a_view_moved_to_another_gpu_keeps_its_state_and_draws_the_same_frame() {
-    let (Some(first), Some(second)) = (gpu(), gpu()) else { return };
+    let (first, second) = (gpu(), gpu());
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(2)).field("x", vec![0.0, 30.0]).field("y", vec![0.0, 20.0]))
         .expect("valid");
@@ -598,7 +594,7 @@ fn a_view_moved_to_another_gpu_keeps_its_state_and_draws_the_same_frame() {
 
 #[test]
 fn a_fit_answers_once_it_frames_and_a_turn_or_reveal_waits_for_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(2)).field("x", vec![1000.0, 1100.0]).field("y", vec![1000.0, 1000.0]))
         .expect("valid");
@@ -625,7 +621,7 @@ fn a_fit_answers_once_it_frames_and_a_turn_or_reveal_waits_for_it() {
 
 #[test]
 fn a_fit_with_nothing_to_frame_waits_for_rows_without_asking_for_frames() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(0)).field("x", Vec::<f64>::new()).field("y", Vec::<f64>::new()))
         .expect("valid");
@@ -646,7 +642,7 @@ fn a_fit_with_nothing_to_frame_waits_for_rows_without_asking_for_frames() {
 
 #[test]
 fn a_fit_of_rows_bounds_how_far_the_camera_goes() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(2)).field("x", vec![0.0, 100.0]).field("y", vec![0.0, 100.0]))
         .expect("valid");
@@ -665,7 +661,7 @@ fn a_fit_of_rows_bounds_how_far_the_camera_goes() {
 
 #[test]
 fn a_fit_frames_what_its_rows_draw_regardless_of_units_and_marker_sizes() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(2)).field("x", vec![0.0, 1.0]).field("y", vec![0.0, 1.0])).expect("valid");
     let scene =
@@ -731,7 +727,7 @@ fn a_fit_frames_what_its_rows_draw_regardless_of_units_and_marker_sizes() {
 
 #[test]
 fn sampled_fields_read_at_the_shown_coordinate() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("grid");
     data.apply(Table::new("Bus", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
     data.apply(Patch::new().append("Bus", [0.0], [("v", vec![0.0])]).append("Bus", [10.0], [("v", vec![1.0])]))
@@ -778,7 +774,7 @@ fn sampled_fields_read_at_the_shown_coordinate() {
 
 #[test]
 fn opaque_markers_hide_vertices_below_and_show_vertices_above() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("mesh");
     data.apply(
         Patch::new()
@@ -828,7 +824,7 @@ fn opaque_markers_hide_vertices_below_and_show_vertices_above() {
 
 #[test]
 fn presses_click_and_drag_the_rows_they_hit() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", vec![7_u64, 8]).field("x", vec![0.0, 40.0]).field("y", vec![0.0, 0.0]))
         .expect("valid");
@@ -869,7 +865,7 @@ fn presses_click_and_drag_the_rows_they_hit() {
 
 #[test]
 fn lines_trace_their_samples_across_a_plot() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {
@@ -890,7 +886,7 @@ fn lines_trace_their_samples_across_a_plot() {
 
 #[test]
 fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_follows_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {
@@ -922,7 +918,7 @@ fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_fo
 
 #[test]
 fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A line a frame, pixel columns of many frames each, and dashes, which run on across the seam
     // of the slate's ring of columns. The dashed traces take the color of the value shown, so
     // their slate keeps rows where the others keep colors.
@@ -980,7 +976,7 @@ fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
 
 #[test]
 fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
     let rows = 4_u32;
     let data = Data::new("signals");
@@ -1021,7 +1017,7 @@ fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again(
 
 #[test]
 fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Two traces that cross: one rises as the other falls.
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(2))).expect("valid");
@@ -1057,7 +1053,7 @@ fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() 
 
 #[test]
 fn a_line_on_a_plot_fills_to_another_field_or_a_value() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     let append = |t: u32| {
@@ -1106,7 +1102,7 @@ fn a_line_on_a_plot_fills_to_another_field_or_a_value() {
 
 #[test]
 fn a_shaded_trace_over_areas_on_a_plot_reads_where_its_pixels_lie_as_the_range_slides() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // An area across the plot, which makes its frames multisample, under a level trace.
     let zone = vec![vec![[-1e3, 0.1], [1e3, 0.1], [1e3, 0.3], [-1e3, 0.3], [-1e3, 0.1]]];
     let data = Data::new("signals");
@@ -1148,7 +1144,7 @@ fn a_shaded_trace_over_areas_on_a_plot_reads_where_its_pixels_lie_as_the_range_s
 
 #[test]
 fn lines_traced_in_priority_order_draw_their_whole_span() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)).field("rank", vec![1.0])))
         .expect("valid");
@@ -1174,7 +1170,7 @@ fn lines_traced_in_priority_order_draw_their_whole_span() {
 
 #[test]
 fn trace_bounds_include_last_points_and_ignore_missing_hidden_and_unfitted_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = 4097_u32;
     let data = Data::new("signals");
     data.apply(
@@ -1217,7 +1213,7 @@ fn trace_bounds_include_last_points_and_ignore_missing_hidden_and_unfitted_rows(
 
 #[test]
 fn a_plot_without_a_value_range_fits_it_to_its_traces_without_reading_back() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(2))).unwrap();
     for t in 0..64 {
@@ -1264,7 +1260,7 @@ fn a_plot_without_a_value_range_fits_it_to_its_traces_without_reading_back() {
 
 #[test]
 fn a_plot_fit_frames_the_whole_trace_at_any_shown_coordinate() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {
@@ -1282,7 +1278,7 @@ fn a_plot_fit_frames_the_whole_trace_at_any_shown_coordinate() {
 
 #[test]
 fn lines_wait_for_the_first_frame_of_the_field_they_trace() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)))).expect("valid");
     let scene = Scene::new(Plot::default())
@@ -1303,7 +1299,7 @@ fn lines_wait_for_the_first_frame_of_the_field_they_trace() {
 
 #[test]
 fn new_data_and_the_scene_reading_it_change_together() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let dataset = |field_name: &str| {
         let data = Data::new("d");
         data.apply(
@@ -1347,7 +1343,7 @@ fn new_data_and_the_scene_reading_it_change_together() {
 
 #[test]
 fn a_missing_dataset_is_waited_for_and_a_missing_table_fails() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let scene =
         Scene::new(plane()).theme(plain_theme()).draw(Vertices::of("d", "Bus").position(field("x"), field("y")));
     let mut view = View::new(&gpu, scene);
@@ -1364,7 +1360,7 @@ fn a_missing_dataset_is_waited_for_and_a_missing_table_fails() {
 
 #[test]
 fn hover_skips_vertices_hidden_below_opaque_markers() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("mesh");
     data.apply(
         Patch::new()
@@ -1419,7 +1415,7 @@ fn hover_skips_vertices_hidden_below_opaque_markers() {
 
 #[test]
 fn a_streamed_tilted_mesh_answers_hover_and_drags() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // An octahedron standing on the ground, its corners streamed as sampled fields.
     let corners: [[f64; 3]; 6] =
         [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [-1.0, 0.0, 1.0], [0.0, -1.0, 1.0], [0.0, 0.0, 2.0]];
@@ -1479,7 +1475,7 @@ fn a_streamed_tilted_mesh_answers_hover_and_drags() {
 
 #[test]
 fn long_histories_draw_from_their_levels_of_detail() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     // Twenty thousand frames on a 128 pixel plot: buckets of 64 frames, with a spike in one.
@@ -1519,10 +1515,7 @@ fn long_histories_draw_from_their_levels_of_detail() {
 
 #[test]
 fn frames_report_gpu_time_where_timestamps_are_supported() {
-    let Some(gpu) = gpu() else { return };
-    if !gpu.device().features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-        return;
-    }
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
     let scene =
@@ -1530,6 +1523,11 @@ fn frames_report_gpu_time_where_timestamps_are_supported() {
     let mut view = View::new(&gpu, scene);
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
+    if !gpu.device().features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        frame(&gpu, &mut view);
+        assert_eq!(view.stats().gpu_ms, 0.0, "an adapter without timestamps reports zero GPU time");
+        return;
+    }
     for _ in 0..common::SETTLE {
         if view.stats().gpu_ms > 0.0 {
             break;
@@ -1545,7 +1543,7 @@ fn frames_report_gpu_time_where_timestamps_are_supported() {
 
 #[test]
 fn a_long_polyline_joins_its_segments_across_projection_pages() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Center a long row's page boundary on the canvas. A missing endpoint leaves a 12-pixel gap.
     let boundary = (1 << 20) / (3 * 32) - 4;
     let points: Vec<[f64; 2]> = (0..=boundary + 8).map(|i| [f64::from((i - boundary) * 12), 0.0]).collect();
@@ -1563,7 +1561,7 @@ fn a_long_polyline_joins_its_segments_across_projection_pages() {
 
 #[test]
 fn dashes_run_on_across_a_paths_segments() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A dashed path of a hundred segments, each a pixel long. If each segment restarted its dashes,
     // each would show only a dash's blank first half, and the path would show nothing.
     let points: Vec<[f64; 2]> = (0..=100).map(|i| [f64::from(i) - 50.0, 0.0]).collect();
@@ -1615,7 +1613,7 @@ fn heads(pixels: &[[u8; 4]], y: u32) -> Vec<u32> {
 
 #[test]
 fn comets_run_wider_than_their_line() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = comets(&gpu, false, Some(40.0));
     let c = SIZE / 2;
     let red = |pixels: &[[u8; 4]], y: u32| (c - 45..c + 45).filter(|&x| at(pixels, x, y)[0] > 100).count();
@@ -1641,7 +1639,7 @@ fn comets_run_wider_than_their_line() {
 
 #[test]
 fn comets_carry_on_from_where_they_are_when_their_flow_changes() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = comets(&gpu, false, Some(40.0));
     for _ in 0..3 {
         step(&gpu, &mut view);
@@ -1661,7 +1659,7 @@ fn comets_carry_on_from_where_they_are_when_their_flow_changes() {
 
 #[test]
 fn one_marks_comets_can_rest_while_another_keeps_moving() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     for (table, y) in [("Path", 0.), ("Other", 30.)] {
         data.apply(Table::new(table, Ids::count(1)).field("geometry", vec![vec![[-50., y], [50., y]]])).unwrap();
@@ -1700,7 +1698,7 @@ fn one_marks_comets_can_rest_while_another_keeps_moving() {
 
 #[test]
 fn comets_follow_their_rows_when_rows_move_without_easing() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Two lines whose comets travel at different speeds, so each row's travel distance differs.
     let data = Data::new("d");
     let paths = vec![vec![[-50.0, 30.0], [50.0, 30.0]], vec![[-50.0, 0.0], [50.0, 0.0]]];
@@ -1730,7 +1728,7 @@ fn comets_follow_their_rows_when_rows_move_without_easing() {
 
 #[test]
 fn comets_in_units_stay_on_their_lines_as_the_view_zooms() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let c = f64::from(SIZE / 2);
     // Comet heads in position units at zoom 0 and zoom 1, moving so slowly they stay still.
     let heads_at = |units: bool| {
@@ -1751,7 +1749,7 @@ fn comets_in_units_stay_on_their_lines_as_the_view_zooms() {
 
 #[test]
 fn sizes_in_units_clamp_to_their_pixel_limits() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
     // The width in pixels of a red marker through the center, at zoom 0 (one unit per pixel).
@@ -1773,7 +1771,7 @@ fn sizes_in_units_clamp_to_their_pixel_limits() {
 
 #[test]
 fn sizes_in_units_are_degrees_on_the_earth() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("Node", Ids::count(1)).field("lon", vec![0.0]).field("lat", vec![0.0])).expect("valid");
     let marker =
@@ -1791,7 +1789,7 @@ fn sizes_in_units_are_degrees_on_the_earth() {
 
 #[test]
 fn where_depth_varies_the_nearest_mark_shows_whatever_order_it_draws_in() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (blue, red) = (Color::rgb(0.0, 0.0, 1.0), Color::rgb(1.0, 0.0, 0.0));
     // Two rows at the same place: the first, drawn first, stands 30 units nearer the camera.
     let data = Data::new("d");
@@ -1863,7 +1861,7 @@ fn middle(pixels: &[[u8; 4]]) -> [[u8; 4]; 4] {
 
 #[test]
 fn where_depth_varies_a_thin_line_blends_over_the_line_behind_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (blue, red) = (Color::rgb(0.0, 0.0, 1.0), Color::rgb(1.0, 0.0, 0.0));
     // The raised line is thinner than a pixel, so it covers every pixel only in part. The ground
     // line under it is 4 pixels wide.
@@ -1881,7 +1879,7 @@ fn where_depth_varies_a_thin_line_blends_over_the_line_behind_it() {
 
 #[test]
 fn where_depth_varies_a_translucent_line_hides_nothing_behind_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (blue, red) = (Color::rgb(0.0, 0.0, 1.0).alpha(0.5), Color::rgb(1.0, 0.0, 0.0));
     let lines = Edges::of("d", "Line").width(4.0).color(latkit::when(field("near").gt(0.5)).then(blue).otherwise(red));
     let pixel = at(&frame(&gpu, &mut crossing(&gpu, lines, 30.0, camera())), SIZE / 2, SIZE / 2);
@@ -1890,7 +1888,7 @@ fn where_depth_varies_a_translucent_line_hides_nothing_behind_it() {
 
 #[test]
 fn where_depth_varies_rows_a_selection_dims_never_hide_the_selected_ones() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (red, blue) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0));
     // The ground line is selected, so the raised one over it dims.
     let lines = Edges::of("d", "Line").width(4.0).color(latkit::when(field("near").gt(0.5)).then(red).otherwise(blue));
@@ -1908,7 +1906,7 @@ fn thin_lines() -> Edges {
 
 #[test]
 fn where_rows_stand_at_different_heights_a_thin_one_blends_over_the_rows_below_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The raised line is first in its table, so in table order the line below would draw over it.
     for pitch in [0.0, 50.0] {
         let crossed = middle(&frame(&gpu, &mut crossing(&gpu, thin_lines(), 30.0, over_crossing(30.0, pitch))));
@@ -1918,7 +1916,7 @@ fn where_rows_stand_at_different_heights_a_thin_one_blends_over_the_rows_below_i
 
 #[test]
 fn great_circles_at_different_heights_draw_lowest_first() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The crossing of `crossing`, a degree each way from the origin, along great circles.
     let data = Data::new("d");
     data.apply(
@@ -1951,7 +1949,7 @@ fn great_circles_at_different_heights_draw_lowest_first() {
 
 #[test]
 fn rows_at_one_height_keep_their_order_as_the_camera_tilts() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Both lines lie on the ground, so the one later in the table draws on top, as seen from above.
     for pitch in [0.0, 50.0] {
         let crossed = middle(&frame(&gpu, &mut crossing(&gpu, thin_lines(), 0.0, over_crossing(0.0, pitch))));
@@ -1961,7 +1959,7 @@ fn rows_at_one_height_keep_their_order_as_the_camera_tilts() {
 
 #[test]
 fn hover_picks_the_row_drawn_on_top_where_rows_stand_at_different_heights() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = crossing(&gpu, thin_lines(), 30.0, camera());
     frame(&gpu, &mut view);
     // Over the crossing, the pointer is as near both lines. The raised one draws on top.
@@ -1976,7 +1974,7 @@ fn hover_picks_the_row_drawn_on_top_where_rows_stand_at_different_heights() {
 
 #[test]
 fn rows_at_many_heights_draw_lowest_first() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A thousand markers smaller than a pixel at one place, at heights on both sides of the ground
     // in a shuffled order. Only the highest, in the middle of the table, is blue.
     let count: u32 = 1000;
@@ -2003,7 +2001,7 @@ fn rows_at_many_heights_draw_lowest_first() {
 
 #[test]
 fn where_depth_varies_a_marker_smaller_than_a_pixel_shows_over_a_line_under_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     // A bus raised 30 units over the middle of a line drawn after it, between two others on the ground.
     data.apply(
@@ -2044,7 +2042,7 @@ fn where_depth_varies_a_marker_smaller_than_a_pixel_shows_over_a_line_under_it()
 
 #[test]
 fn a_raised_vertex_hides_an_edge_passing_under_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     // A bus raised 30 units over the middle of a line between two others on the ground.
     data.apply(
@@ -2082,7 +2080,7 @@ fn a_raised_vertex_hides_an_edge_passing_under_it() {
 
 #[test]
 fn looking_straight_down_a_raised_row_draws_over_its_ground_position() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     // Two buses at one place 40 units off center: one raised 60 units, one on the ground and drawn
     // after it. In perspective, the raised one would appear 18 pixels further out.
@@ -2111,7 +2109,7 @@ fn looking_straight_down_a_raised_row_draws_over_its_ground_position() {
 
 #[test]
 fn poles_stand_from_each_vertex_down_to_the_ground() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("z", vec![40.0]))
         .expect("valid");
@@ -2140,7 +2138,7 @@ fn poles_stand_from_each_vertex_down_to_the_ground() {
 
 #[test]
 fn nets_join_their_members_as_stars() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(
         Patch::new().set(Table::new("Net", Ids::count(1))).set(
@@ -2167,7 +2165,7 @@ fn nets_join_their_members_as_stars() {
 
 #[test]
 fn a_categorical_map_with_values_colors_each_row_by_the_value_it_equals() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     let rows = Table::new("V", Ids::count(3)).field("x", vec![-30.0, 0.0, 30.0]).field("y", vec![0.0; 3]);
     data.apply(rows.field("kind", vec!["gas", "wind", "coal"])).expect("valid");
@@ -2188,7 +2186,7 @@ fn a_categorical_map_with_values_colors_each_row_by_the_value_it_equals() {
 
 #[test]
 fn a_plane_whose_y_grows_down_draws_greater_y_lower() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![0.0]).field("y", vec![30.0])).expect("valid");
     let down = latkit::Plane { y: latkit::Vertical::Down, ..plane() };
@@ -2206,7 +2204,7 @@ fn a_plane_whose_y_grows_down_draws_greater_y_lower() {
 
 #[test]
 fn glow_changes_only_the_exterior_and_tracks_row_updates() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     let nodes = |level| Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0]).field("level", vec![level]);
     data.apply(nodes(1.0)).unwrap();
@@ -2231,7 +2229,7 @@ fn glow_changes_only_the_exterior_and_tracks_row_updates() {
 
 #[test]
 fn stroke_glow_respects_dash_gaps_and_row_color() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     let path = vec![[-50.0, 0.0], [0.0, 0.0], [50.0, 0.0]];
     data.apply(Table::columns("Path").field("geometry", vec![path])).unwrap();
@@ -2261,7 +2259,7 @@ fn stroke_glow_respects_dash_gaps_and_row_color() {
 
 #[test]
 fn glowing_sloped_edges_keep_their_depth_and_endpoint_gradient() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(
         Patch::new()
@@ -2300,7 +2298,7 @@ fn glowing_sloped_edges_keep_their_depth_and_endpoint_gradient() {
 
 #[test]
 fn a_glow_brighter_than_its_mark_meets_the_outline_without_a_dark_seam() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0])).unwrap();
     // A light gray disc under a white glow at full opacity: from the disc out through its
@@ -2323,7 +2321,7 @@ fn a_glow_brighter_than_its_mark_meets_the_outline_without_a_dark_seam() {
 
 #[test]
 fn a_glow_its_mark_cannot_draw_is_left_out_and_the_mark_still_draws() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::columns("Bus").field("x", vec![0.0]).field("y", vec![0.0])).unwrap();
     let disc = Vertices::of("d", "Bus").position(field("x"), field("y")).radius(6.0);

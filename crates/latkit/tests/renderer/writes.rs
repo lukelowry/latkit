@@ -4,13 +4,9 @@
 //! the rows reading a written row evaluate. A view drawing an earlier version keeps it, and rows
 //! that come, go, or come back draw as written.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::time::Duration;
 
-use common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane};
+use crate::common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane};
 use latkit::{Color, Colormap, Data, Gpu, Ids, Patch, Scene, Source, Table, Vertices, View, field, when};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -74,7 +70,7 @@ fn pixel(pixels: &[[u8; 4]], dx: u32) -> [u8; 4] {
 
 #[test]
 fn a_written_row_uploads_its_texel_into_the_page_it_was_in() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let mut view = shown(&gpu, scene([gray()]), [&data]);
     let (before, resident) = (gpu.work(), gpu.resident());
@@ -89,7 +85,7 @@ fn a_written_row_uploads_its_texel_into_the_page_it_was_in() {
 
 #[test]
 fn a_column_written_every_frame_leaves_the_pool_as_it_was() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let mut view = shown(&gpu, scene([gray()]), [&data]);
     let (before, resident) = (gpu.work(), gpu.resident());
@@ -108,7 +104,7 @@ fn a_column_written_every_frame_leaves_the_pool_as_it_was() {
 
 #[test]
 fn marks_reading_one_field_rewrite_its_page_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let sized = Vertices::of("points", "P")
         .named("sized")
@@ -127,7 +123,7 @@ fn marks_reading_one_field_rewrite_its_page_once() {
 
 #[test]
 fn written_texts_and_positions_rewrite_in_place() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let red = Color::rgb(1.0, 0.0, 0.0);
     let mark = Vertices::of("points", "P")
@@ -155,7 +151,7 @@ fn written_texts_and_positions_rewrite_in_place() {
 
 #[test]
 fn a_write_through_a_join_evaluates_the_rows_reading_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = u64::from(ROWS);
     // The joined table lists the points' ids in their order, or with its first two swapped.
     let aligned: Vec<u64> = (0..rows).collect();
@@ -187,7 +183,7 @@ fn a_write_through_a_join_evaluates_the_rows_reading_it() {
 
 #[test]
 fn a_field_of_a_referenced_row_follows_that_row() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     // Two tags, each naming a point. Only the first is in view, right of the center.
     data.apply(Table::new("Tag", Ids::count(2)).field("x", vec![20.0, 1000.0]).field("y", vec![0.0, 0.0]).reference(
@@ -218,7 +214,7 @@ fn a_field_of_a_referenced_row_follows_that_row() {
 
 #[test]
 fn a_view_of_an_earlier_version_keeps_drawing_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let earlier = data.snapshot();
     let mut live = shown(&gpu, scene([gray()]), [&data]);
@@ -240,7 +236,7 @@ fn a_view_of_an_earlier_version_keeps_drawing_it() {
 
 #[test]
 fn rows_appended_removed_and_restored_draw_as_written() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = points();
     let mut view = shown(&gpu, scene([gray()]), [&data]);
     write(&data, 1.0);

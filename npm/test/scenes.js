@@ -1,6 +1,6 @@
 // @ts-check
 // Scenes in their JSON form, checked twice: TypeScript checks them against `Scene`, and latkit's
-// `tests/scenes.rs` decodes each one. The array below must stay JSON.
+// `tests/contracts/scenes.rs` decodes each one. The array below must stay JSON.
 
 /** @type {import('../src/inputs.js').Scene[]} */
 export default [

@@ -5,14 +5,10 @@
 //! labels only the rows it names, a number label writes its value, and a label keeps showing while
 //! its mark gains texts.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{SETTLE, SIZE, at, camera, errors, frame, gpu, haloless, plain_theme, plane, step};
+use crate::common::{self, SETTLE, SIZE, at, camera, errors, frame, gpu, haloless, plain_theme, plane, step};
 use latkit::Ids;
 use latkit::host::{Host, Raster, TextRun};
 use latkit::{Color, Data, Edges, Expr, Label, Legend, Patch, Scene, Table, Vertices, View, field, when};
@@ -86,7 +82,7 @@ fn shown(gpu: &latkit::Gpu, x: Vec<f64>, shape: impl Fn(Vertices) -> Vertices) -
 
 #[test]
 fn labels_show_beside_their_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, vec![-50.0, 10.0]);
     let pixels = frame(&gpu, &mut view);
     let c = SIZE / 2;
@@ -100,7 +96,7 @@ fn labels_show_beside_their_rows() {
 
 #[test]
 fn panning_reclaims_labels_for_rows_entering_the_view() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, vec![0.0, 500.0]);
     let c = SIZE / 2;
     let first = at(&frame(&gpu, &mut view), c + 12, c);
@@ -116,7 +112,7 @@ fn panning_reclaims_labels_for_rows_entering_the_view() {
 
 #[test]
 fn an_edge_label_follows_its_unlabeled_endpoints() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     let data = Data::new("d");
     data.apply(
@@ -151,7 +147,7 @@ fn an_edge_label_follows_its_unlabeled_endpoints() {
 
 #[test]
 fn a_label_follows_every_frame_of_its_rows_transition() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![-35.0]).field("name", vec!["abc"])).expect("valid");
@@ -197,7 +193,7 @@ fn a_label_follows_every_frame_of_its_rows_transition() {
 
 #[test]
 fn dense_label_draws_keep_the_same_winners_as_a_small_scene() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Enough offscreen rows switch glyph enumeration from rows to collision cells. The visible
     // rows include an overlap and several labels spanning multiple cells; each winner draws once.
     let visible = vec![-50.0, -46.0, 10.0, 14.0];
@@ -223,7 +219,7 @@ fn dense_label_draws_keep_the_same_winners_as_a_small_scene() {
 
 #[test]
 fn a_hovered_marker_grows_and_its_label_stays() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("name", vec!["abc"])).expect("valid");
@@ -259,7 +255,7 @@ fn a_hovered_marker_grows_and_its_label_stays() {
 
 #[test]
 fn a_color_changing_every_frame_leaves_labels_placed() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A pulse reads the clock, so the mark evaluates every frame, but nothing that places its
     // labels moves.
     let pulse = latkit::elapsed().sin().colormap(latkit::Colormap::VIRIDIS).domain(-1.0..=1.0);
@@ -272,7 +268,7 @@ fn a_color_changing_every_frame_leaves_labels_placed() {
 
 #[test]
 fn a_sized_shape_holds_its_label_where_it_fits_in_a_color_that_reads_on_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let c = SIZE / 2;
     let black = Color::rgb(0.0, 0.0, 0.0);
     // The second row's label is blue, 36 by 10 pixels. A black shape 60 by 20 holds it, lightened
@@ -297,7 +293,7 @@ fn a_sized_shape_holds_its_label_where_it_fits_in_a_color_that_reads_on_it() {
 
 #[test]
 fn where_labels_would_overlap_the_row_drawn_on_top_shows_its_label() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let c = SIZE / 2;
     // The two labels, each 36 pixels wide, would start 4 pixels apart: the first red, the second
     // blue. The second row draws on top, so its label shows and the first's does not.
@@ -317,7 +313,7 @@ fn where_labels_would_overlap_the_row_drawn_on_top_shows_its_label() {
 
 #[test]
 fn no_label_shows_under_a_legend_in_a_corner() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     // One row low on the right, where a legend in the bottom-right corner covers it.
     let data = Data::new("d");
@@ -343,7 +339,7 @@ fn no_label_shows_under_a_legend_in_a_corner() {
 
 #[test]
 fn an_empty_text_gives_no_label_and_claims_no_room() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Padded);
     let c = SIZE / 2;
     // The rows of the overlap above, with the second row's text empty: it draws on top but has no
@@ -363,7 +359,7 @@ fn an_empty_text_gives_no_label_and_claims_no_room() {
 
 #[test]
 fn only_labels_that_show_near_the_view_have_their_text_rasterized() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let set = Arc::new(AtomicUsize::new(0));
     gpu.set_host(Counted(set.clone()));
     // Two thousand rows, each with a distinct name: forty crowded in view, the rest far beyond it.
@@ -396,7 +392,7 @@ fn only_labels_that_show_near_the_view_have_their_text_rasterized() {
 
 #[test]
 fn a_dense_view_settles_with_texts_for_the_labels_that_fit() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let set = Arc::new(AtomicUsize::new(0));
     gpu.set_host(Counted(set.clone()));
     // Twenty thousand rows with distinct names, all in view: far more texts than the atlas holds.
@@ -425,7 +421,7 @@ fn a_dense_view_settles_with_texts_for_the_labels_that_fit() {
 
 #[test]
 fn a_one_row_label_edit_evaluates_one_page() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     // Twenty thousand labeled rows (five pages), drawn with the default ease.
     let n = 20_000;
@@ -452,7 +448,7 @@ fn a_one_row_label_edit_evaluates_one_page() {
 
 #[test]
 fn a_conditional_text_labels_only_the_rows_it_names() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let set = Arc::new(AtomicUsize::new(0));
     gpu.set_host(Counted(set.clone()));
     // Four rows stacked vertically, far enough apart not to overlap, `p` rising upward. Only rows
@@ -493,7 +489,7 @@ fn a_conditional_text_labels_only_the_rows_it_names() {
 
 #[test]
 fn a_number_label_writes_its_value_as_an_axis_writes_ticks() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     // Boxes sets each character as a box about 6 pixels wide: "12.34%", "3e7%", and "-0.5%".
     let data = Data::new("d");
@@ -521,7 +517,7 @@ fn a_number_label_writes_its_value_as_an_axis_writes_ticks() {
 
 #[test]
 fn a_label_keeps_showing_while_its_mark_gains_texts() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     // Row 0 in view, and `n - 1` more rows with names of their own far beyond it.
     let table = |n: u32| {
@@ -557,7 +553,7 @@ fn a_label_keeps_showing_while_its_mark_gains_texts() {
 
 #[test]
 fn labels_finish_when_their_rows_arrive_after_the_first_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     // Rows in view with names of their own, written after the first frame drew one. 65 names
     // outgrow the run table of 64 texts the mark started with. 39 and 64 fit it.
@@ -588,7 +584,7 @@ fn labels_finish_when_their_rows_arrive_after_the_first_frame() {
 
 #[test]
 fn a_label_sits_on_the_side_its_place_names_moved_by_its_rows_offset() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Boxes);
     let data = Data::new("d");
     data.apply(

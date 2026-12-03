@@ -3,11 +3,7 @@
 //! by its line box, whatever the host pads its raster with. A twin mark draws nothing, and a
 //! picture draws a view with failures as the view does.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, at, frame, gpu, plain_theme, plane};
+use crate::common::{self, SIZE, at, frame, gpu, plain_theme, plane};
 use latkit::host::{Host, Raster, TextRun};
 use latkit::{Color, Data, Fit, Ids, Legend, Place, Scene, Shot, Table, Vertices, View, field};
 
@@ -31,7 +27,7 @@ fn dots(legend: Option<Legend>) -> Scene {
 
 #[test]
 fn a_legend_on_a_side_takes_room_from_a_fit() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = pair();
     // Where the right vertex lands once a fit frames both.
     let right = |scene: Scene| {
@@ -48,7 +44,7 @@ fn a_legend_on_a_side_takes_room_from_a_fit() {
 
 #[test]
 fn a_row_under_a_legend_is_never_picked() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // One vertex low on the right: 50 pixels right of the marks' middle and 40 below it at zoom 0.
     let data = Data::new("d");
     let table = Table::new("V", Ids::count(1)).field("x", vec![50.0]).field("y", vec![-40.0]);
@@ -70,7 +66,7 @@ fn a_row_under_a_legend_is_never_picked() {
 
 #[test]
 fn a_flat_legend_shortens_to_fit_a_narrow_view() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = pair();
     let mut view = View::new(&gpu, dots(Some(Legend::new("v"))));
     view.set_camera(common::camera());
@@ -108,7 +104,7 @@ impl Host for Padded {
 
 #[test]
 fn a_title_aligns_its_text_with_the_padding() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_host(Padded);
     let theme =
         latkit::Theme { text: latkit::TextTheme { color: Color::WHITE, ..plain_theme().text }, ..plain_theme() };
@@ -125,7 +121,7 @@ fn a_title_aligns_its_text_with_the_padding() {
 
 #[test]
 fn a_twin_mark_draws_nothing_and_the_rest_draws() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = pair();
     let dot = Vertices::of("d", "V").position(field("x"), field("y")).radius(6.0).color(Color::WHITE);
     let scene = Scene::new(plane()).theme(plain_theme()).draw(dot.clone()).draw(dot.clone().radius(20.0));
@@ -154,7 +150,7 @@ fn a_twin_mark_draws_nothing_and_the_rest_draws() {
 
 #[test]
 fn a_picture_draws_a_view_with_failures_as_the_view_does() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = pair();
     // A color that reads a missing field draws as if unset, in the theme's vertex color.
     let scene = Scene::new(plane())

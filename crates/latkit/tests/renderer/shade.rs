@@ -4,11 +4,7 @@
 //! marks before it, and one that reads the pointer draws as it moves. A shade that does not compile is its mark's failure, and the mark
 //! draws nothing.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, at, camera, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, at, camera, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Areas, Color, Data, Device, Edges, Event, Ids, Input, Marker, Modifiers, Patch, Scene, Shade, Table, Vertices,
     View, field,
@@ -59,7 +55,7 @@ fn moved(point: [f32; 2]) -> Input {
 
 #[test]
 fn a_shade_colors_vertices_edges_and_areas() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let swap = || Shade::new(SWAP);
     let scene = Scene::new(plane())
@@ -76,7 +72,7 @@ fn a_shade_colors_vertices_edges_and_areas() {
 
 #[test]
 fn a_shade_reads_its_inputs_and_where_its_pixel_is() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("v", vec![0.5]))
         .expect("valid");
@@ -102,7 +98,7 @@ fn a_shade_reads_its_inputs_and_where_its_pixel_is() {
 
 #[test]
 fn a_shade_on_a_custom_marker_colors_the_marker_s_pixels() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let square = "fn marker(f: MarkerFragment) -> MarkerColor {
         let d = max(abs(f.p.x), abs(f.p.y)) - f.half.x;
@@ -119,7 +115,7 @@ fn a_shade_on_a_custom_marker_colors_the_marker_s_pixels() {
 
 #[test]
 fn a_shade_reading_the_time_draws_every_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let pulse = Shade::new("fn shade(f: ShadeFragment) -> vec4f { return vec4f(fract(f.elapsed), 0.0, 0.0, 1.0); }");
     let vertices = Vertices::of("d", "Node").position(field("x"), field("y")).radius(10.0);
@@ -157,7 +153,7 @@ fn view_of(gpu: &latkit::Gpu, vertices: Vertices, data: &Data) -> View {
 
 #[test]
 fn a_shade_reading_the_pointer_draws_as_it_moves() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let spot = Shade::new(
         "fn shade(f: ShadeFragment) -> vec4f {
@@ -181,7 +177,7 @@ fn a_shade_reading_the_pointer_draws_as_it_moves() {
 
 #[test]
 fn a_shade_that_does_not_compile_is_its_mark_s_failure() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let broken = Shade::new("fn shade(f: ShadeFragment) -> vec4f { oops }");
     let vertices = Vertices::of("d", "Node").position(field("x"), field("y")).radius(10.0).color(Color::WHITE);

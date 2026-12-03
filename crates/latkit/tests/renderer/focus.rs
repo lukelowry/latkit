@@ -5,11 +5,7 @@
 //! until what the pointer hovers changes, and the pointer moving along one traced line reports each
 //! sample it passes.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, at, camera, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, at, camera, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Axis, Camera, Color, Data, Device, Event, Ids, Input, Lines, Modifiers, Patch, Plot, Row, Rows, Scene, Table,
     Vertices, View, field, related, when,
@@ -54,7 +50,7 @@ fn moved(point: [f32; 2]) -> Input {
 
 #[test]
 fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = grid();
     let mut view = machines(&gpu, &data);
     frame(&gpu, &mut view);
@@ -82,7 +78,7 @@ fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
 
 #[test]
 fn marks_that_do_not_pick_show_the_selection() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = grid();
     let mut view = shown(&gpu, &data, false);
     frame(&gpu, &mut view);
@@ -95,7 +91,7 @@ fn marks_that_do_not_pick_show_the_selection() {
 
 #[test]
 fn focus_pages_begin_with_an_interaction_and_reuse_their_storage() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = grid();
     let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
         Vertices::of("grid", "Machine")
@@ -128,7 +124,7 @@ fn focus_pages_begin_with_an_interaction_and_reuse_their_storage() {
 
 #[test]
 fn a_hover_the_application_sets_outlasts_a_pointer_resting_on_a_row() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = grid();
     let mut view = machines(&gpu, &data);
     frame(&gpu, &mut view);
@@ -154,7 +150,7 @@ fn a_hover_the_application_sets_outlasts_a_pointer_resting_on_a_row() {
 
 #[test]
 fn a_hover_the_application_sets_stays_until_the_pointer_hovers_a_row() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = grid();
     let mut view = machines(&gpu, &data);
     frame(&gpu, &mut view);
@@ -183,7 +179,7 @@ fn a_hover_the_application_sets_stays_until_the_pointer_hovers_a_row() {
 
 #[test]
 fn moving_along_a_trace_reports_each_sample_it_hovers() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {

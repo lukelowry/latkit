@@ -2,11 +2,7 @@
 //! path field, strokes carry markers along them, and great-circle edges settle while their vertices animate.
 //! Comets keep their spacing on screen along every kind of edge. Neighbors follow edges and nets.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, answer, at, camera, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, answer, at, camera, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{Data, Edges, Ids, Length, Patch, Scene, Shape, StrokeMarker, Table, Vertices, View, field};
 
 const C: u32 = SIZE / 2;
@@ -29,7 +25,7 @@ fn nodes(x: Vec<f64>, y: Vec<f64>) -> Table {
 
 #[test]
 fn edges_joining_the_same_vertices_run_side_by_side_a_step_apart_at_any_zoom() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Patch::new().set(nodes(vec![-40.0, 40.0], vec![0.0, 0.0])).set(
         Table::new("Link", Ids::count(2)).reference("from", "Node", vec![1_u64, 2]).reference(
@@ -78,7 +74,7 @@ fn edges_joining_the_same_vertices_run_side_by_side_a_step_apart_at_any_zoom() {
 
 #[test]
 fn comets_keep_their_spacing_on_screen_along_every_path() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Near 60°N, where a degree of latitude draws twice as long as one of longitude: an edge running
     // north, a great circle running east, and three edges joining the same two vertices, the outer
     // two fanning into them. Red comets 12 pixels apart move so slowly they stand still, on lines
@@ -165,7 +161,7 @@ fn comets_keep_their_spacing_on_screen_along_every_path() {
 
 #[test]
 fn a_theme_without_parallel_edges_draws_edges_joining_the_same_vertices_over_one_another() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Patch::new().set(nodes(vec![-40.0, 40.0], vec![0.0, 0.0])).set(
         Table::new("Link", Ids::count(2)).reference("from", "Node", vec![1_u64, 2]).reference(
@@ -192,7 +188,7 @@ fn a_theme_without_parallel_edges_draws_edges_joining_the_same_vertices_over_one
 
 #[test]
 fn edges_bend_through_their_points_and_pick_there() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     let bends: Vec<Vec<[f64; 2]>> = vec![vec![[0.0, 30.0]], vec![]];
     data.apply(
@@ -223,7 +219,7 @@ fn edges_bend_through_their_points_and_pick_there() {
 
 #[test]
 fn edges_along_great_circles_settle_while_their_vertices_pulse() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Patch::new()
@@ -260,7 +256,7 @@ fn edges_along_great_circles_settle_while_their_vertices_pulse() {
 
 #[test]
 fn markers_sit_along_strokes_which_part_under_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // An edge 80 pixels long, one as long that bends 20 pixels before its end, and an edge between
     // two vertices at one place. Each
     // carries a square at its end, a red square 14 pixels after its start, and a clear circle
@@ -327,7 +323,7 @@ fn markers_sit_along_strokes_which_part_under_them() {
 
 #[test]
 fn neighbors_follow_edges_and_nets() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Patch::new()
@@ -356,7 +352,7 @@ fn neighbors_follow_edges_and_nets() {
 
 #[test]
 fn edges_meet_a_bar_where_their_path_leads_and_a_halo_parts_the_edge_under_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A bar 100 wide over a small vertex 30 right of its middle, and an edge that crosses theirs.
     // The first edge has a bend on the bar itself, so its first segment lies wholly on the bar.
     let data = Data::new("graph");

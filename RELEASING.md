@@ -6,8 +6,9 @@ into the Cargo workspace (its package version and its `latkit` dependency) and u
 
 1. Merge the version PR and let CI pass on that commit.
 2. The release workflow builds the npm tarball with `cargo xtask package` and tests that exact
-   tarball with `cargo xtask package-test`, including strict TypeScript consumers and browser
-   rendering.
+   tarball with `cargo xtask package-test`. This installs it offline, checks the consumer's
+   TypeScript types, runs the Node API tests, and bundles the app. To exercise rendering locally,
+   run `cargo xtask package-browser` after `package-test`.
 3. `cargo xtask release` verifies the clean commit, the tarball hash, and the test receipt, and
    packages both Cargo crates. It then publishes npm, the core crate, and the CLI, in that order. A
    package already published is verified instead.

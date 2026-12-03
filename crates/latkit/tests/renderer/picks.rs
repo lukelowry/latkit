@@ -1,11 +1,7 @@
 //! Queries answered from what the frame drew: every row near a point, nearest first, the rows in a
 //! Shift-drag box, a row's screen position, and the sample a traced line passes through.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, answer, camera, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, answer, camera, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Areas, Axis, Button, Camera, Controls, Data, Device, Edges, Event, Ids, Input, Lines, Modifiers, Patch, Plot,
     Scene, Table, Vertices, View, field,
@@ -45,7 +41,7 @@ fn view(gpu: &latkit::Gpu, controls: Controls) -> View {
 
 #[test]
 fn picks_list_every_row_in_reach_nearest_first() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, Controls::default());
     let c = SIZE as f32 / 2.0;
     let pending = view.pick([c + 3.0, c], 12.0);
@@ -61,7 +57,7 @@ fn picks_list_every_row_in_reach_nearest_first() {
 
 #[test]
 fn picks_grow_past_the_first_answer_and_clear_sparse_and_empty_results() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("points");
     let count = 2053_usize;
     data.apply(Table::new("Node", Ids::count(count as u32)).field("x", vec![0.0; count]).field("y", vec![0.0; count]))
@@ -96,7 +92,7 @@ fn picks_grow_past_the_first_answer_and_clear_sparse_and_empty_results() {
 
 #[test]
 fn a_hit_reports_the_row_and_position_from_its_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, Controls::default());
     let c = SIZE as f32 / 2.0;
     let pending = view.pick([c, c], 6.0);
@@ -118,7 +114,7 @@ fn a_hit_reports_the_row_and_position_from_its_frame() {
 
 #[test]
 fn every_hit_of_geodesic_edges_lies_in_reach() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A lattice on the globe. Geodesic edges draw through a segment list, which holds fewer
     // segments than the query's list is sized for.
     let side = 24_usize;
@@ -171,7 +167,7 @@ fn every_hit_of_geodesic_edges_lies_in_reach() {
 
 #[test]
 fn locate_finds_a_row_on_screen() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, Controls::default());
     let pending = view.screen_of(&latkit::Row::new("graph", "Node", 3_u64));
     let point = answer(&gpu, &mut view, pending).expect("in view");
@@ -183,7 +179,7 @@ fn locate_finds_a_row_on_screen() {
 
 #[test]
 fn a_bent_parallel_edges_pick_and_anchor_use_its_unjoined_centerline() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("grid");
     let bends = vec![vec![[20.0, 0.0]]; 2];
     data.apply(
@@ -232,7 +228,7 @@ fn a_bent_parallel_edges_pick_and_anchor_use_its_unjoined_centerline() {
 
 #[test]
 fn hidden_rows_have_no_screen_position() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = graph();
     let links = Table::new("Link", vec![0_u64, 1])
         .reference("from", "Node", vec![1_u64, 1])
@@ -267,7 +263,7 @@ fn hidden_rows_have_no_screen_position() {
 
 #[test]
 fn a_shift_drag_selects_the_rows_in_its_box() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let gestures = latkit::Gestures::default().with("shift+primary", latkit::Action::Box).expect("an input");
     let mut view = view(&gpu, Controls { gestures, ..Controls::default() });
     let c = SIZE as f32 / 2.0;
@@ -291,7 +287,7 @@ fn a_shift_drag_selects_the_rows_in_its_box() {
 
 #[test]
 fn picking_a_trace_returns_its_sample() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {
@@ -315,7 +311,7 @@ fn picking_a_trace_returns_its_sample() {
 
 #[test]
 fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     let first = (1_u64 << 32) + 123;

@@ -1,10 +1,8 @@
 //! The npm package's input types are generated from `npm/schema.json`, so it must match latkit's
 //! schemas, and its colormap catalog from `npm/colormaps.json`, which must match latkit's. The
 //! documentation's colors come from `docs/_static/theme.json`, so it must match latkit's default
-//! themes. `LATKIT_BLESS=1 cargo test -p latkit --test schema` writes these files, and
+//! themes. `LATKIT_BLESS=1 cargo test -p latkit --test contracts schema::` writes these files, and
 //! `node npm/build.mjs schema` regenerates the types and the catalog.
-
-#![cfg(feature = "gpu")]
 
 use std::path::Path;
 
@@ -64,7 +62,7 @@ fn blessed_by(path: &str, value: &Value, same: impl Fn(&Value, &Value) -> bool) 
     let committed = std::fs::read_to_string(&file).ok().and_then(|committed| read(&committed));
     assert!(
         committed.zip(read(&text)).is_some_and(|(committed, value)| same(&committed, &value)),
-        "{path} is out of date: run LATKIT_BLESS=1 cargo test -p latkit --test schema, then node npm/build.mjs schema"
+        "{path} is out of date: run LATKIT_BLESS=1 cargo test -p latkit --test contracts schema::, then node npm/build.mjs schema"
     );
 }
 

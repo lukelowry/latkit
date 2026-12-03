@@ -10,9 +10,9 @@ type ModelRow = (u64, Option<f64>, Option<u64>);
 
 #[derive(Clone, Debug)]
 enum Change {
-    Set(Vec<(u64, Option<f64>, Option<u64>)>, bool, bool),
+    Set(Vec<ModelRow>, bool, bool),
     Remove(Vec<u64>),
-    Append(Vec<Option<f64>>),
+    Append(Option<f64>),
 }
 
 fn change() -> impl Strategy<Value = Change> {
@@ -24,7 +24,7 @@ fn change() -> impl Strategy<Value = Change> {
             Change::Set(rows.into_iter().filter(|(id, ..)| seen.insert(*id)).collect(), x, r)
         }),
         1 => proptest::collection::vec(id, 0..5).prop_map(Change::Remove),
-        1 => proptest::collection::vec(proptest::option::of(-1.0..1.0_f64), 0..1).prop_map(Change::Append),
+        1 => proptest::option::of(-1.0..1.0_f64).prop_map(Change::Append),
     ]
 }
 
@@ -61,11 +61,13 @@ impl Model {
             }
             Change::Remove(ids) => {
                 self.rows.retain(|m| !ids.contains(&m.0));
+                for frame in &mut self.frames {
+                    frame.retain(|(id, _)| !ids.contains(id));
+                }
                 Patch::new().remove("T", ids.clone())
             }
-            Change::Append(values) => {
-                let values: Vec<Option<f64>> =
-                    (0..self.rows.len()).map(|i| values.first().copied().flatten().map(|v| v + i as f64)).collect();
+            Change::Append(base) => {
+                let values: Vec<Option<f64>> = (0..self.rows.len()).map(|i| base.map(|v| v + i as f64)).collect();
                 let at = self.frames.len() as f64;
                 self.frames.push(self.rows.iter().zip(&values).map(|(m, v)| (m.0, *v)).collect());
                 Patch::new().append("T", [at], [("s", values)])
@@ -78,10 +80,17 @@ impl Model {
         let ids: Vec<Id> = table.ids().collect();
         assert_eq!(ids, self.rows.iter().map(|m| Id::Number(m.0)).collect::<Vec<_>>());
         for &(id, x, r) in &self.rows {
-            let has_x = table.kind("x").is_some();
-            assert_eq!(data.get("T", id, "x", None), if has_x { x.map(Value::Number) } else { None }, "x of {id}");
+            assert_eq!(data.get("T", id, "x", None), x.map(Value::Number), "x of {id}");
             let wired = r.filter(|r| self.rows.iter().any(|m| m.0 == *r));
             assert_eq!(data.get("T", id, "r", None), wired.map(|r| Value::Row(Row::new("grid", "T", r))), "r of {id}");
+            for (at, frame) in self.frames.iter().enumerate() {
+                let want = frame.iter().find(|entry| entry.0 == id).and_then(|entry| entry.1);
+                assert_eq!(
+                    data.get("T", id, "s", at as f64),
+                    want.map(|v| Value::Number(f64::from(v as f32))),
+                    "frame {at} of {id}"
+                );
+            }
         }
     }
 }
@@ -104,17 +113,26 @@ proptest! {
             let back = Snapshot::from_bytes(&data.snapshot().to_bytes()).expect("round trip");
             model.check(&back);
         }
-        let data = data.snapshot();
-        for (frame, rows) in model.frames.iter().enumerate() {
-            for &(id, value) in rows {
-                if let Some(at) = model.rows.iter().position(|m| m.0 == id) {
-                    let read = data.get("T", id, "s", frame as f64);
-                    let want = value.map(|v| Value::Number(f64::from(v as f32)));
-                    prop_assert_eq!(read, want, "frame {} of {} (row {})", frame, id, at);
-                }
-            }
-        }
     }
+}
+
+#[test]
+fn reinserted_rows_start_without_their_old_samples() {
+    let data = Data::new("grid");
+    data.apply(Patch::new().set(Table::new("T", [10_u64, 20])).append("T", [0.0], [("s", vec![1.0_f32, 2.0])]))
+        .unwrap();
+    let before = data.snapshot();
+    data.apply(Patch::new().remove("T", [10_u64]).set(Table::new("T", [10_u64])).append(
+        "T",
+        [1.0],
+        [("s", vec![3.0_f32, 4.0])],
+    ))
+    .unwrap();
+    let after = data.snapshot();
+    assert_eq!(before.get("T", 10_u64, "s", 0.0), Some(Value::Number(1.0)));
+    assert_eq!(after.get("T", 10_u64, "s", 0.0), None);
+    assert_eq!(after.get("T", 20_u64, "s", 0.0), Some(Value::Number(2.0)));
+    assert_eq!(after.get("T", 10_u64, "s", 1.0), Some(Value::Number(4.0)));
 }
 
 #[test]

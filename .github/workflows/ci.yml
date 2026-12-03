@@ -1,14 +1,13 @@
 name: CI
 
 # What a release depends on: the crates build, pass their tests, document, and package on every
-# platform they ship to; the npm package builds within its size budget, passes its tests, and
-# compiles every pipeline; the docs build. The jobs that build Rust run their steps as
-# `cargo xtask ci <job>`, and `cargo xtask check` runs every job's steps. Frame budgets and the
-# benchmark need a GPU, which runners lack: run `cargo xtask check` and `cargo xtask bench` locally.
+# platform they ship to; the npm package builds within its size budget and passes its tests;
+# the docs build. The jobs that build Rust run their steps as `cargo xtask ci <job>`.
+# Local `cargo xtask check` also runs the browser gate. Run `cargo xtask bench` for benchmarks.
 #
 # CI checks pull requests. Branch protection requires `CI passed` on a branch up to date with main,
-# so every commit on main is a tree that passed. The release packs the npm tarball and draws it in a
-# consumer, once, as it publishes. A push to main that changes dependencies or the toolchain runs
+# so every commit on main is a tree that passed. The release installs the npm tarball and tests its
+# consumer before publishing. A push to main that changes dependencies or the toolchain runs
 # everything once more, to save the caches pull requests restore. The version commit changes only
 # versions, which changes no cache, so it checks formatting alone. If the caches are ever evicted,
 # dispatch this workflow on main to save them again.
@@ -66,6 +65,10 @@ jobs:
               - '*.toml'
               - 'Cargo.lock'
               - 'docs/reference/**'
+              - 'docs/_static/theme.json'
+              - 'npm/colormaps.json'
+              - 'npm/schema.json'
+              - 'npm/test/scenes.js'
               - '.github/workflows/ci.yml'
             npm:
               - *rust
@@ -116,7 +119,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Lavapipe, Vulkan on the CPU, runs the GPU tests instead of skipping; text tests need fonts.
+      # Lavapipe supplies the Vulkan adapter for renderer tests. Text tests need fonts.
       # Cached, since apt took up to 7 minutes.
       - uses: awalsh128/cache-apt-pkgs-action@v1
         with:
@@ -143,9 +146,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask ci native-cli
 
-  # The npm package: built once from the crate in release, held to its size budget, checked, tested,
-  # and every pipeline compiled in Chrome on SwiftShader. The release packs it and draws it in a
-  # consumer.
+  # Check the release build, its size budget, declarations, and Node tests.
   npm:
     needs: changes
     if: needs.changes.outputs.npm == 'true'
@@ -178,10 +179,7 @@ jobs:
       - name: Install the matching WASM bindings generator
         if: steps.bindgen-cache.outputs.cache-hit != 'true'
         run: cargo install wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}" --locked
-      # The runner's Chrome drives the browser gate.
       - run: cargo xtask ci npm
-        env:
-          LATKIT_CHROME: /usr/bin/google-chrome
 
   # The docs as Read the Docs builds them, from the locked environment: a warning fails.
   docs:

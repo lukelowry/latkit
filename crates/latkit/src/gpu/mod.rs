@@ -705,19 +705,8 @@ impl std::fmt::Debug for Gpu {
     }
 }
 
-/// The device every GPU test of the crate asks for in one way.
 #[cfg(test)]
-pub(crate) mod testing {
-    /// A device, or `None` on a machine without one, where the test passes without running. With
-    /// `LATKIT_REQUIRE_GPU` set, as in CI, a missing device panics instead.
-    pub(crate) fn gpu() -> Option<crate::Gpu> {
-        match pollster::block_on(crate::Gpu::new()) {
-            Ok(gpu) => Some(gpu),
-            Err(error) if std::env::var_os("LATKIT_REQUIRE_GPU").is_some() => panic!("GPU required: {error}"),
-            Err(_) => None,
-        }
-    }
-}
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests {
@@ -725,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_device_out_of_memory_is_given_up_without_an_error() {
-        let Some(gpu) = super::testing::gpu() else { return };
+        let gpu = super::testing::gpu();
         let granted = 48 << 20;
         gpu.0.lock().arena.refuse(granted);
         gpu.give_up_if_refused();
@@ -740,7 +729,7 @@ mod tests {
         // was asked.
         gpu.set_budget(super::Budget { bytes: Some(granted * 4), tiles: Some(1 << 20), ..super::Budget::default() });
         assert_eq!(gpu.budget().bytes, Some(granted));
-        let Some(next) = super::testing::gpu() else { return };
+        let next = super::testing::gpu();
         next.adopt_budget(&gpu);
         let budget = next.budget();
         assert_eq!((budget.bytes, budget.tiles), (Some(granted), Some(1 << 20)));

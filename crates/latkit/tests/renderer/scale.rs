@@ -2,11 +2,7 @@
 //! are too large thin in time, and higher-priority rows draw on top. A path longer than an arena
 //! chunk still draws in full, and a view sleeps while it waits.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, Threads, at, camera, close, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, Threads, at, camera, close, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Areas, Axis, Budget, Camera, Color, Data, Edges, Fit, Frame, Ids, Lines, Patch, Plot, Row, Scene, Table, Vertices,
     View, Waiting, field, when,
@@ -32,7 +28,7 @@ fn lattice(columns: usize, rows: usize) -> Data {
 
 #[test]
 fn higher_priority_rows_draw_on_top() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(
         Table::new("Node", Ids::count(2))
@@ -61,7 +57,7 @@ fn higher_priority_rows_draw_on_top() {
 
 #[test]
 fn a_table_that_starts_empty_draws_its_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(0)).field("x", Vec::<f64>::new()).field("y", Vec::<f64>::new()))
         .expect("valid");
@@ -80,7 +76,7 @@ fn a_table_that_starts_empty_draws_its_rows() {
 
 #[test]
 fn a_million_scene_local_rows_page_in_and_sleep() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = 1_000_000;
     let buses = Table::columns("Bus")
         .field("x", (0..rows).map(|i| f64::from(i % 1000)).collect::<Vec<_>>())
@@ -101,7 +97,7 @@ fn a_million_scene_local_rows_page_in_and_sleep() {
 
 #[test]
 fn a_paged_table_draws_the_tiles_in_view_and_its_selected_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     let data = lattice(columns, rows);
     let scene = Scene::new(plane()).theme(plain_theme()).draw(
@@ -129,7 +125,7 @@ fn a_paged_table_draws_the_tiles_in_view_and_its_selected_rows() {
 
 #[test]
 fn a_paged_table_on_the_globe_draws_its_finest_tiles_close_up() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // 300,000 buses 0.0002° apart, all in one cell of the coarsest tiles, so only fine tiles hold
     // the buses in view.
     let (columns, rows) = (600_usize, 500_usize);
@@ -160,7 +156,7 @@ fn a_paged_table_on_the_globe_draws_its_finest_tiles_close_up() {
 
 #[test]
 fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     // Without an ease, arriving rows draw at once.
     let scene = Scene::new(plane())
@@ -224,7 +220,7 @@ fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
 
 #[test]
 fn a_paged_table_reads_each_rows_own_samples_and_packs_nothing_as_the_coordinate_moves() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     let data = lattice(columns, rows);
     // Lit in column 300 at frames 0 and 2, and in column 301 at frame 1.
@@ -264,7 +260,7 @@ fn a_paged_table_reads_each_rows_own_samples_and_packs_nothing_as_the_coordinate
 
 #[test]
 fn appending_to_a_paged_table_never_thins_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     let data = lattice(columns, rows);
     let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
@@ -298,7 +294,7 @@ fn appending_to_a_paged_table_never_thins_it() {
 
 #[test]
 fn a_change_to_one_rows_color_moves_no_row() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A grid on the globe, drawn as a paged table. Its lines are great circles whose pieces depend
     // on the bus positions.
     let (columns, rows) = (600, 500);
@@ -349,7 +345,7 @@ fn a_change_to_one_rows_color_moves_no_row() {
 
 #[test]
 fn a_frame_waiting_for_pages_packs_nothing_again() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let budget = gpu.budget();
     let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
         Vertices::of("grid", "Bus")
@@ -381,7 +377,7 @@ fn a_frame_waiting_for_pages_packs_nothing_again() {
 
 #[test]
 fn a_fitted_domain_covers_every_row_of_a_paged_table() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A lattice whose rows have v = x / 600, plus one far in a corner with v = 10 and the lowest
     // priority. It falls among the finest rows, in no page drawn around the center.
     let (columns, rows) = (600_usize, 500_usize);
@@ -420,7 +416,7 @@ fn a_fitted_domain_covers_every_row_of_a_paged_table() {
 
 #[test]
 fn a_join_into_a_paged_table_reads_every_row() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     let n = columns * rows;
     let data = lattice(columns, rows);
@@ -455,7 +451,7 @@ fn a_join_into_a_paged_table_reads_every_row() {
 
 #[test]
 fn a_row_written_in_another_table_evaluates_the_slots_of_a_paged_table_reading_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let (columns, rows) = (600, 500);
     let n = columns * rows;
     // Each bus reads the meter with its id, and names that meter too. The bus in the middle of the
@@ -489,7 +485,7 @@ fn a_row_written_in_another_table_evaluates_the_slots_of_a_paged_table_reading_i
 
 #[test]
 fn pages_made_resident_mid_ease_enter_as_the_rest_keep_easing() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let camera = |zoom: f64| Camera::Map { center: [300.0, 250.0, 0.0], zoom, pitch: 0.0, bearing: 0.0 };
     let view = |zoom: f64| {
         let scene = Scene::new(plane()).theme(plain_theme()).draw(
@@ -516,7 +512,7 @@ fn pages_made_resident_mid_ease_enter_as_the_rest_keep_easing() {
 
 #[test]
 fn paged_areas_fill_the_drawn_pages_as_the_camera_moves() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A lattice of cells one unit apart, each a square half a unit across: too many to draw whole.
     let (columns, rows) = (600_usize, 500_usize);
     let cells: Vec<Vec<Vec<[f64; 2]>>> = (0..columns * rows)
@@ -553,7 +549,7 @@ fn paged_areas_fill_the_drawn_pages_as_the_camera_moves() {
 
 #[test]
 fn selected_rows_off_screen_pack_into_kept_row_pages() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
         Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
     );
@@ -574,7 +570,7 @@ fn selected_rows_off_screen_pack_into_kept_row_pages() {
 
 #[test]
 fn a_kept_edge_draws_between_its_endpoints() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let budget = gpu.budget();
     // So small a budget that only the coarsest edges draw.
     gpu.set_budget(Budget { bytes: Some(8 << 20), ..budget });
@@ -603,7 +599,7 @@ fn a_kept_edge_draws_between_its_endpoints() {
 
 #[test]
 fn placeholder_lanes_of_a_paged_table_read_missing_past_its_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Two buses joined twice: their lanes are derived during the frame.
     let pair = Data::new("grid");
     pair.apply(
@@ -639,7 +635,7 @@ fn placeholder_lanes_of_a_paged_table_read_missing_past_its_rows() {
 
 #[test]
 fn a_change_to_one_row_of_a_paged_table_updates_only_its_page() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // 200,000 rows (49 pages) drawn whole in priority order, so each row draws far from its place
     // in the table. Every row lies out of view except one, at the center.
     let (rows, middle) = (200_000_u32, 12_345_u32);
@@ -680,7 +676,7 @@ fn a_change_to_one_row_of_a_paged_table_updates_only_its_page() {
 
 #[test]
 fn a_field_of_a_paged_table_that_changes_kind_is_gathered_again() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Two marks of one paged table. One reads `v` as a number and the other as text, so `v` is read
     // both before and after it changes kind.
     let n = 1000_usize;
@@ -718,7 +714,7 @@ fn a_field_of_a_paged_table_that_changes_kind_is_gathered_again() {
 
 #[test]
 fn paged_edges_draw_with_their_endpoints() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = lattice(600, 500);
     let scene = Scene::new(plane())
         .theme(plain_theme())
@@ -741,7 +737,7 @@ fn paged_edges_draw_with_their_endpoints() {
 
 #[test]
 fn a_tiny_budget_never_fails() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     let n = 200_000_u32;
     let data = Data::new("points");
@@ -772,7 +768,7 @@ fn a_tiny_budget_never_fails() {
 
 #[test]
 fn a_first_look_stays_within_budget_while_pyramids_are_computed() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(4 << 20), ..gpu.budget() });
     gpu.set_host(Threads);
     let scene = Scene::new(plane())
@@ -832,7 +828,7 @@ fn far_apart(far: impl Fn(u32, u64) -> u64) -> Data {
 
 #[test]
 fn edges_ending_far_apart_make_their_endpoints_kept_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Each edge joins a vertex to a far one. Even the fewest edges drawn end in every vertex page,
     // more pages than the budget allows, so their endpoints become kept rows.
@@ -864,7 +860,7 @@ fn edges_ending_far_apart_make_their_endpoints_kept_rows() {
 
 #[test]
 fn edges_ending_far_apart_draw_between_their_ends() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Each edge runs along its row to a far vertex in the same row, so every edge is horizontal. An
     // edge whose endpoint resolved to the wrong vertex would slant across the gaps between rows.
@@ -907,7 +903,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
 
 #[test]
 fn traces_too_large_for_the_budget_thin_in_time() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Every frame of every row would take 12 MB, over the budget, so the traces draw coarser.
     let (rows, frames) = (20_000_usize, 150_u32);
@@ -937,7 +933,7 @@ fn traces_too_large_for_the_budget_thin_in_time() {
 
 #[test]
 fn a_rewritten_path_uploads_only_its_group_of_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = 2000_u32;
     let path = |r: u32, lift: f64| -> Vec<[f64; 2]> {
         (0..6).map(|k| [f64::from(k) * 10.0 - 25.0, f64::from(r % 40) - 20.0 + lift]).collect()
@@ -965,7 +961,7 @@ fn a_rewritten_path_uploads_only_its_group_of_rows() {
 
 #[test]
 fn a_path_longer_than_a_chunk_draws_whole() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let points = 100_000_u32;
     let path: Vec<[f64; 2]> =
         (0..points).map(|i| [-60.0 + 120.0 * f64::from(i) / f64::from(points - 1), 0.0]).collect();
@@ -990,7 +986,7 @@ fn a_path_longer_than_a_chunk_draws_whole() {
 
 #[test]
 fn a_view_sleeps_while_it_waits() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
     let scene =

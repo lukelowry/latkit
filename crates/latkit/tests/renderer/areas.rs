@@ -3,11 +3,7 @@
 //! across the antimeridian. Polygons too large for one frame are triangulated in a job, and ease in
 //! with each row's color when it lands.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{SIZE, answer, at, camera, errors, frame, gpu, plain_theme, plane};
+use crate::common::{SIZE, answer, at, camera, errors, frame, gpu, plain_theme, plane};
 use latkit::{Areas, Camera, Color, Data, Earth, Fit, Ids, Lines, Patch, Scene, Table, View};
 
 const C: u32 = SIZE / 2;
@@ -43,7 +39,7 @@ fn view(gpu: &latkit::Gpu, scene: Scene, data: &Data) -> View {
 
 #[test]
 fn areas_fill_their_polygons_and_leave_their_holes() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = polygons(vec![vec![square(-40.0, -40.0, 80.0), square(-10.0, -10.0, 20.0)]]);
     let scene = Scene::new(plane()).draw(Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
@@ -56,7 +52,7 @@ fn areas_fill_their_polygons_and_leave_their_holes() {
 
 #[test]
 fn areas_triangulated_in_a_job_ease_in_with_each_row_s_color() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A page of unit squares, more than one frame triangulates, valued from 0 to 1 row by row.
     let side = 64_u32;
     let cells: Vec<Vec<Ring>> =
@@ -85,7 +81,7 @@ fn areas_triangulated_in_a_job_ease_in_with_each_row_s_color() {
 
 #[test]
 fn pickable_areas_return_their_rows_and_a_fit_frames_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = polygons(vec![vec![square(100.0, 100.0, 40.0)], vec![square(300.0, 100.0, 40.0)]]);
     // Areas respond to the pointer only when `pick` is on.
     let areas = Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")).pick(true);
@@ -103,7 +99,7 @@ fn pickable_areas_return_their_rows_and_a_fit_frames_them() {
 
 #[test]
 fn lines_trace_the_rings_of_polygons() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = polygons(vec![vec![square(-40.0, -40.0, 80.0)]]);
     let scene =
         Scene::new(plane()).draw(Lines::of("map", "Zone").width(3.0).color(Color::hex("#ff0000").expect("hex")));
@@ -116,7 +112,7 @@ fn lines_trace_the_rings_of_polygons() {
 
 #[test]
 fn earth_areas_stay_whole_across_the_antimeridian() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let ring = vec![[170.0, -10.0], [-170.0, -10.0], [-170.0, 10.0], [170.0, 10.0], [170.0, -10.0]];
     let data = polygons(vec![vec![ring]]);
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
@@ -134,7 +130,7 @@ fn earth_areas_stay_whole_across_the_antimeridian() {
 
 #[test]
 fn an_area_on_the_globe_fills_to_the_globe_s_edge() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A band along the equator, wider than the half of the globe in view.
     let south = (-12..=12).map(|k| [f64::from(k) * 10.0, -30.0]);
     let north = (-12..=12).rev().map(|k| [f64::from(k) * 10.0, 30.0]);
@@ -157,7 +153,7 @@ fn an_area_on_the_globe_fills_to_the_globe_s_edge() {
 
 #[test]
 fn large_areas_triangulate_in_a_job_and_then_draw() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A ring of 40,000 points, more than one frame triangulates.
     let ring: Ring = (0..=40_000)
         .map(|k| {
@@ -175,7 +171,7 @@ fn large_areas_triangulate_in_a_job_and_then_draw() {
 
 #[test]
 fn areas_require_a_polygon_field() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("map");
     data.apply(
         Patch::new().set(Table::new("Zone", Ids::count(1)).field("geometry", vec![vec![[0.0, 0.0], [1.0, 1.0]]])),

@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn gpu_growth_relocation_and_ordered_writes_preserve_every_bit() {
-        let Some(gpu) = crate::gpu::testing::gpu() else { return };
+        let gpu = crate::gpu::testing::gpu();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let mut store = Words::new(device, queue.retired(), "word test");
         let mut expected = vec![0_u32; LAYER_WORDS as usize * 4];

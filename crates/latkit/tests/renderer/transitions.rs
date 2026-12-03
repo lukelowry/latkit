@@ -3,13 +3,9 @@
 //! them. Sampled fields and new frames never ease. A transition evaluates its channels once, and a
 //! change to one page evaluates only that page's rows.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::time::Duration;
 
-use common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{Color, Data, Edges, Ids, Patch, Scene, Table, Vertices, View, field};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -40,7 +36,7 @@ fn graph() -> Data {
 
 #[test]
 fn moved_vertices_start_where_they_were_and_their_edges_follow() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene());
     view.set_camera(camera());
     let data = graph();
@@ -63,7 +59,7 @@ fn moved_vertices_start_where_they_were_and_their_edges_follow() {
 
 #[test]
 fn removed_rows_fade_where_they_stood_and_new_rows_grow() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene());
     view.set_camera(camera());
     let data = graph();
@@ -91,7 +87,7 @@ fn removed_rows_fade_where_they_stood_and_new_rows_grow() {
 
 #[test]
 fn another_dataset_of_the_same_name_replaces_rows_rather_than_moving_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene());
     view.set_camera(camera());
     view.set_sources([graph()]).expect("a source");
@@ -112,7 +108,7 @@ fn another_dataset_of_the_same_name_replaces_rows_rather_than_moving_them() {
 
 #[test]
 fn zero_ease_moves_a_vertex_at_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene().ease(Duration::ZERO));
     view.set_camera(camera());
     let data = graph();
@@ -126,7 +122,7 @@ fn zero_ease_moves_a_vertex_at_once() {
 
 #[test]
 fn sampled_fields_and_new_frames_change_at_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene());
     view.set_camera(camera());
     let data = Data::new("graph");
@@ -159,7 +155,7 @@ fn sampled_fields_and_new_frames_change_at_once() {
 
 #[test]
 fn a_transition_evaluates_once_and_eases_without_evaluating() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, scene());
     view.set_camera(camera());
     let data = graph();
@@ -182,7 +178,7 @@ fn a_transition_evaluates_once_and_eases_without_evaluating() {
 
 #[test]
 fn a_change_to_one_page_evaluates_only_its_rows() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = (1 << 16) + 16;
     let scene = Scene::new(plane())
         .theme(plain_theme())

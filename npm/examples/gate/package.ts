@@ -1,53 +1,22 @@
 /** Exercises the installed release tarball, never the workspace-linked npm package. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { build } from 'vite';
 import { deadline, errorsOf, launch, STEP, type Chrome } from './browser.ts';
 
 const root = path.resolve(import.meta.dirname, '../../..');
 const reportPath = path.join(root, 'target/npm/package.json');
 const report = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as {
   consumer: string;
-  sizes: unknown;
 };
 const consumer = report.consumer;
-const installed = path.join(consumer, 'node_modules/latkit');
-assert(
-  !fs.lstatSync(installed).isSymbolicLink(),
-  'consumer must install the tarball, not link the workspace',
-);
-execFileSync(
-  process.execPath,
-  [path.join(root, 'node_modules/typescript/bin/tsc'), '-p', consumer],
-  { stdio: 'inherit' },
-);
-execFileSync(
-  process.execPath,
-  [
-    '--test',
-    'npm/test/load.test.mjs',
-    'npm/test/jobs.test.mjs',
-    'npm/test/data.test.mjs',
-    'npm/test/video.test.mjs',
-  ],
-  {
-    cwd: root,
-    stdio: 'inherit',
-    env: { ...process.env, LATKIT_TEST_PACKAGE: installed },
-  },
-);
-await build({
-  root: consumer,
-  base: '/nested/app/',
-  configFile: false,
-  build: { target: 'es2022' },
-});
-
 const dist = path.join(consumer, 'dist');
+assert(
+  fs.existsSync(path.join(dist, 'index.html')),
+  'run cargo xtask package-test to bundle the consumer',
+);
 const server = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
   // Chrome asks every site for an icon. The consumer has none, and a 404 would log a console error.

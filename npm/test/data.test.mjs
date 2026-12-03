@@ -503,8 +503,19 @@ test('typed coordinate subarrays encode one owned operation per append', () => {
   ])
     assert.equal(data.get('Bus', 7, 'v', { at: t }), value);
 
-  data.append('Bus', new Float64Array(), { v: new Float32Array() });
   data.append('Bus', Float64Array.of(4), { v: [50] }, { ids: [7] });
+  assert.equal(data.get('Bus', 7, 'v', { at: 4 }), 50);
+  data.destroy();
+});
+
+test('an empty batch declares a sampled field before its first coordinate', () => {
+  const data = new Data('grid').replace('Bus', [7]);
+  data.append('Bus', new Float64Array(), { v: new Float32Array() });
+  const description = data.describe();
+  assert.deepEqual(description.tables[0].fields, [{ name: 'v', kind: 'sampled' }]);
+  assert.equal(description.span, null);
+  data.append('Bus', Float64Array.of(4), { v: [50] });
+  assert.deepEqual(data.describe().span, [4, 4]);
   assert.equal(data.get('Bus', 7, 'v', { at: 4 }), 50);
   data.destroy();
 });

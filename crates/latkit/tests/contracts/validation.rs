@@ -1,5 +1,4 @@
 //! A scene's failures, found with the rendering compiler without requesting an adapter.
-#![cfg(feature = "gpu")]
 
 use latkit::{
     Color, Colormap, Data, Expr, Ids, Label, Plane, Plot, Scene, Source, Table, Tiles, Vertices, field, from_json,

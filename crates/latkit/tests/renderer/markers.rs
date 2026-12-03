@@ -2,17 +2,13 @@
 //! WGSL marker, and a status ring. A custom marker that fails to compile is listed as a failure of
 //! its mark, and not drawn.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::sync::Arc;
 
-use common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane};
+use crate::common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane};
 use latkit::{Color, Data, Event, Expr, Ids, Image, Marker, Scene, Shape, Table, Vertices, View, field, when};
 
 fn one(marker: Marker) -> (View, latkit::Gpu) {
-    let gpu = gpu().expect("a GPU");
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("v", vec![0.5]))
         .expect("valid");
@@ -30,9 +26,6 @@ const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 #[test]
 fn a_gauge_fills_up_to_its_value() {
-    if common::gpu().is_none() {
-        return;
-    }
     let (mut view, gpu) = one(Marker::Gauge { fill: field("v"), shape: Shape::Rectangle });
     let pixels = frame(&gpu, &mut view);
     let c = SIZE / 2;
@@ -43,9 +36,6 @@ fn a_gauge_fills_up_to_its_value() {
 
 #[test]
 fn a_pie_cuts_slices_in_their_colors() {
-    if common::gpu().is_none() {
-        return;
-    }
     let red = Color::rgb(1.0, 0.0, 0.0);
     let blue = Color::rgb(0.0, 0.0, 1.0);
     let (mut view, gpu) = one(Marker::Pie { slices: vec![1.0.into(), 1.0.into()], colors: vec![red, blue], hole: 0.0 });
@@ -58,9 +48,6 @@ fn a_pie_cuts_slices_in_their_colors() {
 
 #[test]
 fn icons_show_the_image_at_their_index() {
-    if common::gpu().is_none() {
-        return;
-    }
     let solid = |rgba: [u8; 4]| Image { size: [2, 2], rgba: Arc::from(rgba.repeat(4)) };
     let images = vec![solid([255, 0, 0, 255]), solid([0, 255, 0, 255])];
     let (mut view, gpu) = one(Marker::Icon { images, index: 1.0.into() });
@@ -71,9 +58,6 @@ fn icons_show_the_image_at_their_index() {
 
 #[test]
 fn custom_markers_draw_their_wgsl_and_bad_ones_are_reported() {
-    if common::gpu().is_none() {
-        return;
-    }
     let source = "fn marker(f: MarkerFragment) -> MarkerColor {
         let d = max(abs(f.p.x), abs(f.p.y)) - f.half.x;
         return MarkerColor(vec4f(f.input[0], 1.0, 0.0, clamp(0.5 - d / fwidth(d), 0.0, 1.0)), d);
@@ -100,7 +84,7 @@ fn custom_markers_draw_their_wgsl_and_bad_ones_are_reported() {
 
 #[test]
 fn status_rings_surround_their_markers() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("d");
     data.apply(Table::new("V", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
     let scene = Scene::new(plane()).theme(plain_theme()).draw(
@@ -122,7 +106,7 @@ fn status_rings_surround_their_markers() {
 
 #[test]
 fn a_missing_status_draws_no_ring_in_either_branch() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let red = Color::rgb(1.0, 0.0, 0.0);
     // Only the alarmed row, on the left, gets a ring.
     let forms: [Expr; 2] = [
@@ -151,7 +135,7 @@ fn a_missing_status_draws_no_ring_in_either_branch() {
 
 #[test]
 fn symbols_draw_their_paths_turned_by_each_rows_bearing() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let c = SIZE / 2;
     // A stroked bar from the middle of the box to its top: pointing up, then turned to the right.
     for (bearing, on, off) in [(0.0, [c, c - 12], [c + 12, c]), (90.0, [c + 12, c], [c, c - 12])] {

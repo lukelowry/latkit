@@ -692,11 +692,7 @@ mod tests {
 
     fn encodes_a_short_video(kinds: &[MFT_ENUM_FLAG]) {
         let encoding = Encoding::new([64, 64], 30.0);
-        let mut encoder = match open(encoding, kinds) {
-            Ok(encoder) => encoder,
-            Err(Error::Unsupported(reason)) => return eprintln!("skipping: {reason}"),
-            Err(error) => panic!("{error}"),
-        };
+        let mut encoder = open(encoding, kinds).expect("Media Foundation provides the requested H.264 encoder");
         let mut units = Vec::new();
         for i in 0..12_u32 {
             let time = u64::from(i) * 3000;
@@ -717,6 +713,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a hardware H.264 encoder"]
     fn the_hardware_encoder_returns_a_unit_per_picture() {
         encodes_a_short_video(&[hardware()]);
     }

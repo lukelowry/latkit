@@ -183,6 +183,8 @@ if (mode === 'prepare') {
   write(path.join(output, 'package.json'), { ...report, consumer });
 } else if (mode === 'verified') {
   const report = read(path.join(output, 'package.json'));
+  const testedHash = process.argv[3];
+  assert.equal(report.sha256, testedHash, 'the package report changed during verification');
   assert.equal(
     createHash('sha256').update(fs.readFileSync(report.tarball)).digest('hex'),
     report.sha256,

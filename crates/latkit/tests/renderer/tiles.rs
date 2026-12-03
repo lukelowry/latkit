@@ -2,14 +2,10 @@
 //! from the host once for all views, decoded, and drawn as a dataset in each view. GeoJSON reads
 //! as data.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use common::{SETTLE, SIZE, at, errors, failures, frame, gpu, plain_theme, step};
+use crate::common::{self, SETTLE, SIZE, at, errors, failures, frame, gpu, plain_theme, step};
 use latkit::Tiles;
 use latkit::host::{Host, Raster, Request, TextRun};
 use latkit::{
@@ -21,9 +17,7 @@ const C: u32 = SIZE / 2;
 
 #[test]
 fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
-    let Some(gpu) = gpu() else {
-        return;
-    };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").replace(Table::new("Signal", Ids::count(2)))).unwrap();
     let state = latkit::Recording::new(data.snapshot(), vec![("Signal".into(), "v".into())], 8, 1 << 20).unwrap();
@@ -249,7 +243,7 @@ impl Host for Serving {
 
 #[test]
 fn an_index_missing_or_not_tile_json_fails_as_what_it_is() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The host serves a page of HTML at `index.html`, and nothing at other URLs outside `tiles/`.
     gpu.set_host(Serving(Arc::new(Served::default())));
     let scene = Scene::new(Earth::default()).draw(Areas::of("base", "water"));
@@ -276,7 +270,7 @@ fn an_index_missing_or_not_tile_json_fails_as_what_it_is() {
 
 #[test]
 fn tiles_the_camera_needs_draw_as_a_dataset() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let served = Arc::new(Served::default());
     gpu.set_host(Serving(served.clone()));
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
@@ -349,7 +343,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
 
 #[test]
 fn tiles_arrive_shaped_by_the_jobs_that_decode_them() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let served = Arc::new(Served { dense: true, ..Served::default() });
     gpu.set_host(Serving(served.clone()));
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
@@ -394,7 +388,7 @@ impl Host for ServingFiles {
 
 #[test]
 fn time_tiles_draw_the_spans_a_plot_window_needs() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)))).expect("valid");
     let times: Vec<f64> = (0..20_000).map(f64::from).collect();
@@ -448,7 +442,7 @@ fn time_tiles_draw_the_spans_a_plot_window_needs() {
 
 #[test]
 fn time_tiles_draw_the_columns_a_span_reaches_as_it_lands_and_start_over_on_a_new_index() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let rows = 8_u32;
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(rows)))).expect("valid");
@@ -548,7 +542,7 @@ type Held = Arc<Mutex<Vec<(latkit::Resolver<Vec<u8>>, Option<Vec<u8>>)>>>;
 
 #[test]
 fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // Tiles of a history of `frames` frames drawn as dataset `name`, whose fetches `held` holds
     // back, if given.
     let written = |name: &str, frames: u32, held: Option<Held>| {
@@ -626,7 +620,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
 
 #[test]
 fn geojson_draws_as_lines_and_vertices_on_the_globe() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let bytes = br#"{"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {"name": "border"},
          "geometry": {"type": "LineString", "coordinates": [[-60, 0], [60, 0]]}},

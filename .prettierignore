@@ -14,13 +14,13 @@ npm/test/scenes.js
 crates/latkit-cli/examples/**/*.json
 npm/examples/public/history
 benchmark/baselines
-# Written by the schema test: LATKIT_BLESS=1 cargo test -p latkit --test schema.
+# Written by the schema test: LATKIT_BLESS=1 cargo test -p latkit --test contracts schema::.
 npm/schema.json
 npm/colormaps.json
 docs/_static/theme.json
 # Preserve the exported Hawaii40 drawing data.
 docs/gallery/hawaii/data.json
-# Written by LATKIT_BLESS=1 cargo test -p latkit-cli, then node npm/docs.mjs, in MyST's definition
+# Written by the CLI's cli_reference_matches_help test with LATKIT_BLESS=1, then node npm/docs.mjs, in MyST's definition
 # lists, which Prettier would break.
 docs/reference/cli.json
 docs/reference/api.md

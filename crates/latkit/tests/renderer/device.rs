@@ -4,11 +4,7 @@
 //! GiB. A view moved to a new device stays the same view: whatever waited on the old device is
 //! answered on the new one, and the move is not an error.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
-use common::{answer, camera, errors, failures, frame, gpu, plain_theme, plane};
+use crate::common::{self, answer, camera, errors, failures, frame, gpu, plain_theme, plane};
 use latkit::{Color, Data, Event, Fit, Gpu, Ids, Scene, Shot, Table, Vertices, View, field};
 
 fn data() -> Data {
@@ -27,7 +23,7 @@ fn dots(gpu: &Gpu, data: &Data) -> View {
 
 #[test]
 fn every_view_reports_each_device_error_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let (mut first, mut second) = (dots(&gpu, &data), dots(&gpu, &data));
     frame(&gpu, &mut first);
@@ -50,7 +46,7 @@ fn every_view_reports_each_device_error_once() {
 
 #[test]
 fn memory_replaced_or_left_behind_is_freed_by_the_next_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = data();
     let (mut kept, mut left) = (dots(&gpu, &data), dots(&gpu, &data));
     frame(&gpu, &mut kept);
@@ -68,7 +64,7 @@ fn memory_replaced_or_left_behind_is_freed_by_the_next_frame() {
 
 #[test]
 fn a_moved_view_answers_what_waited_on_its_old_device() {
-    let (Some(old), Some(new)) = (gpu(), gpu()) else { return };
+    let (old, new) = (gpu(), gpu());
     let data = data();
     let mut view = dots(&old, &data);
     // Asked before any frame drew, so all of it still waits when the view moves.
@@ -86,7 +82,7 @@ fn a_moved_view_answers_what_waited_on_its_old_device() {
 
 #[test]
 fn a_moved_view_tells_its_failures_and_errors_only_when_they_change() {
-    let (Some(old), Some(new)) = (gpu(), gpu()) else { return };
+    let (old, new) = (gpu(), gpu());
     let data = data();
     // A color that reads a missing field draws as if unset, and is a failure.
     let mark = Vertices::of("d", "V").position(field("x"), field("y")).color(field("missing"));
@@ -104,7 +100,7 @@ fn a_moved_view_tells_its_failures_and_errors_only_when_they_change() {
 
 #[test]
 fn the_default_budget_stays_within_a_gibibyte() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let bytes = gpu.budget().bytes.expect("every option is set");
     assert!(bytes <= 1 << 30, "{bytes} bytes");
 }

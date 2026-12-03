@@ -10,13 +10,9 @@
 //! takes the seconds it is given. A flat map keeps the camera over its one world, and a frame
 //! reports moving it there.
 
-#![cfg(feature = "gpu")]
-
-mod common;
-
 use std::time::Duration;
 
-use common::{SIZE, TICK, camera, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, TICK, camera, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Action, Button, Camera, Controls, Data, Device, Edges, End, Event, Gestures, Ids, Input, Key, Lines, Modifiers,
     Motion, Patch, Phase, Row, Rows, Scene, Table, Vertices, View, field,
@@ -129,7 +125,7 @@ fn connected(e: &Event) -> Option<(End, Option<End>, Option<Row>)> {
 
 #[test]
 fn secondary_clicks_request_a_menu() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let at = [C - 40.0, C];
     let inputs = [moved(at), down(at, Button::Secondary), up(at)];
@@ -145,7 +141,7 @@ fn secondary_clicks_request_a_menu() {
 
 #[test]
 fn dragging_from_a_vertex_with_the_connect_input_connects() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let (node, target) = ([C - 40.0, C], [C + 40.0, C]);
     let inputs = alt_drag(node, &[[C - 20.0, C], [C + 20.0, C]], target);
@@ -160,7 +156,7 @@ fn dragging_from_a_vertex_with_the_connect_input_connects() {
 
 #[test]
 fn a_dragged_row_keeps_its_grab_point_under_the_pointer_and_its_patch_moves_it() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", vec![1_u64]).field("x", vec![-40.0]).field("y", vec![0.0])).expect("valid");
     let scene = Scene::new(plane())
@@ -187,7 +183,7 @@ fn a_dragged_row_keeps_its_grab_point_under_the_pointer_and_its_patch_moves_it()
 
 #[test]
 fn scrubbing_a_plot_moves_the_coordinate_shown() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let controls = with(&[("primary", Action::Scrub)]);
     let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
@@ -201,7 +197,7 @@ fn scrubbing_a_plot_moves_the_coordinate_shown() {
 
 #[test]
 fn the_first_frame_requests_every_pipeline_the_scene_can_use() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // The first frame requests every pipeline the scene can use. A menu, a connection, a selection,
     // the keys, and a later transition then need no pipeline requested late.
     let scene = scene(editing()).ease(std::time::Duration::from_millis(200));
@@ -228,7 +224,7 @@ fn the_first_frame_requests_every_pipeline_the_scene_can_use() {
 
 #[test]
 fn dragging_an_edge_detaches_its_nearer_end() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     // The link runs from node 1 up to node 3. Pressed nearer node 3, it detaches that end.
     let near_three = [C - 10.0, C - 30.0];
@@ -249,7 +245,7 @@ fn dragging_an_edge_detaches_its_nearer_end() {
 
 #[test]
 fn a_double_click_before_any_probe_answer_still_opens() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     // Both clicks arrive before any frame reports the rows under them.
     let at = [C + 40.0, C];
@@ -263,7 +259,7 @@ fn a_double_click_before_any_probe_answer_still_opens() {
 
 #[test]
 fn the_selection_drops_rows_removed_from_the_data() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = graph();
     let mut view = view_of(&gpu, editing(), &data);
     view.set_selection([Rows::new("graph", "Node", [2_u64, 3])]);
@@ -279,7 +275,7 @@ fn the_selection_drops_rows_removed_from_the_data() {
 
 #[test]
 fn delete_reports_the_selection() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let at = [C + 40.0, C];
     let inputs = [moved(at), down(at, Button::Primary), up(at), key(Key::Delete)];
@@ -292,7 +288,7 @@ fn delete_reports_the_selection() {
 
 #[test]
 fn a_shift_click_toggles_when_box_select_is_on() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, with(&[("shift+primary", Action::Box)]));
     let (at, shift) = ([C + 40.0, C], Modifiers { shift: true, ..Modifiers::default() });
     let press = Input::Down { pointer: 1, point: at, button: Button::Primary, modifiers: shift, device: Device::Mouse };
@@ -306,7 +302,7 @@ fn a_shift_click_toggles_when_box_select_is_on() {
 
 #[test]
 fn the_keys_step_open_and_select() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let link = Row::new("graph", "Link", 0_u64);
     // Tab waits for the rows nearest the center, then hovers the nearest one: the link.
@@ -355,7 +351,7 @@ fn compass(gpu: &latkit::Gpu) -> View {
 
 #[test]
 fn arrows_step_to_the_nearest_row_their_way_from_where_it_lies_now() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = compass(&gpu);
     let node = |id: u64| Row::new("graph", "Node", id);
     let stepped = |e: &Event| match e {
@@ -387,7 +383,7 @@ fn arrows_step_to_the_nearest_row_their_way_from_where_it_lies_now() {
 
 #[test]
 fn a_step_passes_over_the_rest_of_the_row_it_starts_from() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     // A path right, up, and right again, with a node above its bend.
     let data = Data::new("graph");
     let path = vec![vec![[-30.0, 0.0], [-10.0, 0.0], [-10.0, 20.0], [30.0, 20.0]]];
@@ -416,7 +412,7 @@ fn a_step_passes_over_the_rest_of_the_row_it_starts_from() {
 
 #[test]
 fn hover_is_reported_without_glow_and_follows_the_frame() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = graph();
     let mut view = view_of(&gpu, Controls { hover: false, ..Controls::default() }, &data);
     let at = [C + 40.0, C];
@@ -439,7 +435,7 @@ fn hover_is_reported_without_glow_and_follows_the_frame() {
 
 #[test]
 fn setters_emit_no_events_but_a_flight_reports_the_camera() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let set = Camera::Map { center: [10.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
     view.set_camera(set);
@@ -454,7 +450,7 @@ fn setters_emit_no_events_but_a_flight_reports_the_camera() {
 
 #[test]
 fn a_flight_takes_the_seconds_it_is_given() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let Camera::Map { center, zoom, pitch, bearing } = *view.camera() else { unreachable!("a plane's camera") };
     let x = |view: &View| if let Camera::Map { center, .. } = view.camera() { center[0] } else { f64::NAN };
@@ -474,7 +470,7 @@ fn a_flight_takes_the_seconds_it_is_given() {
 
 #[test]
 fn waiting_reports_when_the_frame_is_complete() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, editing());
     let waiting = after(&gpu, &mut view, &[], |e| if let Event::Waiting(waiting) = e { Some(*waiting) } else { None });
     assert!(waiting.is_empty() && view.complete(), "the latest waiting event reports a complete frame: {waiting}");
@@ -486,7 +482,7 @@ fn selected(e: &Event) -> Option<Vec<Rows>> {
 
 #[test]
 fn clicking_again_cycles_through_the_rows_under_the_point() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, Controls { cycle: true, ..Controls::default() });
     // Inside node 1, 6 units toward node 3: 2 units short of where the link leaves its outline.
     let s = 6.0 / std::f32::consts::SQRT_2;
@@ -504,7 +500,7 @@ fn clicking_again_cycles_through_the_rows_under_the_point() {
 
 #[test]
 fn a_touch_held_still_requests_a_menu_and_does_not_click() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = view(&gpu, Controls::default());
     let at = [C - 40.0, C];
     let touch = Input::Down {
@@ -531,7 +527,7 @@ fn a_touch_held_still_requests_a_menu_and_does_not_click() {
 
 #[test]
 fn the_wheel_zooms_as_the_controls_say() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let wheel = |control| Input::Wheel {
         point: [C, C],
         delta: [0.0, -120.0],
@@ -546,7 +542,7 @@ fn the_wheel_zooms_as_the_controls_say() {
 
 #[test]
 fn zooming_at_the_zoom_limit_moves_nothing() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let reach = latkit::Reach { zoom_in: Some(8.0), ..latkit::Reach::default() };
     let mut view = view(&gpu, Controls { motion: Motion::Reduced, reach, ..Controls::default() });
     view.fit(latkit::Fit::All);
@@ -578,7 +574,7 @@ fn zoom(view: &View) -> f64 {
 
 #[test]
 fn reduced_motion_applies_every_move_at_once() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let wheel = Input::Wheel { point: [C, C], delta: [0.0, -120.0], modifiers: Modifiers::default() };
     // With motion, a wheel notch glides over several frames. Without, it applies in one.
     let mut moving = view(&gpu, Controls { motion: Motion::Full, ..Controls::default() });
@@ -611,7 +607,7 @@ fn reduced_motion_applies_every_move_at_once() {
 
 #[test]
 fn a_flat_map_keeps_the_camera_over_its_one_world() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = View::new(&gpu, Scene::new(latkit::Earth::default()).theme(plain_theme()));
     // Set before the first frame gives the view its size, the camera moves within its limits on
     // that frame, which reports it. At zoom 4 the world is 4096 pixels across, and the center keeps
@@ -665,7 +661,7 @@ fn touch(pointer: u32, point: [f32; 2], down: bool) -> Input {
 
 #[test]
 fn a_probe_asked_before_the_pointer_left_or_focus_was_lost_lands_unused() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     for gone in [Input::Leave, Input::Blur] {
         let mut view = on_plane(&gpu, &[]);
         // The pointer rests on node 2 for one frame, which probes under it, then leaves or the view
@@ -681,7 +677,7 @@ fn a_probe_asked_before_the_pointer_left_or_focus_was_lost_lands_unused() {
 
 #[test]
 fn a_cancelled_drag_restores_the_row_exactly_wherever_the_camera_went() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", vec![1_u64]).field("x", vec![3.0]).field("y", vec![7.0])).expect("valid");
     let scene = Scene::new(plane())
@@ -717,7 +713,7 @@ fn a_cancelled_drag_restores_the_row_exactly_wherever_the_camera_went() {
 
 #[test]
 fn a_cancelled_drag_of_a_row_the_layout_placed_leaves_its_fields_empty() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let data = Data::new("graph");
     data.apply(Table::new("Node", vec![1_u64]).field("x", vec![None::<f64>]).field("y", vec![None::<f64>]))
         .expect("valid");
@@ -754,7 +750,7 @@ fn a_cancelled_drag_of_a_row_the_layout_placed_leaves_its_fields_empty() {
 
 #[test]
 fn every_button_does_what_its_input_says() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let controls = with(&[("middle", Action::Scrub)]);
     let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
     let shown = Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None };
@@ -775,7 +771,7 @@ fn every_button_does_what_its_input_says() {
 
 #[test]
 fn a_cancelled_drag_puts_the_row_back_and_nothing_coasts() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[]);
     let inputs = [moved([C, C]), down([C, C], Button::Primary), moved([C + 10.0, C - 10.0])];
     let started = |e: &Event| matches!(e, Event::Drag { phase: Phase::Start, .. }).then_some(());
@@ -812,7 +808,7 @@ fn a_cancelled_drag_puts_the_row_back_and_nothing_coasts() {
 
 #[test]
 fn losing_focus_stops_a_press_and_the_keys() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[]);
     view.input(&down([C + 40.0, C], Button::Primary), common::now());
     view.input(&Input::Blur, common::now());
@@ -830,7 +826,7 @@ fn losing_focus_stops_a_press_and_the_keys() {
 
 #[test]
 fn the_wheel_pans_and_tilts_as_bound() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[("wheel", Action::Pan), ("shift+wheel", Action::Tilt)]);
     let wheel = |shift| Input::Wheel {
         point: [C, C],
@@ -853,7 +849,7 @@ fn the_wheel_pans_and_tilts_as_bound() {
 
 #[test]
 fn a_zoom_box_frames_the_box_dragged() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[("shift+primary", Action::ZoomBox)]);
     let shift = Modifiers { shift: true, ..Modifiers::default() };
     let device = Device::Mouse;
@@ -873,7 +869,7 @@ fn a_zoom_box_frames_the_box_dragged() {
 
 #[test]
 fn two_fingers_twist_and_slide_as_bound() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[("twist", Action::Turn), ("slide", Action::Tilt), ("pinch", Action::None)]);
     view.input(&touch(1, [C - 30.0, C + 30.0], true), common::now());
     view.input(&touch(2, [C + 30.0, C + 30.0], true), common::now());
@@ -894,7 +890,7 @@ fn two_fingers_twist_and_slide_as_bound() {
 
 #[test]
 fn a_tilt_drag_keeps_the_bearing() {
-    let Some(gpu) = gpu() else { return };
+    let gpu = gpu();
     let mut view = on_plane(&gpu, &[("secondary", Action::Tilt)]);
     let at = [C - 30.0, C + 30.0];
     let inputs = [down(at, Button::Secondary), moved([at[0] + 40.0, at[1]]), moved([at[0] + 40.0, at[1] - 20.0])];
