@@ -1,9 +1,50 @@
 import { Data, Gpu, Tiles, TileWriter, View, type LivePublished, type LiveTiles } from 'latkit';
 import bindings from 'latkit-bindings';
 import { quantile } from '../../npm/examples/gate/quantile.ts';
-import { machine } from './main.ts';
+import { machine } from './machine.ts';
 import { openStore } from './opfs.ts';
 import type { EncodedBatch } from './live-feed.ts';
+
+// Both reader protocols receive the same publication once each complete span becomes available.
+// Measurement starts after finish, so every file named by this schedule is already durable.
+function readerPublications(final: LivePublished, chunk: number, framesPerBatch: number) {
+  const publications = new Map<number, LivePublished>();
+  const batches = Number(final.seq);
+  let spans = 0;
+  for (let seq = 1; seq < batches; seq++) {
+    const frames = seq * framesPerBatch;
+    const complete = Math.floor(frames / chunk);
+    if (complete === spans) continue;
+    spans = complete;
+    const archived = final.archived.map((levels) =>
+      levels.map((_, level) => BigInt(Math.floor(frames / (chunk * 8 ** level)) * chunk)),
+    );
+    publications.set(seq - 1, {
+      kind: 'published',
+      recording: final.recording,
+      seq: BigInt(seq),
+      archived,
+    });
+  }
+  publications.set(batches - 1, final);
+  return publications;
+}
+
+function controlBytes(publication: LivePublished) {
+  return new TextEncoder().encode(
+    JSON.stringify(publication, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
+  );
+}
+
+// The installed 0.15 reader consumes raw patches. Only the historical benchmark uses this type.
+interface RawReader {
+  apply(update: {
+    kind: 'append';
+    recording: string;
+    seq: bigint;
+    patch: Uint8Array;
+  }): Promise<void>;
+}
 
 /** A fixed-window recording on a real worker, backed by origin-private files. */
 export async function recording(
@@ -13,6 +54,7 @@ export async function recording(
   pace: number,
   task: () => Promise<number>,
   mode: 'reader' | 'writer' | 'data',
+  feedFormat: 'prepared' | 'raw' = 'prepared',
 ) {
   await using resources = new AsyncDisposableStack();
   const gpu = resources.use(await Gpu.create());
@@ -55,8 +97,8 @@ export async function recording(
     if (mode === 'reader')
       reader = resources.use(await Tiles.live('stream', 'live.json', { fetch: read }));
   }
-  // Publications by the batch they follow: what a reader takes after that batch.
-  const publications = new Map<number, LivePublished[]>();
+  let publications = new Map<number, LivePublished>();
+  let publicationSchedule: string | undefined;
   const framesPerBatch = 10;
   const warm = Math.floor(Math.min(10, batches / 3));
   const appended: number[] = [];
@@ -65,31 +107,22 @@ export async function recording(
   const errors: string[] = [];
   let control = 0;
   writer?.on('error', (e) => errors.push(e.message));
-  writer?.on('update', (published) => {
-    if (published.kind === 'frames') {
-      if (reader) pendingFrame = published.bytes;
-      return;
-    }
-    const batch = Number(published.seq) - 1;
-    // The bytes readers take of the publications after the batches measured.
-    if (batch >= warm)
-      control += new TextEncoder().encode(
-        JSON.stringify(published, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
-      ).length;
-    if (mode === 'reader') {
-      const saved = publications.get(batch);
-      if (saved) saved.push(published);
-      else publications.set(batch, [published]);
-      return;
-    }
-    // A batch is archived once the frames archived reach its last.
-    const now = performance.now();
-    const end = Number(published.archived[0]![0]!) / framesPerBatch;
-    while (archivedBatches + 1 <= end) {
-      const at = appended[archivedBatches++];
-      if (at !== undefined) archive.push(now - at);
-    }
-  });
+  if (feedFormat === 'prepared')
+    writer?.on('update', (published) => {
+      if (published.kind === 'frames') {
+        if (reader) pendingFrame = published.bytes;
+        return;
+      }
+      if (reader) return;
+      if (Number(published.seq) - 1 >= warm) control += controlBytes(published).length;
+      // A batch is archived once the frames archived reach its last.
+      const now = performance.now();
+      const end = Number(published.archived[0]![0]!) / framesPerBatch;
+      while (archivedBatches + 1 <= end) {
+        const at = appended[archivedBatches++];
+        if (at !== undefined) archive.push(now - at);
+      }
+    });
   const producer = new Worker(new URL('./live-feed.ts', import.meta.url), { type: 'module' });
   resources.defer(() => producer.terminate());
   const batch = (i: number) =>
@@ -104,15 +137,29 @@ export async function recording(
       const input = await batch(i);
       await writer.append(input.patch);
       encodingMs.push(input.encodeMs);
-      await feed!.store.put('feed/' + i, pendingFrame!);
+      const bytes = feedFormat === 'raw' ? input.patch : pendingFrame;
+      if (!bytes) throw new Error(`missing producer update for batch ${i + 1}`);
+      await feed!.store.put('feed/' + i, bytes);
       pendingFrame = undefined;
     }
-    await writer.finish();
+    const final = await writer.finish();
+    publications = readerPublications(final, chunk, framesPerBatch);
+    const encoded = [];
+    for (const [batch, publication] of publications) {
+      const bytes = controlBytes(publication);
+      if (batch >= warm) control += bytes.length;
+      encoded.push(bytes);
+    }
+    const checksum = await crypto.subtle.digest('SHA-256', await new Blob(encoded).arrayBuffer());
+    publicationSchedule = Array.from(new Uint8Array(checksum), (v) =>
+      v.toString(16).padStart(2, '0'),
+    ).join('');
     // Only the reader holds the recording while it is measured.
     writer.destroy();
     producer.postMessage(feed!.directory);
   }
   fetched = 0;
+  for (const level of Object.keys(fetchedByLevel)) delete fetchedByLevel[level];
   const canvas = document.querySelector('main')!.appendChild(document.createElement('canvas'));
   resources.defer(() => canvas.remove());
   let now = performance.now();
@@ -163,8 +210,17 @@ export async function recording(
     const started = performance.now(),
       prior = gpu.work.uploaded;
     if (reader) {
-      await reader.apply({ kind: 'frames', recording: 'run', seq: BigInt(i + 1), bytes: patch });
-      for (const ack of publications.get(i) ?? []) await reader.apply(ack);
+      const seq = BigInt(i + 1);
+      if (feedFormat === 'raw')
+        await (reader as unknown as RawReader).apply({
+          kind: 'append',
+          recording: 'run',
+          seq,
+          patch,
+        });
+      else await reader.apply({ kind: 'frames', recording: 'run', seq, bytes: patch });
+      const publication = publications.get(i);
+      if (publication) await reader.apply(publication);
     } else if (writer) {
       await writer.append(patch);
       if (i >= warm) appended[i] = performance.now();
@@ -200,6 +256,7 @@ export async function recording(
     fetchedByLevel,
     patchBytes: wire / (batches - warm),
     controlBytes: control / (batches - warm),
+    publicationSchedule,
     encodeMs: quantile(encode, 0.5),
     encodeP95: quantile(encode, 0.95),
     applyMs: quantile(append, 0.5),

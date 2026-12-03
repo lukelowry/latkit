@@ -36,6 +36,9 @@ test(
     let starts = 0;
     let failNext = false;
     let encoded = 0;
+    let captures = 0;
+    let pauseNext;
+    let appends = 0;
     let release;
     const slow = new Promise((resolve) => {
       release = resolve;
@@ -47,7 +50,16 @@ test(
       });
       const handle = {
         postMessage(value, transfer) {
+          if (value.command?.kind === 'capture') captures++;
           if (value.command?.kind === 'append') {
+            appends++;
+            if (pauseNext) {
+              const pause = pauseNext;
+              pauseNext = undefined;
+              pause.started.resolve();
+              void pause.continue.promise.then(() => thread.postMessage(value, transfer));
+              return;
+            }
             assert.deepEqual(
               transfer,
               [value.command.bytes.buffer],
@@ -84,7 +96,9 @@ test(
       (name) =>
         new WebAssembly.Module(fs.readFileSync(path.join(directory, `pkg/${name}_bg.wasm`))),
     );
-    await load({ wasm, jobs, worker });
+    const headless = load({ rendering: false, jobs, worker });
+    assert.equal(headless, load({ rendering: false }));
+    await headless;
     const files = new Map();
     const store = {
       async read(p) {
@@ -98,14 +112,13 @@ test(
         files.set(p, b);
       },
     };
-    const base = new Data('grid').axis('time', 's').replace('Bus', { count: 100 });
-    const writer = await TileWriter.create(base, {
+    const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 100 });
+    const writer = await TileWriter.create(base.toBytes(), {
       store,
       fields: [['Bus', 'v']],
       chunk: 8,
       maxPendingBytes: 42_432,
     });
-    const reader = await Tiles.live('grid', 'live.json', { fetch: store.read });
     const batch = (first) =>
       new Patch('grid')
         .append(
@@ -133,6 +146,9 @@ test(
     assert.equal(starts, 2, 'only the failed producer worker was replaced');
     assert.ok(refused >= 1, 'the slow store applies backpressure');
     assert.equal(updates.length, 2);
+    assert.throws(() => new Data('early'), { code: 'unloaded' });
+    await load({ wasm });
+    const reader = await Tiles.live('grid', 'live.json', { fetch: store.read });
     const before = encoded;
     await reader.apply(updates[0]);
     const final = await writer.finish();
@@ -176,11 +192,90 @@ test(
       if (update.kind === 'frames') following = update;
     });
     await writers[0].append(batch(70));
-    assert.equal(new TextDecoder().decode(following.bytes.subarray(0, 4)), 'LR02');
+    assert.equal(new TextDecoder().decode(following.bytes.subarray(0, 4)), 'LR03');
     await Promise.all(writers.map((writer) => writer.finish()));
     assert.equal(workers.size, 0);
     assert.equal((await writers[1].source()).name, 'grid');
-    base.destroy();
+    await t.test(
+      'staged inputs wait for capacity and accepted journals rotate across writers',
+      async (t) => {
+        const rows = 16_384;
+        const recording = async () => {
+          const bytes = new Patch('grid')
+            .axis('time', 's')
+            .replace('Bus', { count: rows })
+            .toBytes();
+          const w = await TileWriter.create(bytes, {
+            fields: [['Bus', 'v']],
+            chunk: 512,
+            maxPendingBytes: 1024 * 1024 * 1024,
+            store: {
+              read: async () => {
+                throw Error('unexpected read');
+              },
+              put: async () => {},
+              publish: async () => {},
+            },
+          });
+          t.after(() => w.destroy());
+          return w;
+        };
+        const input = (frames, from = 0) =>
+          new Patch('grid')
+            .append(
+              'Bus',
+              Float64Array.from({ length: frames }, (_, i) => from + i),
+              { v: new Float32Array(rows * frames) },
+            )
+            .toBytes();
+        // A single batch over the transient allowance may run alone. Destroying a writer waiting
+        // behind it must release that waiter before the blocked worker ever replies.
+        const wide = await recording();
+        const queued = await recording();
+        const pause = { started: Promise.withResolvers(), continue: Promise.withResolvers() };
+        t.after(() => pause.continue.resolve());
+        pauseNext = pause;
+        const inFlight = wide.append(input(256));
+        await pause.started.promise;
+        const before = appends;
+        const waiting = queued.append(input(1));
+        queued.destroy();
+        await assert.rejects(waiting, { code: 'destroyed' });
+        assert.equal(appends, before);
+        pause.continue.resolve();
+        await inFlight;
+        wide.destroy();
+
+        // The same 8 MiB input fits each writer's own journal. The fourth accepted copy cannot
+        // fit their aggregate window, and must be captured before append resolves.
+        const shared = input(128);
+        const sessions = [];
+        const firstCapture = captures;
+        for (let i = 0; i < 4; i++) {
+          const w = await recording();
+          sessions.push(w);
+          await w.append(shared);
+        }
+        // The victim's next command follows its queued rotation, including on a single-core host.
+        await sessions[0].append(input(1, 128));
+        assert.equal(
+          captures - firstCapture,
+          2,
+          'the accepted writer and one idle journal were checkpointed',
+        );
+        const afterPressure = captures;
+        await sessions.at(-1).append(input(128, 128));
+        assert.equal(
+          captures,
+          afterPressure,
+          'the active writer can use the space reclaimed from an idle journal',
+        );
+        for (const w of sessions) w.destroy();
+        const reuse = await recording();
+        await reuse.append(shared);
+        assert.equal(captures, afterPressure, 'destroyed writers returned their journal allowance');
+      },
+    );
   },
 );
 

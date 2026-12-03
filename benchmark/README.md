@@ -80,3 +80,17 @@ Results in `target/bench/live-*.json` include the producer worker's patch encodi
 bytes sent, archive reads, uploads, and memory. For writers,
 `archiveMs` is the median time from an append to durable storage of all its raw frames,
 including the final partial span.
+
+To compare a local build to an installed 0.15.x release, pass the prior package directory and
+the number of trial pairs (four by default).
+
+```sh
+node benchmark/live.ts 10000 64 160 30 paired /path/to/0.15/node_modules/latkit 4
+```
+
+Each trial opens a fresh Chrome context. Both readers take identical signal values from the same
+OPFS delivery worker. The 0.15 reader takes raw append patches and the current reader takes the
+writer's prepared frames. Both receive publications when a complete span becomes available and at
+the end of the feed. The driver checks the publication schedule across runs, alternates which
+build goes first in successive pairs, and saves the individual measurements and per-build medians
+in `target/bench/live-*-paired.json`. Set `LATKIT_PACKAGE` to measure another built candidate.

@@ -29,11 +29,11 @@ impl Ingest {
         latkit::Recording::open(base, metadata).map(Ingest).map_err(failure)
     }
 
-    /// Accepts raw input once. A producer without subscribers omits the live encoding.
-    pub fn append(&mut self, seq: u64, bytes: &[u8], frames: bool) -> Result<Option<Vec<u8>>, JsValue> {
+    /// Accepts raw input once. Omitted fields skip encoding, an empty selection delivers every field.
+    pub fn append(&mut self, seq: u64, bytes: &[u8], fields: Option<Vec<u32>>) -> Result<Option<Vec<u8>>, JsValue> {
         let patch = latkit::Patch::from_bytes(bytes).map_err(failure)?;
         let accepted = self.0.append(seq, patch).map_err(failure)?;
-        Ok(frames.then(|| accepted.encode()))
+        Ok(fields.map(|ids| accepted.encode_fields((!ids.is_empty()).then_some(ids.as_slice()))))
     }
 
     /// Drops spans made durable.
@@ -94,6 +94,12 @@ impl Spans {
     pub fn manifest(&self, base: &str, template: &str) -> String {
         self.0.head().manifest(base, template)
     }
+    /// Reserves space for the next encoded file before it is materialized, or zero at the end.
+    #[wasm_bindgen(js_name = nextBytes)]
+    pub fn next_bytes(&mut self) -> usize {
+        self.0.next_bytes()
+    }
+
     /// Encodes the next immutable file, or returns false at the end.
     pub fn next(&mut self, write: &js_sys::Function) -> Result<bool, JsValue> {
         let Some((path, bytes)) = self.0.next() else { return Ok(false) };

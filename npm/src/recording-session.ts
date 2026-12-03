@@ -3,14 +3,20 @@ import { Ingest, type Spans } from '../pkg/latkit_jobs.js';
 
 export type FileBytes = [string, Uint8Array];
 export type Open = { kind: 'open'; base: Uint8Array; metadata: string };
-export type Batch = { kind: 'append'; seq: bigint; bytes: Uint8Array; frames: boolean };
+export type Batch = {
+  kind: 'append';
+  seq: bigint;
+  bytes: Uint8Array;
+  frames: boolean | Uint32Array;
+};
 export type Release = { kind: 'release'; seq: bigint; ends: string; final: boolean };
 
 export type Command =
   | Open
   | Batch
   | Release
-  | { kind: 'capture' | 'possible' | 'next' | 'endArchive' | 'close' }
+  | { kind: 'capture' | 'possible' | 'endArchive' | 'close' }
+  | { kind: 'next'; bytes: number }
   | { kind: 'archive'; final: boolean }
   | { kind: 'finalIndex'; path: string; template: string };
 
@@ -20,13 +26,16 @@ export interface Answer {
   bytes?: Uint8Array;
   files?: FileBytes[];
   metadata?: string;
-  last?: (number | null)[];
+  frontier?: string;
   name?: string;
   chunk?: number;
-  done?: boolean;
+  /** Space needed by the first span of the following group; zero at the end. */
+  nextBytes?: number;
   ready?: boolean;
   error?: string;
 }
+
+const allFields = new Uint32Array();
 
 export class RecordingSession {
   #head?: Ingest;
@@ -43,7 +52,11 @@ export class RecordingSession {
     switch (command.kind) {
       case 'append':
         return {
-          bytes: head.append(command.seq, command.bytes, command.frames),
+          bytes: head.append(
+            command.seq,
+            command.bytes,
+            command.frames === true ? allFields : command.frames || undefined,
+          ),
           ready: head.ready(),
         };
       case 'release':
@@ -56,15 +69,18 @@ export class RecordingSession {
       case 'archive':
         this.#archive?.free();
         this.#archive = head.archive(command.final);
-        return { metadata: this.#archive.coverage(command.final), ...this.#next() };
+        return {
+          metadata: this.#archive.coverage(command.final),
+          nextBytes: this.#archive.nextBytes(),
+        };
       case 'next':
-        return this.#next();
+        return this.#next(command.bytes);
       case 'finalIndex':
         if (!this.#archive) throw Error('archive cursor was lost');
         return {
           bytes: this.#archive.base(),
           metadata: this.#archive.manifest(command.path, command.template),
-          last: (JSON.parse(this.#archive.frontier()) as { last: (number | null)[] }).last,
+          frontier: this.#archive.frontier(),
         };
       case 'endArchive':
         this.#archive?.free();
@@ -76,7 +92,7 @@ export class RecordingSession {
     }
   }
 
-  #next() {
+  #next(limit: number) {
     if (!this.#archive) throw Error('archive cursor was lost');
     const files: FileBytes[] = [];
     let size = 0;
@@ -84,10 +100,13 @@ export class RecordingSession {
       files.push([path, bytes]);
       size += bytes.length;
     };
-    while (files.length < 8 && size < 1024 * 1024) {
-      if (!this.#archive.next(add)) return { files, done: true };
+    let nextBytes = this.#archive.nextBytes();
+    while (nextBytes && nextBytes <= limit - size && files.length < 8) {
+      this.#archive.next(add);
+      nextBytes = this.#archive.nextBytes();
     }
-    return { files, done: false };
+    if (!files.length || size > limit) throw Error('invalid archive group reservation');
+    return { files, nextBytes };
   }
 
   close() {

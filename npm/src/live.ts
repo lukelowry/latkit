@@ -23,7 +23,7 @@ import {
   type ByteSource,
   type Wait,
 } from './internal.js';
-import { Ingest, LostArchive } from './ingest.js';
+import { archiveWrites, stagedInputs, Ingest, LostArchive } from './ingest.js';
 import type { Batch, Release, FileBytes } from './recording-session.js';
 import { load } from './load.js';
 import { frameBytes, type Patch } from './patch.js';
@@ -82,7 +82,14 @@ export interface TileStore {
  * Options for opening a recording with {@link Tiles.live}. A reader holds the entries not yet
  * archived as its writer does, within the recording's `maxPendingBytes`.
  */
-export type LiveTilesOptions = TilesOptions & Wait;
+export type LiveTilesOptions = TilesOptions & Wait & LiveSelection;
+
+/** The recorded fields a live feed delivers, identified by table and field name. Omit for every field. */
+export interface LiveSelection {
+  /** Subscribe the writer and open the reader with the same fields. To change them, open the new
+   * selection at a checkpoint and replay from its cursor. Static columns remain available. */
+  fields?: TileWriterOptions['fields'];
+}
 
 /** Options for {@link TileWriter.create}. */
 export interface TileWriterOptions {
@@ -136,6 +143,73 @@ interface Index {
 }
 const encoder = new TextEncoder();
 const invalid = (reason: string) => thrown({ code: 'invalid', steps: ['recording'], reason });
+
+/** Resolve names once. File ordinals remain stable when fields have independent frame counts. */
+function selection(available: TileWriterOptions['fields'], requested: LiveSelection['fields']) {
+  if (requested === undefined) return undefined;
+  const tables = new Map<string, Map<string, number>>();
+  for (const [i, [table, field]] of available.entries()) {
+    let columns = tables.get(table);
+    if (!columns) {
+      columns = new Map();
+      tables.set(table, columns);
+    }
+    columns.set(field, i);
+  }
+  const ids = requested.map(([table, field]) => tables.get(table)?.get(field) ?? -1);
+  ids.sort((a, b) => a - b);
+  if (!ids.length || ids[0]! < 0 || ids.some((id, i) => i > 0 && id === ids[i - 1]))
+    throw invalid('select one or more distinct declared recording fields');
+  return ids.length === available.length ? undefined : Uint32Array.from(ids);
+}
+
+/** Copy complete producer-prepared sections for each subscriber, before any listener can transfer its buffer. */
+function deliveries(
+  bytes: Uint8Array,
+  filters: readonly (Uint32Array | undefined)[],
+  width: number,
+) {
+  if (filters.length === 1 && (!filters[0] || filters[0].length === width)) return [bytes];
+  const sections = new Map<number, Uint8Array>();
+  if (filters.some((ids) => ids && ids.length < width)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let at = 12; at < bytes.length;) {
+      const id = view.getUint32(at, true);
+      const next = at + 12 + Number(view.getBigUint64(at + 4, true));
+      if (next > bytes.length) throw invalid('incomplete prepared field');
+      sections.set(id, bytes.subarray(at, next));
+      at = next;
+    }
+  }
+  let original = true;
+  return filters.map((ids) => {
+    if (!ids || ids.length === width) {
+      if (!original) return bytes.slice();
+      original = false;
+      return bytes;
+    }
+    const parts = Array.from(ids, (id) => sections.get(id)!);
+    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 12));
+    out.set(bytes.subarray(0, 12));
+    let offset = 12;
+    for (const part of parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  });
+}
+
+type Listener = (update: LiveUpdate) => void;
+function subscriptions(listeners: ReadonlyMap<Listener, Uint32Array | undefined>) {
+  const entries = [...listeners];
+  const filters = entries.map(([, fields]) => fields);
+  const fields =
+    filters.length && filters.every((ids) => ids !== undefined)
+      ? Uint32Array.from(new Set(filters.flatMap((ids) => Array.from(ids!)))).sort()
+      : undefined;
+  return { entries, filters, fields };
+}
 const limit = (message: string) => thrown({ code: 'limit', message });
 const format = (value: unknown) => encoder.encode(JSON.stringify(value));
 const maxCounter = (1n << 64n) - 1n;
@@ -180,29 +254,13 @@ function event(recording: string, c: Coverage): LivePublished {
 /** Whether two lists of archived entry ends are equal. */
 const same = (a: Ends, b: Ends) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Files a writer puts at once. More only queue in the store, behind a slow one. */
-const PUTS = 8;
-
-/**
- * Puts each of `files` under `prefix`, {@link PUTS} at a time. After a put fails, it starts no more,
- * and fails as that put did once every put under way settled, so an archive that tries again never
- * writes a file while it is still being written.
- */
+/** A retry may start only after every put in this bounded group has settled. */
 async function putAll(store: TileStore, prefix: string, files: readonly FileBytes[]) {
-  let next = 0;
-  let failure: { cause: unknown } | undefined;
-  const put = async () => {
-    while (!failure && next < files.length) {
-      const [path, bytes] = files[next++]!;
-      try {
-        await store.put(prefix + path, bytes);
-      } catch (cause) {
-        failure ??= { cause };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(PUTS, files.length) }, put));
-  if (failure) throw failure.cause;
+  const results = await Promise.allSettled(
+    files.map(async ([path, bytes]) => store.put(prefix + path, bytes)),
+  );
+  const failure = results.find((r) => r.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 function decodeIndex(bytes: Uint8Array): Index {
@@ -243,6 +301,7 @@ function decodeIndex(bytes: Uint8Array): Index {
  * and fetch the archived spans they need from the recording's directory.
  */
 export class LiveTiles extends Tiles {
+  readonly #fields?: Uint32Array;
   readonly #source: bindings.Source;
   readonly #index: Index;
   #seq: bigint;
@@ -259,11 +318,14 @@ export class LiveTiles extends Tiles {
   ) {
     super(name, url, options);
     this.#index = index;
+    this.#fields = selection(index.fields, options.fields);
     if (index.ending !== null) this.#endsAt = BigInt(index.ending);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#coverage = {
       seq: index.checkpoint.seq,
-      archived: index.checkpoint.archived,
+      archived: this.#fields
+        ? Array.from(this.#fields, (i) => index.checkpoint.archived[i]!)
+        : index.checkpoint.archived,
       final: index.checkpoint.final,
     };
     this.#source = wasm().Source.live(
@@ -273,6 +335,7 @@ export class LiveTiles extends Tiles {
       base,
       metadata(index, index.checkpoint),
       options.fetch && bytesFrom(options.fetch),
+      this.#fields,
     );
     attachLive(this, this.#source);
     try {
@@ -362,6 +425,8 @@ export class LiveTiles extends Tiles {
     )
       throw invalid('invalid publication field or level counts');
     for (const r of update.archived) for (const n of r) count(n);
+    if (this.#fields)
+      update = { ...update, archived: Array.from(this.#fields, (i) => update.archived[i]!) };
     if (
       !update.final &&
       update.archived.some((r: readonly bigint[]) =>
@@ -481,8 +546,10 @@ export class TileWriter {
   /** The last batch, once `finish()` began: the recording takes none after it. */
   #endsAt?: bigint;
   #closed = false;
+  readonly #storage = new AbortController();
   #released = false;
-  readonly #updates = new Set<(update: LiveUpdate) => void>();
+  readonly #updates = new Map<Listener, Uint32Array | undefined>();
+  #subscriptions?: ReturnType<typeof subscriptions>;
   readonly #errors = new Set<(error: Error) => void>();
 
   private constructor(name: string, store: TileStore, index: Index, base: Uint8Array) {
@@ -494,6 +561,7 @@ export class TileWriter {
       base,
       metadata(index, index.checkpoint),
       Math.min(index.maxPendingBytes, 16 * 1024 * 1024),
+      (work) => this.#command(work),
     );
     if (index.ending !== null) this.#endsAt = BigInt(index.ending);
   }
@@ -621,7 +689,8 @@ export class TileWriter {
   /**
    * Appends the next batch: appends of every row of the recorded fields, at coordinates that do
    * not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-   * the accepted cursor. The input buffer may be reused. Waits for the archive only when the entries not yet archived would
+   * the accepted cursor. Keep the input unchanged until this call settles: writers share an
+   * allowance for copying batches into workers. Waits for the archive when the entries not yet archived would
    * pass `maxPendingBytes`, and then fails as the archive failed.
    */
   async append(patch: Patch | Uint8Array): Promise<LiveCursor> {
@@ -630,57 +699,66 @@ export class TileWriter {
     const seq = this.#seq + 1n;
     if (this.#endsAt !== undefined && seq > this.#endsAt)
       throw invalid('the recording was finished');
-    const command: Batch = {
-      kind: 'append',
-      seq,
-      bytes: new Uint8Array(frameBytes(patch)),
-      frames: false,
-    };
-    const cost = command.bytes.byteLength + 48;
+    const input = frameBytes(patch);
     const take = () =>
-      this.#command(async () => {
-        await this.#owner.reserve(cost);
-        command.frames = !!this.#local || this.#updates.size > 0;
-        const answer = await this.#owner.run(command);
-        const update: LiveFrames | undefined = command.frames
-          ? { recording: this.#index.recording, seq, kind: 'frames', bytes: answer.bytes! }
-          : undefined;
-        let released: Release | undefined;
-        let anchor;
-        try {
-          if (
-            typeof answer.ready !== 'boolean' ||
-            (command.frames && !(answer.bytes instanceof Uint8Array))
-          )
-            throw thrown({ code: 'io', message: 'recording worker returned an incomplete batch' });
-          if (this.#closed) throw thrown({ code: 'destroyed', message: 'writer was closed' });
-          released = await this.#replayed(seq);
-          if (released) await this.#owner.run(released);
-          if (cost + (released ? released.ends.length * 2 + 48 : 0) > this.#owner.budget)
-            anchor = await this.#owner.capture();
-          if (update) this.#local?.reader.receive(update);
-        } catch (error) {
-          this.#owner.reset();
-          throw error;
-        }
-        if (anchor) this.#owner.anchor(anchor);
-        else {
-          this.#owner.accepted(command);
-          if (released) this.#owner.accepted(released);
-        }
-        this.#seq = seq;
-        if (update) {
-          // Each subscriber may transfer its buffer. A sole subscriber owns the original.
-          const listeners = [...this.#updates];
-          for (const [i, listener] of listeners.entries()) {
-            if (this.#updates.has(listener))
-              heard(
-                listener,
-                i === listeners.length - 1 ? update : { ...update, bytes: update.bytes.slice() },
-              );
+      stagedInputs.run(input.byteLength, this.#storage.signal, () => {
+        const command: Batch = { kind: 'append', seq, bytes: new Uint8Array(input), frames: false };
+        return this.#command(async () => {
+          const { entries, filters, fields } = (this.#subscriptions ??= subscriptions(
+            this.#updates,
+          ));
+          command.frames = this.#local ? true : (fields ?? filters.length > 0);
+          const answer = await this.#owner.run(command);
+          const update: LiveFrames | undefined = command.frames
+            ? { recording: this.#index.recording, seq, kind: 'frames', bytes: answer.bytes! }
+            : undefined;
+          let released: Release | undefined;
+          let payloads: Uint8Array[] | undefined;
+          let anchor;
+          try {
+            if (
+              typeof answer.ready !== 'boolean' ||
+              (command.frames && !(answer.bytes instanceof Uint8Array))
+            )
+              throw thrown({
+                code: 'io',
+                message: 'recording worker returned an incomplete batch',
+              });
+            if (this.#closed) throw thrown({ code: 'destroyed', message: 'writer was closed' });
+            released = await this.#replayed(seq);
+            if (released) await this.#owner.run(released);
+            if (this.#owner.requiresCheckpoint(command.bytes.byteLength))
+              anchor = await this.#owner.capture();
+            if (update) {
+              if (entries.length)
+                payloads = deliveries(
+                  update.bytes,
+                  filters,
+                  typeof command.frames === 'boolean'
+                    ? this.#index.fields.length
+                    : command.frames.length,
+                );
+              this.#local?.reader.receive(update);
+            }
+          } catch (error) {
+            this.#owner.reset();
+            throw error;
           }
-        }
-        return answer;
+          if (anchor) this.#owner.anchor(anchor);
+          else {
+            this.#owner.accepted(command);
+            if (released) this.#owner.accepted(released);
+          }
+          this.#seq = seq;
+          if (update && payloads) {
+            // Each subscriber may transfer its buffer. A sole subscriber owns the original.
+            for (const [i, [listener, filter]] of entries.entries()) {
+              if (this.#updates.has(listener) && this.#updates.get(listener) === filter)
+                heard(listener, { ...update, bytes: payloads[i]! });
+            }
+          }
+          return answer;
+        });
       });
     this.#appending = true;
     try {
@@ -704,16 +782,24 @@ export class TileWriter {
   }
 
   /** Announces prepared frames and durable publications. Each listener owns its frame buffer. */
-  on(type: 'update', listener: (update: LiveUpdate) => void): () => void;
+  on(type: 'update', listener: (update: LiveUpdate) => void, options?: LiveSelection): () => void;
   /** Reports a storage failure. Later appends, checkpoints and finish retry it. */
   on(type: 'error', listener: (error: Error) => void): () => void;
   on(
     type: 'update' | 'error',
     listener: ((update: LiveUpdate) => void) & ((error: Error) => void),
+    options: LiveSelection = {},
   ): () => void {
-    const listeners = type === 'update' ? this.#updates : this.#errors;
-    listeners.add(listener);
-    return () => listeners.delete(listener);
+    if (type === 'update') {
+      this.#updates.set(listener, selection(this.#index.fields, options.fields));
+      this.#subscriptions = undefined;
+      return () => {
+        this.#updates.delete(listener);
+        this.#subscriptions = undefined;
+      };
+    }
+    this.#errors.add(listener);
+    return () => this.#errors.delete(listener);
   }
 
   /** A resumed writer releases previously published spans as input is replayed. */
@@ -753,18 +839,20 @@ export class TileWriter {
       if (this.#index.published.final) return this.cursor;
       if (last.seq === String(this.#seq) && same(last.archived, this.#index.published.archived))
         return this.cursor;
-      const captured = await this.#command(() => this.#owner.run({ kind: 'capture' }));
-      const bytes = captured.bytes!;
-      const frontier = JSON.parse(captured.metadata!) as Frontier;
-      // Each durable end only grows: their sum changes whenever coverage changes at this batch.
-      const entries = frontier.archived.reduce(
-        (total, row) => row.reduce((n, end) => n + BigInt(end), total),
-        0n,
-      );
-      const path = `${this.#index.recording}/checkpoints/${frontier.seq}-${entries}.latk`;
-      await this.#store.put(path, bytes);
-      await this.#reindex({ checkpoint: { ...frontier, data: path } });
-      return { recording: this.#index.recording, seq: BigInt(frontier.seq) };
+      return archiveWrites.run(Infinity, this.#storage.signal, async () => {
+        const captured = await this.#command(() => this.#owner.run({ kind: 'capture' }));
+        const bytes = captured.bytes!;
+        const frontier = JSON.parse(captured.metadata!) as Frontier;
+        // Each durable end only grows: their sum changes whenever coverage changes at this batch.
+        const entries = frontier.archived.reduce(
+          (total, row) => row.reduce((n, end) => n + BigInt(end), total),
+          0n,
+        );
+        const path = `${this.#index.recording}/checkpoints/${frontier.seq}-${entries}.latk`;
+        await this.#store.put(path, bytes);
+        await this.#reindex({ checkpoint: { ...frontier, data: path } });
+        return { recording: this.#index.recording, seq: BigInt(frontier.seq) };
+      });
     });
   }
 
@@ -790,9 +878,13 @@ export class TileWriter {
     });
   }
 
-  /** Stops recording, once archiving under way ends, and releases both sources. */
+  /** Stops recording, cancels queued work, and releases resources after active writes settle.
+   * Await {@link TileWriter.finish} first to leave a finalized archive. */
   destroy() {
     this.#closed = true;
+    this.#storage.abort(
+      thrown({ code: 'destroyed', message: 'this recording has been destroyed' }),
+    );
     this.#release();
   }
   [Symbol.dispose]() {
@@ -879,21 +971,26 @@ export class TileWriter {
     });
     try {
       if (!final && same(coverage.archived, this.#index.published.archived)) return undefined;
-      let group = first;
-      for (;;) {
-        await putAll(this.#store, recording + '/', group.files!);
-        if (group.done) break;
-        group = await this.#command(() => this.#owner.run({ kind: 'next' }));
+      let nextBytes = first.nextBytes!;
+      while (nextBytes > 0) {
+        const bytes = Math.max(1024 * 1024, nextBytes);
+        nextBytes = await archiveWrites.run(bytes, this.#storage.signal, async () => {
+          const group = await this.#command(() => this.#owner.run({ kind: 'next', bytes }));
+          await putAll(this.#store, recording + '/', group.files!);
+          return group.nextBytes!;
+        });
       }
       let checkpoint = this.#index.checkpoint;
       if (final) {
-        const path = recording + '/final.latk';
-        const result = await this.#command(() =>
-          this.#owner.run({ kind: 'finalIndex', path, template: this.#index.url }),
-        );
-        await this.#store.put(path, result.bytes!);
-        await this.#store.publish('frames.json', encoder.encode(result.metadata!));
-        checkpoint = { ...coverage, last: result.last!, data: path };
+        checkpoint = await archiveWrites.run(Infinity, this.#storage.signal, async () => {
+          const path = recording + '/final.latk';
+          const result = await this.#command(() =>
+            this.#owner.run({ kind: 'finalIndex', path, template: this.#index.url }),
+          );
+          await this.#store.put(path, result.bytes!);
+          await this.#store.publish('frames.json', encoder.encode(result.metadata!));
+          return { ...(JSON.parse(result.frontier!) as Frontier), ...coverage, data: path };
+        });
       }
       await this.#reindex({ published: coverage, checkpoint });
       const publication = event(recording, coverage);

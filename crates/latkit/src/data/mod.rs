@@ -51,7 +51,7 @@ pub(crate) use {geometry::Geometry, table::Field};
 pub(crate) use {
     bytes::{read_values, values_bytes},
     column::{Column, PAGE_ROWS, Page, Runs},
-    frames::{Listed, Manifest},
+    frames::{FieldIndex, Listed, Manifest},
     geometry::GeometryBuilder,
     ids::RowIds,
     json::{geojson, geojson_name, read_own},

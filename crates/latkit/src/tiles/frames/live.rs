@@ -3,12 +3,12 @@
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
-use super::{At, Drawing, Fetched, MAX_REFINEMENTS, sampled, wanted};
+use super::{At, Drawing, Fetched, MAX_REFINEMENTS, recorded_bounds, sampled};
 use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames, detail};
 use crate::derive::Jobs;
 use crate::tiles::Span;
-use crate::tiles::sets::{Reading, Updated};
-use crate::tiles::tiling::{Drawn, Tiling};
+use crate::tiles::sets::{FieldReads, Reading, Updated};
+use crate::tiles::tiling::{Drawn, Kept, Tiling};
 
 impl Drawing {
     /// Starts `data` as the recording's dataset named `name`, with each of `fields` holding no
@@ -18,6 +18,7 @@ impl Drawing {
         for listed in fields {
             data.sampled(&listed.table, &listed.field, |s| {
                 *s = Samples::over(listed.frames.clone());
+                s.recorded = recorded_bounds(listed);
                 true
             });
         }
@@ -37,14 +38,14 @@ impl Drawing {
         jobs: &Jobs<'_>,
         live: &Mutex<super::super::Live>,
     ) -> Updated {
-        let (recording, previous) = {
+        let (recording, previous, head) = {
             let state = live.lock().unwrap_or_else(PoisonError::into_inner);
-            (state.recording.clone(), state.previous.clone())
+            let head = state.recording.snapshot();
+            if self.settled.as_ref().is_some_and(|(v, r)| *v == head.version() && r == reading) {
+                return Updated::default();
+            }
+            (state.recording.clone(), state.previous.clone(), head)
         };
-        let head = recording.snapshot();
-        if self.settled.as_ref().is_some_and(|(v, r)| *v == head.version() && r == reading) {
-            return Updated::default();
-        }
         let same_window = self.settled.take().is_some_and(|(_, r)| r == *reading);
         let manifest = recording.listing("", "");
         let mut updated = Updated::default();
@@ -53,9 +54,15 @@ impl Drawing {
             updated.changed = true;
         }
         for (i, listed) in manifest.fields.iter().enumerate() {
+            let reads = reading.reads(name, &listed.table, &listed.field);
+            if reads == FieldReads::default() && listed.index.is_some() {
+                fetched.fields[i].release(set);
+                self.selected[i].clear();
+                updated.changed |= keep_bounds(data, listed);
+                continue;
+            }
             let current = sampled(&head, listed).expect("declared");
             let recent = previous.as_ref().and_then(|p| sampled(&p.head, listed));
-            let reads = reading.reads(name, &listed.table, &listed.field);
             let rows = data.table(&listed.table).expect("declared").len();
             let sees_head =
                 reading.across.is_none_or(|[lo, hi]| recording.last()[i].is_some_and(|t| lo <= t && t <= hi));
@@ -66,7 +73,7 @@ impl Drawing {
                 fetched.promote(i, listed, rows, p, &recording.archived()[i]);
             }
             let tiling = &mut fetched.fields[i];
-            if same_window && reads == crate::tiles::FieldReads::TRACE {
+            if same_window && reads == FieldReads::TRACE {
                 let before = sampled(data, listed).expect("declared");
                 if before.end() == listed.frames.end {
                     continue;
@@ -86,7 +93,7 @@ impl Drawing {
             let mut last_drawn = None;
             for _ in 0..=MAX_REFINEMENTS {
                 let before = sampled(data, listed).expect("declared").clone();
-                let keys = wanted(&listed.frames, Some(&before), reads, reading, manifest.chunk, listed.levels);
+                let keys = listed.wanted(Some(&before), reads, reading, manifest.chunk);
                 if last_wanted.as_ref() == Some(&keys) {
                     break;
                 }
@@ -94,13 +101,9 @@ impl Drawing {
                 let sources = [Some(&before), Some(current), recent];
                 let (mut pages, requests) = locate(&keys, &span_run, sources, &recording.archived()[i]);
                 last_wanted = Some(keys);
-                let mut drawn = tiling.update(
-                    set,
-                    &requests,
-                    0,
-                    &mut At { url: &fetched.url, field: i, archive: Some((listed, rows, manifest.chunk)) },
-                    jobs,
-                );
+                let archive = Some((listed, rows, manifest.chunk));
+                let mut at = At { url: &fetched.url, field: recording.file_id(i), archive };
+                let mut drawn = tiling.update(set, &requests, 0, &mut at, jobs);
                 for &key in &drawn.keys {
                     let run = span_run(key);
                     if let Some(samples) = tiling.samples(&key) {
@@ -179,11 +182,24 @@ fn archive_run(key: Span, chunk: u32, end: u64) -> Run {
 }
 
 /// Sets the samples of field `listed` in `data` to `next`.
-fn replace_samples(data: &mut Snapshot, listed: &Listed, next: Samples) {
+fn replace_samples(data: &mut Snapshot, listed: &Listed, mut next: Samples) {
+    next.recorded = recorded_bounds(listed);
     data.sampled(&listed.table, &listed.field, |s| {
         *s = next;
         true
     });
+}
+
+/// A snapshot still describes every field's time span after its tiles are released.
+fn keep_bounds(data: &mut Snapshot, listed: &Listed) -> bool {
+    let before = sampled(data, listed).expect("declared");
+    if before.is_empty() && before.end() == listed.frames.end && before.recorded == recorded_bounds(listed) {
+        return false;
+    }
+    let mut empty = if before.is_empty() { before.clone() } else { Samples::default() };
+    empty.reads(listed.frames.clone());
+    replace_samples(data, listed, empty);
+    true
 }
 
 /// Keeps the summaries of `source` archived between `before` and `after`, above level 0, as spans

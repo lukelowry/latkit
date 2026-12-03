@@ -18,7 +18,7 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
+`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
 
 Loads the rendering bindings once per page. GPU creation occurs when a device is requested.
 Concurrent calls share the load. Later calls can omit options or repeat the original values.
@@ -35,6 +35,11 @@ other call, so a later call finds it done.
 ```ts
 await load({ signal: AbortSignal.timeout(10_000) });
 ```
+
+{#load-rendering .member}
+**`rendering`**`?: boolean` [¶](#load-rendering){.headerlink}
+: Set to false to load only the jobs module for recording from a serialized base.
+  A later call with rendering enabled can supply the renderer's WebAssembly asset.
 
 {#load-wasm .member}
 **`wasm`**`?: string | URL | WebAssembly.Module` [¶](#load-wasm){.headerlink}
@@ -238,11 +243,12 @@ writer.destroy();
 **`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-append){.headerlink}
 : Appends the next batch: appends of every row of the recorded fields, at coordinates that do
   not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-  the accepted cursor. The input buffer may be reused. Waits for the archive only when the entries not yet archived would
+  the accepted cursor. Keep the input unchanged until this call settles: writers share an
+  allowance for copying batches into workers. Waits for the archive when the entries not yet archived would
   pass `maxPendingBytes`, and then fails as the archive failed.
 
 {#tilewriter-on .member}
-**`on`**`(type: 'update', listener: (update:` [`LiveUpdate`](#liveupdate)`) => void): () => void` [¶](#tilewriter-on){.headerlink}
+**`on`**`(type: 'update', listener: (update:` [`LiveUpdate`](#liveupdate)`) => void, options?:` [`LiveSelection`](#liveselection)`): () => void` [¶](#tilewriter-on){.headerlink}
 : Announces prepared frames and durable publications. Each listener owns its frame buffer.
 
 {.member}
@@ -333,12 +339,26 @@ Spans of a recording that its writer archived, readable from the recording's dir
 **`final`**`?: true` [¶](#livepublished-final){.headerlink}
 : Set once the recording ended, and the archive holds all of it.
 
+(liveselection)=
+
+### `LiveSelection`
+
+{.signature}
+`interface LiveSelection`
+
+The recorded fields a live feed delivers, identified by table and field name. Omit for every field.
+
+{#liveselection-fields .member}
+**`fields`**`?:` [`TileWriterOptions`](#tilewriteroptions)`['fields']` [¶](#liveselection-fields){.headerlink}
+: Subscribe the writer and open the reader with the same fields. To change them, open the new
+  selection at a checkpoint and replay from its cursor. Static columns remain available.
+
 (livetilesoptions)=
 
 ### `LiveTilesOptions`
 
 {.signature}
-`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
+`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait) `&` [`LiveSelection`](#liveselection)
 
 Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries not yet
 archived as its writer does, within the recording's `maxPendingBytes`.

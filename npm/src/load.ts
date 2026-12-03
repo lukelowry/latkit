@@ -13,6 +13,7 @@ interface Configured {
 
 let configured: Configured | undefined;
 let loading: Promise<void> | undefined;
+let jobsLoading: Promise<void> | undefined;
 
 /** The jobs assets shared by writers and views, also usable before the renderer is loaded. */
 let runtime: ReturnType<typeof jobsRuntime> | undefined;
@@ -54,6 +55,9 @@ export function recordingRuntime() {
  */
 export function load(
   options: {
+    /** Set to false to load only the jobs module for recording from a serialized base.
+     * A later call with rendering enabled can supply the renderer's WebAssembly asset. */
+    rendering?: boolean;
     /**
      * The URL of this version's `latkit/wasm` asset, or that asset compiled. It carries the
      * shaders, translated for WebGL2 when the package was built. Defaults to the bundled asset.
@@ -81,10 +85,26 @@ export function load(
     jobs: text(options.jobs),
     worker: text(options.worker),
   };
-  if (typeof asked.wasm === 'string') {
-    // Where no worker can start, jobs run on this thread and need only their module.
+  const differs = (Object.keys(asked) as (keyof Configured)[]).some((key) => {
+    const fixed = key === 'wasm' ? !!loading : !!loading || !!runtime;
+    return (
+      asked[key] !== undefined &&
+      (fixed || configured?.[key] !== undefined) &&
+      asked[key] !== configured?.[key]
+    );
+  });
+  if (differs)
+    return Promise.reject(
+      thrown({ code: 'io', message: 'latkit is already loading or loaded with other options' }),
+    );
+  const next = {
+    wasm: asked.wasm ?? configured?.wasm,
+    jobs: asked.jobs ?? configured?.jobs,
+    worker: asked.worker ?? configured?.worker,
+  };
+  if (typeof next.wasm === 'string') {
     const set = typeof Worker === 'function' ? (['jobs', 'worker'] as const) : (['jobs'] as const);
-    const missing = set.find((asset) => asked[asset] === undefined);
+    const missing = set.find((asset) => next[asset] === undefined);
     if (missing)
       return Promise.reject(
         thrown({
@@ -94,19 +114,22 @@ export function load(
         }),
       );
   }
-  if (configured) {
-    const differs = (Object.keys(asked) as (keyof Configured)[]).some(
-      (key) => asked[key] !== undefined && asked[key] !== configured?.[key],
-    );
-    if (differs)
-      return Promise.reject(
-        thrown({ code: 'io', message: 'latkit is already loading or loaded with other options' }),
-      );
-    if (loading) return within(loading, options);
+  configured = next;
+  if (options.rendering === false) {
+    if (!jobsLoading) {
+      const { module, worker } = recordingRuntime();
+      jobsLoading = Promise.all([module(), worker])
+        .then(() => {})
+        .catch((cause: unknown) => {
+          jobsLoading = undefined;
+          throw cause;
+        });
+    }
+    return within(jobsLoading, options);
   }
-  configured ??= asked;
+  if (loading) return within(loading, options);
   loading = initialize(configured).catch((cause: unknown) => {
-    if (!runtime) configured = undefined;
+    configured = runtime ? { jobs: configured?.jobs, worker: configured?.worker } : undefined;
     loading = undefined;
     throw thrown({ code: 'io', message: 'could not load latkit', cause });
   });

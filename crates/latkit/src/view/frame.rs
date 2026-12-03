@@ -700,7 +700,9 @@ impl View {
                 fields.push((data, table, column.name.clone(), reads));
             }
         }
-        crate::tiles::Reading { across, columns, most, at: self.at, fields }
+        let mut reading = crate::tiles::Reading { across, columns, most, at: self.at, fields };
+        reading.group_fields();
+        reading
     }
 
     /// Syncs every mark's columns to its data and, for a paged table, to its latest drawing. Column
@@ -955,9 +957,18 @@ fn history(
     }
     seen.retain(|(c, _)| *c != constant);
     seen.push((constant, version));
+    if let Some((_, domain)) = samples.recorded {
+        return domain;
+    }
+    let frames = samples.start()..samples.end();
+    if samples.contains_run(&crate::data::Run { level: 0, entries: frames.clone() }) {
+        let extent = samples.value_extent(frames);
+        if extent.iter().all(|v| v.is_finite()) {
+            return Some(extent);
+        }
+    }
     let envelope = table.envelope(field, samples.span()?, 1, None).ok()?;
-    let finite = |values: &[f32]| values.iter().copied().filter(|v| v.is_finite()).collect::<Vec<_>>();
-    let least = finite(&envelope.least).into_iter().reduce(f32::min)?;
-    let most = finite(&envelope.greatest).into_iter().reduce(f32::max)?;
+    let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
+    let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
     Some([least, most])
 }

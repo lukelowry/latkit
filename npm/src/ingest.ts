@@ -30,6 +30,76 @@ function refused(answer: Answer): Answer {
     : thrown({ code: code === 'limit' ? code : 'io', message: reason });
 }
 
+/** An older or broken worker must never acknowledge coverage for files it didn't supply. */
+function checkedGroup(answer: Answer, needsFiles: boolean) {
+  if (
+    !Number.isSafeInteger(answer.nextBytes) ||
+    answer.nextBytes! < 0 ||
+    (needsFiles && !answer.files?.length)
+  )
+    throw thrown({ code: 'io', message: 'invalid archive group from recording worker' });
+}
+
+/** A FIFO for transient bytes held across asynchronous work. An indivisible allocation
+ * larger than the allowance runs alone. */
+class ByteWindow {
+  #available: number;
+  #waiting = new Set<{ bytes: number; admit(): void }>();
+  constructor(readonly capacity: number) {
+    this.#available = capacity;
+  }
+
+  #admit() {
+    for (const turn of this.#waiting) {
+      if (turn.bytes > this.#available) break;
+      this.#waiting.delete(turn);
+      this.#available -= turn.bytes;
+      turn.admit();
+    }
+  }
+
+  async run<T>(bytes: number, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const charge = Math.min(bytes, this.capacity);
+    if (!this.#waiting.size && charge <= this.#available) {
+      // Immediate callers can take their owned copy synchronously.
+      this.#available -= charge;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        const turn = {
+          bytes: charge,
+          admit() {
+            signal.removeEventListener('abort', cancel);
+            resolve();
+          },
+        };
+        const cancel = () => {
+          this.#waiting.delete(turn);
+          reject(signal.reason as Error);
+          this.#admit();
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+        this.#waiting.add(turn);
+      });
+    }
+    try {
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      this.#available += charge;
+      this.#admit();
+    }
+  }
+}
+
+// Slow stores and append/recovery commands never wait on the same capacity.
+export const archiveWrites = new ByteWindow(8 * 1024 * 1024);
+export const stagedInputs = new ByteWindow(16 * 1024 * 1024);
+const journalCapacity = 32 * 1024 * 1024;
+let journalBytes = 0;
+const journals = new Set<Ingest>();
+let rotating = false;
+
 const pool = new Set<Slot>();
 let sessionId = 0;
 class Slot extends JobWorker<Answer> {
@@ -100,21 +170,28 @@ async function endpoint(): Promise<Endpoint> {
 /** Commands are serialized by the writer. The journal holds only accepted input and durable
  * releases. Rotating it captures the accepted head before a later command can mutate it. */
 export class Ingest {
+  #closed = false;
   #endpoint?: Endpoint;
   #archive?: Endpoint;
   #description?: Answer;
   #log: (Batch | Release)[] = [];
+  // A release already committed in the store must survive loss of the worker. Between
+  // appends only the latest is needed. It joins the journal if another raw batch follows.
+  #release?: Release;
   #size = 0;
   #open: Open;
   constructor(
     base: Uint8Array,
     metadata: string,
     readonly budget: number,
+    private readonly serialize: (work: () => Promise<void>) => Promise<void>,
   ) {
     this.#open = { kind: 'open', base, metadata };
   }
 
   async #owner() {
+    if (this.#closed)
+      throw thrown({ code: 'destroyed', message: 'the recording session was closed' });
     if (!this.#endpoint || this.#endpoint.lost) {
       this.reset();
       const host = await endpoint();
@@ -128,6 +205,9 @@ export class Ingest {
           await host.run(
             command.kind === 'append' ? { ...command, bytes: command.bytes.slice() } : command,
           );
+        if (this.#release) await host.run(this.#release);
+        if (this.#closed)
+          throw thrown({ code: 'destroyed', message: 'the recording session was closed' });
       } catch (error) {
         host.close();
         throw error;
@@ -146,7 +226,9 @@ export class Ingest {
         throw new LostArchive('recording worker lost its archive cursor');
       }
       try {
-        return await pinned.run(command);
+        const answer = await pinned.run(command);
+        if (command.kind === 'next') checkedGroup(answer, true);
+        return answer;
       } catch (error) {
         if (!pinned.lost) throw error;
         if (command.kind === 'endArchive') return {};
@@ -157,6 +239,7 @@ export class Ingest {
     let answer: Answer;
     try {
       answer = await host.run(command);
+      if (command.kind === 'archive') checkedGroup(answer, false);
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code !== 'invalid' && code !== 'limit') this.reset();
@@ -182,31 +265,65 @@ export class Ingest {
       }),
     };
   }
+  #clearLog() {
+    journalBytes -= this.#size;
+    journals.delete(this);
+    this.#size = 0;
+    this.#log = [];
+    this.#release = undefined;
+  }
   anchor(open: Open) {
     this.#open = open;
-    this.#log = [];
-    this.#size = 0;
+    this.#clearLog();
   }
-  async reserve(bytes: number) {
-    if (bytes <= this.budget && this.#size && this.#size + bytes > this.budget)
-      this.anchor(await this.capture());
+  #cost(bytes: number) {
+    return bytes + 48 + (this.#release ? this.#release.ends.length * 2 + 48 : 0);
+  }
+  /** Decide immediately before committing an accepted append. If idle writers occupy the
+   * whole window, compact one independently so an active writer can use a journal again. */
+  requiresCheckpoint(bytes: number) {
+    const cost = this.#cost(bytes);
+    if (this.#size + cost > this.budget) return true;
+    if (journalBytes + cost <= journalCapacity) return false;
+    const oldest = journals.values().next().value;
+    if (!this.#size && oldest && !rotating) {
+      rotating = true;
+      void oldest
+        .serialize(async () => {
+          if (!oldest.#closed && oldest.#size) oldest.anchor(await oldest.capture());
+        })
+        .catch(() => {
+          // The original journal still recovers this writer. A later attempt can compact it.
+          journals.delete(oldest);
+          if (oldest.#size) journals.add(oldest);
+        })
+        .finally(() => {
+          rotating = false;
+        });
+    }
+    return true;
   }
   accepted(command: Batch | Release) {
-    if (command.kind === 'append') {
-      this.#log.push({ ...command, frames: false });
-      this.#size += command.bytes.byteLength + 48;
-    } else {
-      this.#log.push(command);
-      this.#size += 48 + command.ends.length * 2;
+    if (command.kind === 'release') {
+      this.#release = command;
+      return;
     }
+    const cost = this.#cost(command.bytes.byteLength);
+    if (this.#release) this.#log.push(this.#release);
+    this.#release = undefined;
+    this.#log.push({ kind: 'append', seq: command.seq, bytes: command.bytes, frames: false });
+    this.#size += cost;
+    journalBytes += cost;
+    journals.add(this);
   }
   reset() {
     this.#endpoint?.close();
     this.#endpoint = undefined;
   }
   close() {
+    this.#closed = true;
     this.reset();
-    this.#log = [];
+    this.#clearLog();
     this.#open.base = new Uint8Array();
   }
 }

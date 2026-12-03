@@ -38,6 +38,86 @@ pub(crate) struct Listed {
     pub(crate) levels: u32,
     #[serde(with = "range")]
     pub(crate) frames: Range<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) index: Option<std::sync::Arc<FieldIndex>>,
+}
+
+/// Exact whole-field bounds and a bounded directory into the existing pages of timestamps.
+/// Anchor i is the first coordinate of raw tile i * stride. Doubling the stride keeps the
+/// directory bounded for recordings of any duration. The tile pyramid resolves the interval.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct FieldIndex {
+    pub(crate) domain: Option<[f32; 2]>,
+    pub(crate) stride: u64,
+    pub(crate) anchors: Vec<f64>,
+    pub(crate) last: Option<f64>,
+}
+
+impl FieldIndex {
+    const CAP: usize = 128;
+
+    pub(super) fn empty() -> Self {
+        Self { domain: None, stride: 1, anchors: Vec::new(), last: None }
+    }
+
+    /// Extend an index of a contiguous recording with the newly accepted frames.
+    pub(super) fn extend(&mut self, samples: &Samples, first: u64, chunk: u32) -> Option<()> {
+        let end = samples.end();
+        if first == end {
+            return Some(());
+        }
+        let chunk = u64::from(chunk);
+        let tiles = end.div_ceil(chunk);
+        while tiles.div_ceil(self.stride) > Self::CAP as u64 {
+            let mut take = true;
+            self.anchors.retain(|_| {
+                let kept = take;
+                take = !take;
+                kept
+            });
+            self.stride *= 2;
+        }
+        while (self.anchors.len() as u64) < tiles.div_ceil(self.stride) {
+            let at = self.anchors.len() as u64 * self.stride * chunk;
+            self.anchors.push(samples.at(at)?);
+        }
+        self.last = Some(samples.at(end - 1)?);
+        let extent = samples.value_extent(first..end);
+        if extent != super::samples::NO_EXTENT {
+            if !extent.iter().all(|n| n.is_finite()) {
+                return None;
+            }
+            self.domain = Some(self.domain.map_or(extent, |prior| super::samples::widen(prior, extent)));
+        }
+        Some(())
+    }
+
+    pub(super) fn build(samples: &Samples, chunk: u32) -> Option<Self> {
+        if samples.start() != 0
+            || (samples.end() > 0 && !samples.contains_run(&Run { level: 0, entries: 0..samples.end() }))
+        {
+            return None;
+        }
+        let mut index = Self::empty();
+        index.extend(samples, 0, chunk)?;
+        Some(index)
+    }
+
+    pub(super) fn valid(&self, frames: &Range<u64>, chunk: u32) -> bool {
+        let tiles = frames.end.div_ceil(u64::from(chunk));
+        frames.start == 0
+            && self.stride.is_power_of_two()
+            && self.anchors.len() <= Self::CAP
+            && tiles.div_ceil(self.stride) == self.anchors.len() as u64
+            && self.anchors.iter().all(|t| t.is_finite())
+            && self.anchors.windows(2).all(|w| w[0] <= w[1])
+            && match (self.last, self.anchors.last()) {
+                (None, None) => true,
+                (Some(last), Some(&anchor)) => last.is_finite() && last >= anchor,
+                _ => false,
+            }
+            && self.domain.is_none_or(|[lo, hi]| lo.is_finite() && hi.is_finite() && lo <= hi)
+    }
 }
 
 /// The contents of `frames.json`: the path of the base dataset (`data`), the entries per span
@@ -94,6 +174,9 @@ impl Manifest {
                 .at("url"));
             }
             for (i, field) in m.fields.iter().enumerate() {
+                if field.index.as_ref().is_some_and(|index| !index.valid(&field.frames, m.chunk)) {
+                    return Err(Error::invalid("invalid recording field index").at(i).at("frames"));
+                }
                 if field.levels > super::samples::MAX_LEVEL {
                     return Err(Error::invalid("sample levels must be from 0 to 21").at("levels").at(i).at("frames"));
                 }
@@ -149,6 +232,7 @@ impl Snapshot {
                     field: name.clone(),
                     levels: samples.levels(),
                     frames: samples.start()..samples.end(),
+                    index: FieldIndex::build(samples, chunk).map(Into::into),
                 });
                 // Runs come level by level in entry order, so a span is complete once the next one
                 // begins.
@@ -242,7 +326,11 @@ mod tests {
         })
         .expect("tiles");
         let manifest = Manifest::from_bytes(&files[MANIFEST]).expect("a manifest").expect("valid");
-        assert_eq!(manifest.fields, [Listed { table: "Bus".into(), field: "vm".into(), levels: 2, frames: 0..100 }]);
+        let [listed] = &manifest.fields[..] else { panic!("one indexed field") };
+        assert_eq!((&*listed.table, &*listed.field, listed.levels, &listed.frames), ("Bus", "vm", 2, &(0..100)));
+        let index = listed.index.as_ref().unwrap();
+        assert_eq!(index.domain, Some([0., 6.]));
+        assert_eq!(index.anchors, [0., 16., 32., 48., 64., 80., 96.]);
         // 100 frames: 7 spans of 16 at level 0, 12 buckets of 8 in 1 span at level 1, and 1 bucket
         // of 64 at level 2.
         let spans: Vec<&str> = files

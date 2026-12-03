@@ -132,14 +132,25 @@ may be newer than the checkpoint. `ending` is `null` until the writer begins to 
 the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
 directory also holds a `frames.json` of the whole recording.
 
+An indexed field in `frames.json` carries its whole-recording value `domain`, final timestamp
+and up to 128 `anchors`. Anchor `i` is the first timestamp in raw tile `i * stride`. When the
+directory fills, the stride doubles. A seek first searches those timestamps, then uses exact
+timestamp boundaries from the immutable tile pyramid inside that interval. Checkpoints persist
+the same per-field indexes beside the live frontier. Readers use the tile pyramid for fields
+without an index.
+
 ### Live frame updates
 
 A frame update carries the recording ID, its batch sequence, and the producer's prepared
-bytes. All numbers are little endian. The four ASCII bytes `LR02` are followed by the
-unsigned 64-bit sequence. In declared field order, each field has two unsigned 64-bit
-frame indices (previous and new end). Each level, from 0 through 6, contains the new
+bytes. All numbers are little endian. The four ASCII bytes `LR03` are followed by the
+unsigned 64-bit sequence. Each subscribed field, in declared order, starts with its unsigned
+32-bit archive ordinal and the unsigned 64-bit byte length of its section. The section begins
+with two unsigned 64-bit frame indices (previous and new end). Each level, from 0 through 6, contains the new
 complete entries between those ends divided by its bucket size. An entry has one
 coordinate at level 0 and two at higher levels, stored together as float64 timestamps.
 For each row block, each side then stores its float32 values followed by the pair of
 float32 extents for each entry. A reader checks the complete layout before installing it.
-Publish events carry durable coverage separately. A finished archive uses the time-tile format above.
+Publish events carry durable coverage for every original field. A reader applies its selected
+entries in that coverage. Every batch advances the same sequence, including batches that only
+append to other fields. To change a subscription, reopen the checkpoint with the new fields
+and replay matching updates after its cursor. A finished archive uses the time-tile format above.

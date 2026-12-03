@@ -1,5 +1,5 @@
 //! Time tiles: the histories of sampled fields, fetched in spans as the sets drawing them need,
-//! from the files [`Snapshot::to_tiles`](crate::Snapshot::to_tiles) writes. Every field needs its
+//! from the files [`Snapshot::to_tiles`](crate::Snapshot::to_tiles) writes. Each field a mark reads needs its
 //! coarsest spans, which are drawn as placeholders for any span still loading. A line tracing a
 //! field needs the spans at the level of detail the plot window draws at, middle first. A mark
 //! showing a field at the view's coordinate needs the frames around that coordinate. A drawn span
@@ -19,9 +19,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Span;
 use super::retry::Retry;
 use super::sets::{FieldReads, Reading, Updated};
-use super::tiling::{Decoding, Pieces, Requested, Tiling};
+use super::tiling::{Decoding, Kept, Pieces, Requested, Tiling};
 use crate::data::{
-    Field, Listed, MAX_LEVEL, Manifest, Name, Op, Patch, Run, Samples, Snapshot, bucket_frames, detail, sides,
+    Field, FieldIndex, Listed, MAX_LEVEL, Manifest, Name, Op, Patch, Run, Samples, Snapshot, bucket_frames, detail,
+    sides,
 };
 use crate::derive::Jobs;
 use crate::host::Request;
@@ -207,6 +208,14 @@ impl Drawing {
                 Base::Failed(error, _) => return Updated { failure: Some(error.clone()), ..updated },
                 Base::Landed(base) => {
                     *data = base.renamed(name.clone());
+                    for listed in &fetched.manifest.fields {
+                        if let Some(bounds) = recorded_bounds(listed) {
+                            data.sampled(&listed.table, &listed.field, |samples| {
+                                samples.recorded = Some(bounds);
+                                true
+                            });
+                        }
+                    }
                     self.based = true;
                     updated.changed = true;
                 }
@@ -216,19 +225,26 @@ impl Drawing {
         for (k, listed) in manifest.fields.iter().enumerate() {
             let reads = reading.reads(name, &listed.table, &listed.field);
             let tiling = &mut fields[k];
-            let drawn_spans = self.fields.entry((listed.table.clone(), listed.field.clone())).or_default();
+            let field = (listed.table.clone(), listed.field.clone());
+            if reads == FieldReads::default() && listed.index.is_some() {
+                if let Some(mut spans) = self.fields.remove(&field) {
+                    tiling.release(set);
+                    updated.changed |= draw(&mut spans, tiling, &[], listed, data);
+                }
+                continue;
+            }
+            let drawn_spans = self.fields.entry(field).or_default();
             // Drawn spans may locate the window more precisely, which may need finer spans. Repeat
             // until the wanted spans stop changing, so a placeholder is never mistaken for data.
             let (mut asked, mut last) = (Vec::new(), None);
             for _ in 0..=MAX_REFINEMENTS {
-                let wanted =
-                    wanted(&listed.frames, sampled(data, listed), reads, reading, manifest.chunk, listed.levels);
+                let wanted = listed.wanted(sampled(data, listed), reads, reading, manifest.chunk);
                 if wanted == asked {
                     break;
                 }
                 let drawn =
                     tiling.update(set, &wanted, 0, &mut At { url: url.as_str(), field: k, archive: None }, jobs);
-                updated.changed |= draw(drawn_spans, tiling, &drawn.keys, &listed.table, &listed.field, data);
+                updated.changed |= draw(drawn_spans, tiling, &drawn.keys, listed, data);
                 last = Some(drawn);
                 asked = wanted;
             }
@@ -246,14 +262,8 @@ impl Drawing {
 /// the samples keep their lineage (see `Samples::lineage`) through every change, and a plot draws
 /// again only the columns a span's entries reach (see `view/slate.rs`). Returns whether it
 /// changed.
-fn draw(
-    spans: &mut FieldSpans,
-    tiling: &Tiling<Span>,
-    drawn: &[Span],
-    table: &Name,
-    field: &Name,
-    data: &mut Snapshot,
-) -> bool {
+fn draw(spans: &mut FieldSpans, tiling: &Tiling<Span>, drawn: &[Span], listed: &Listed, data: &mut Snapshot) -> bool {
+    let (table, field) = (&listed.table, &listed.field);
     let current = |span: &Span, landed: u64| drawn.contains(span) && tiling.landed(span) == landed;
     let gone: Vec<Span> = spans.iter().filter(|(s, (landed, _))| !current(s, *landed)).map(|(s, _)| *s).collect();
     let arrived: Vec<(Span, u64, &Patch)> = (drawn.iter())
@@ -273,6 +283,7 @@ fn draw(
         for (span, landed, tile) in &arrived {
             put.push((*span, (*landed, held(tile, table, field, samples))));
         }
+        samples.recorded = recorded_bounds(listed);
         true
     });
     if changed {
@@ -311,10 +322,21 @@ fn sampled<'a>(data: &'a Snapshot, listed: &Listed) -> Option<&'a Samples> {
     }
 }
 
-/// The spans a view needs of a field covering `frames`, nearest first. It always needs the spans
-/// of the field's coarsest level holding any entry, as many as a window could draw. When a mark
-/// shows the field, it needs the raw frames around the cursor. A full-history color range also
-/// needs the extrema of the whole recording. A trace needs the level of detail its window draws at,
+fn recorded_bounds(listed: &Listed) -> Option<([f64; 2], Option<[f32; 2]>)> {
+    let index = listed.index.as_ref()?;
+    Some(([*index.anchors.first()?, index.last?], index.domain))
+}
+
+impl Listed {
+    fn wanted(&self, samples: Option<&Samples>, reads: FieldReads, reading: &Reading, chunk: u32) -> Vec<Span> {
+        wanted(&self.frames, samples, reads, reading, chunk, self.levels, self.index.as_deref())
+    }
+}
+
+/// The spans a view needs of a field covering `frames`, nearest first. A point mark needs the
+/// raw frames around the cursor. An indexed field supplies its whole-recording color range and
+/// bounds for that seek. A field without an index uses coarser spans for those bounds.
+/// A trace needs placeholders and the level of detail its window draws at,
 /// middle first, then the finer spans of the frames past that level's whole buckets (see
 /// `covering`). That is what the trace draws, so what is fetched is what is drawn. The window's
 /// position among the frames comes from the samples already held, as precisely as they allow.
@@ -325,6 +347,7 @@ fn wanted(
     reading: &Reading,
     chunk: u32,
     levels: u32,
+    index: Option<&FieldIndex>,
 ) -> Vec<Span> {
     let chunk = u64::from(chunk);
     // The spans holding `level`'s entries `entries`.
@@ -340,12 +363,15 @@ fn wanted(
     // A window draws at most a bucket's eight entries per pixel column, within what a trace holds.
     let drawable = reading.most.min(bucket_frames(1) * u64::from(reading.columns.max(1)));
     let placeholders = usize::try_from(drawable.div_ceil(chunk)).unwrap_or(usize::MAX);
-    let mut wanted: Vec<Span> = spans(top, &within(top, frames)).take(placeholders).collect();
+    let mut wanted = Vec::new();
+    if reads.trace || index.is_none() {
+        wanted.extend(spans(top, &within(top, frames)).take(placeholders));
+    }
     let held = samples.filter(|s| !s.is_empty());
     if reads.sample && !frames.is_empty() {
-        seek(frames, held, reading.at, chunk, top, &mut wanted);
+        seek(frames, held, reading.at, chunk, top, index, &mut wanted);
     }
-    if reads.history {
+    if reads.history && index.is_none() {
         // Include incomplete ends at finer levels, even when the cursor is elsewhere.
         let mut runs = Vec::new();
         covering(frames, frames.clone(), top, &mut runs);
@@ -394,7 +420,15 @@ fn wanted(
 /// Finds the raw tile containing the last timestamp at or before `at`. Each probe compares the
 /// exact first timestamp of a tile, which an aligned summary also stores. Keep the probed spans
 /// while seeking so a cold read resumes the same binary search as they land.
-fn seek(frames: &Range<u64>, samples: Option<&Samples>, at: f64, chunk: u64, top: u32, wanted: &mut Vec<Span>) {
+fn seek(
+    frames: &Range<u64>,
+    samples: Option<&Samples>,
+    at: f64,
+    chunk: u64,
+    top: u32,
+    index: Option<&FieldIndex>,
+    wanted: &mut Vec<Span>,
+) {
     // During playback the current raw tile usually already holds both sides. It is enough to
     // keep those tiles; the summaries used to find them can leave the cache.
     if let Some(samples) = samples
@@ -406,7 +440,11 @@ fn seek(frames: &Range<u64>, samples: Option<&Samples>, at: f64, chunk: u64, top
         return;
     }
     let last = (frames.end - 1) / chunk;
-    let (mut lo, mut hi) = (frames.start / chunk, last);
+    let (mut lo, mut hi) = index.map_or((frames.start / chunk, last), |index| {
+        let anchor = index.anchors.partition_point(|t| *t <= at).saturating_sub(1) as u64;
+        let lo = anchor * index.stride;
+        (lo, lo.saturating_add(index.stride - 1).min(last))
+    });
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
         let first = mid * chunk;
@@ -506,7 +544,7 @@ mod tests {
     fn a_trace_fetches_the_one_level_it_draws_from() {
         let traced = |most: u64, level: u8| {
             let reading = Reading { columns: 1000, most, ..Reading::default() };
-            let all = wanted(&(0..100_000), None, FieldReads::TRACE, &reading, 64, 5);
+            let all = wanted(&(0..100_000), None, FieldReads::TRACE, &reading, 64, 5, None);
             all.into_iter().filter(|span| span.level == level).count()
         };
         // 100,000 frames over 1,000 columns draw from level 2, whose 1,562 whole buckets of 64
@@ -522,7 +560,7 @@ mod tests {
         // Five whole buckets of 512 frames, and three frames past them that only finer levels hold.
         let frames = 0..512 * 5 + 3;
         let reading = Reading { columns: 4, most: u64::MAX, ..Reading::default() };
-        let wanted = wanted(&frames, None, FieldReads::TRACE, &reading, 8, 3);
+        let wanted = wanted(&frames, None, FieldReads::TRACE, &reading, 8, 3, None);
         for frame in frames.clone() {
             let fetched = wanted.iter().any(|span| {
                 let entry = frame / bucket_frames(u32::from(span.level));

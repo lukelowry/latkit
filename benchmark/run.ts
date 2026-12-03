@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import type { Page } from 'playwright-core';
 import {
   STEP,
   deadline,
@@ -44,6 +45,12 @@ import { judge, times, work, type TimeBaseline, type WorkBaseline } from './judg
 import { report } from './report.ts';
 import type { Listed, Run } from './page/main.ts';
 import { LIMIT } from './page/stage.ts';
+
+/** Navigation can finish while the scenario entry module is still importing its dependencies. */
+async function openBench(page: Page, url: string) {
+  await deadline(page.goto(url), STEP, 'open the bench page');
+  await page.waitForFunction(() => !!window.bench, undefined, { timeout: STEP });
+}
 
 const { values: flags } = parseArgs({
   options: {
@@ -161,7 +168,7 @@ async function visit(chrome: Chrome, scenario: Listed, size: number): Promise<Ru
       [phase, heard] = [m.text().slice(6), performance.now()];
   });
   try {
-    await deadline(page.goto(url), STEP, 'open the bench page');
+    await openBench(page, url);
     const run = await watched(
       page.evaluate(([name, n]) => window.bench.run(name, n), [scenario.name, size] as const),
       () => heard,
@@ -217,7 +224,7 @@ async function sweep(
 const warm = await launch(FLAGS, software, engine);
 try {
   const page = await deadline(warm.browser.newPage(PAGE), STEP, 'open a page');
-  await deadline(page.goto(url), STEP, 'open the bench page');
+  await openBench(page, url);
   // A wedged driver hangs when a device is made, so the sweep starts only after one is made.
   await deadline(
     page.evaluate(() => window.bench.ready()),

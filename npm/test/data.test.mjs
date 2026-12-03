@@ -52,6 +52,141 @@ async function framesFrom(writer, patch) {
   }
 }
 
+test('field subscriptions preserve the global cursor and reopen with different coverage at a checkpoint', async (t) => {
+  const files = new Map();
+  const write = async (path, bytes) => {
+    files.set(path, bytes);
+  };
+  const store = { put: write, publish: write, read: async (path) => files.get(path) };
+  const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 2 }).toBytes();
+  const fields = [
+    ['Bus', 'v'],
+    ['Bus', 'p'],
+  ];
+  const writer = await TileWriter.create(base, { store, fields, recording: 'selected', chunk: 8 });
+  t.after(() => writer.destroy());
+  async function open(i) {
+    const reader = await Tiles.live('grid', 'live.json', {
+      fields: [fields[i]],
+      fetch: store.read,
+    });
+    t.after(() => reader.destroy());
+    return reader;
+  }
+  const volts = await open(0);
+  const power = await open(1);
+  const received = [[], []];
+  const listen = (i) =>
+    writer.on(
+      'update',
+      (event) => {
+        if (event.kind === 'frames')
+          received[i].push(structuredClone(event, { transfer: [event.bytes.buffer] }));
+      },
+      { fields: [fields[i]] },
+    );
+  const stop = listen(0);
+  listen(1);
+  const append = (field, start, count) =>
+    writer.append(
+      new Patch().append(
+        'Bus',
+        Float64Array.from({ length: count }, (_, i) => start + i),
+        { [field]: new Float32Array(count * 2).fill(start + 1) },
+      ),
+    );
+  await append('v', 0, 16);
+  assert.ok(received[0][0].bytes.length > received[1][0].bytes.length);
+  await assert.rejects(power.apply(received[0][0]), { code: 'invalid' });
+  await volts.apply(received[0][0]);
+  await power.apply(received[1][0]);
+  stop();
+  await writer.checkpoint();
+  const switched = await open(1);
+  assert.deepEqual(switched.cursor, power.cursor);
+  await append('p', 0, 9);
+  await append('v', 16, 3);
+  const final = await writer.finish();
+  for (const reader of [power, switched]) {
+    await reader.apply(final);
+    for (const event of received[1].slice(1)) await reader.apply(event);
+    assert.deepEqual(reader.cursor, writer.cursor);
+  }
+  const archived = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
+  assert.deepEqual(
+    archived.frames.map((field) => field.index.domain),
+    [
+      [1, 17],
+      [1, 1],
+    ],
+  );
+  assert.deepEqual((await open(1)).cursor, writer.cursor);
+});
+
+test(
+  'concurrent writers bound archive output, cancel queued work and retry a failed store',
+  { timeout: 10_000 },
+  async (t) => {
+    // The first raw span alone exceeds the shared 8 MiB allowance, including its header.
+    const rows = [262_144, 1, 1, 1];
+    const axis = Float64Array.from({ length: 8 }, (_, i) => i);
+    const entered = [];
+    const holds = new Map();
+    let blocking = true;
+    const writers = await Promise.all(
+      rows.map(async (count, id) => {
+        const put = async (path) => {
+          if (!blocking || !path.includes('/0/0/')) return;
+          entered.push(id);
+          const gate = Promise.withResolvers();
+          holds.set(id, gate);
+          await gate.promise;
+        };
+        const base = new Patch('grid').axis('time', 's').replace('Bus', { count }).toBytes();
+        return TileWriter.create(base, {
+          store: {
+            read: async () => {
+              throw Error('unexpected read');
+            },
+            put,
+            publish: async () => {},
+          },
+          fields: [['Bus', 'v']],
+          chunk: 8,
+        });
+      }),
+    );
+    t.after(() => {
+      blocking = false;
+      for (const gate of holds.values()) gate.resolve();
+      for (const writer of writers) writer.destroy();
+    });
+    // In the local jobs runtime, every queued command gets a turn before setImmediate.
+    for (const [id, writer] of writers.entries())
+      await writer.append(
+        new Patch('grid').append('Bus', axis, { v: new Float32Array(rows[id] * axis.length) }),
+      );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(entered, [0], 'an oversized span runs alone');
+    const cancelled = writers.at(-1).finish();
+    writers.at(-1).destroy();
+    await assert.rejects(cancelled, { code: 'destroyed' });
+    const failed = new Promise((resolve) => writers[0].on('error', resolve));
+    holds.get(0).reject(Error('storage interrupted'));
+    assert.match((await failed).message, /storage interrupted/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      entered,
+      [0, 1, 2],
+      'small writes share the released capacity in arrival order',
+    );
+    blocking = false;
+    for (const gate of holds.values()) gate.resolve();
+    const finished = await Promise.all(writers.slice(0, -1).map((writer) => writer.finish()));
+    assert.ok(finished.every((event) => event.final && event.seq === 1n));
+  },
+);
+
 test('a recording archives behind its appends, retries what failed, and resumes from its checkpoint', async () => {
   const files = new Map();
   const writes = [];
@@ -115,7 +250,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   reused.set(original);
   const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR02');
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR03');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -497,7 +632,17 @@ test('mixed column writes agree byte for byte with patches and fail atomically',
 });
 
 test('text offsets survive adjacent ASCII, Unicode, empty and missing bus names', () => {
-  const name = ['Bus 12', 'A'.repeat(32), 'B'.repeat(33), 'Bus Δ', '⚡', '😀', '', null, 'Bus 13'];
+  const name = [
+    'Bus 12',
+    'A'.repeat(32),
+    'B'.repeat(33),
+    'Bus Î”',
+    '⚡',
+    'ðŸ˜€',
+    '',
+    null,
+    'Bus 13',
+  ];
   const grid = new Data('grid').replace('Bus', { name });
   assert.deepEqual(
     name.map((_, i) => grid.get('Bus', i, 'name')),

@@ -39,17 +39,26 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
-    /// All the uses of this field, including joins from other datasets.
-    pub(crate) fn reads(&self, data: &str, table: &str, field: &str) -> FieldReads {
-        let mut reads = FieldReads::default();
-        for (d, t, f, used) in &self.fields {
-            if d == data && t == table && f == field {
-                reads.trace |= used.trace;
-                reads.sample |= used.sample;
-                reads.history |= used.history;
+    /// Group the dependencies of marks reading the same column.
+    pub(crate) fn group_fields(&mut self) {
+        self.fields.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+        self.fields.dedup_by(|a, b| {
+            if (&a.0, &a.1, &a.2) != (&b.0, &b.1, &b.2) {
+                return false;
             }
-        }
-        reads
+            b.3.trace |= a.3.trace;
+            b.3.sample |= a.3.sample;
+            b.3.history |= a.3.history;
+            true
+        });
+    }
+
+    /// All the uses of this field, including joins from other datasets.
+    pub(crate) fn reads(&self, data: &Name, table: &Name, field: &Name) -> FieldReads {
+        self.fields
+            .binary_search_by(|(d, t, f, _)| (d, t, f).cmp(&(data, table, field)))
+            .map(|i| self.fields[i].3)
+            .unwrap_or_default()
     }
 }
 

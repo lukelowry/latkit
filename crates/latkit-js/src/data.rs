@@ -220,8 +220,12 @@ impl Source {
         base: &[u8],
         metadata: &str,
         fetch: Option<js_sys::Function>,
+        fields: Option<Vec<u32>>,
     ) -> Result<Source, Error> {
-        let recording = latkit::RecordingHead::open(base, metadata)?;
+        let mut recording = latkit::RecordingHead::open(base, metadata)?;
+        if let Some(fields) = fields {
+            recording = recording.selected(fields)?;
+        }
         let tiles = latkit::Tiles::live(name, url, recording, template);
         Ok(Source(
             match fetch {

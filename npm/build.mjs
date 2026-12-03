@@ -17,8 +17,8 @@ const output = path.join(root, 'target/npm');
  * page downloads. A build over either fails CI, and a release its package step, so growth is a
  * choice. */
 const BUDGET = {
-  'pkg/latkit_bg.wasm': { raw: 3_875_000, brotli: 1_207_000 },
-  'pkg/latkit_jobs_bg.wasm': { raw: 860_000, brotli: 268_000 },
+  'pkg/latkit_bg.wasm': { raw: 3_600_000, brotli: 1_100_000 },
+  'pkg/latkit_jobs_bg.wasm': { raw: 760_000, brotli: 262_000 },
 };
 
 /** The sizes and hash of a file's `bytes`. */

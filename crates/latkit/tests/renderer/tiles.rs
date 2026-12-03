@@ -446,10 +446,15 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
     let recorded = Data::new("run");
     recorded.apply(Patch::new().axis("time", "s").set(Table::new("Bus", vec![7_u64, 19]))).unwrap();
     // Irregular timestamps, distinct buses, and the global maximum in the final partial tile.
-    let times: Vec<f64> = (0..1001).map(|i| f64::from(i * i) / 1000.0).collect();
+    let times: Vec<f64> = (0..1001)
+        .map(|i| {
+            let t = if (12..=33).contains(&i) { 12 } else { i };
+            f64::from(t * t) / 1000.0
+        })
+        .collect();
     let volts: Vec<f64> =
         (0..1001).flat_map(|i| [if i == 1000 { 2.0 } else { 0.4 + f64::from(i % 2) * 0.4 }, 0.15]).collect();
-    recorded.apply(Patch::new().append("Bus", &times, [("v", volts)])).unwrap();
+    recorded.apply(Patch::new().append("Bus", &times, [("v", volts), ("unused", vec![7.; 2 * times.len()])])).unwrap();
     let mut files = BTreeMap::new();
     recorded
         .snapshot()
@@ -460,6 +465,16 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
         .unwrap();
     let files = Arc::new(Files { files, asked: Mutex::default() });
     gpu.set_host(ServingFiles(files.clone()));
+    let mut writer = latkit::Recording::new(
+        recorded.snapshot(),
+        vec![("Bus".into(), "unused".into()), ("Bus".into(), "v".into())],
+        8,
+        1 << 20,
+    )
+    .unwrap();
+    writer.publish(0, writer.publishable(true), true).unwrap();
+    let selected = (*writer).clone().selected(vec![1]).unwrap();
+    let live = Tiles::live("run", "live.json", selected, "{field}/{level}/{index}.latk".into());
     for history in [false, true] {
         let ramp = latkit::field("v").from_table("run", "Bus").colormap(latkit::Colormap::GRAYS);
         let color = if history { ramp.domain_all() } else { ramp.domain(0.0..=2.0) };
@@ -474,6 +489,7 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
         };
         let mut direct = open(Source::from(&recorded));
         let mut tiled = open(Tiles::new("run", "frames.json").into());
+        let mut projected = open(live.clone().into());
         for t in [times[1000], times[327].midpoint(times[328]), times[29], times[998], times[0]] {
             let colors = |v: &mut View| {
                 v.set_at(t);
@@ -483,11 +499,31 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
             let expected = colors(&mut direct);
             assert_ne!(expected[0], expected[1], "the two buses have distinct voltages");
             assert_eq!(colors(&mut tiled), expected, "history {history}, coordinate {t}");
+            assert_eq!(colors(&mut projected), expected, "projected history {history}, coordinate {t}");
+        }
+        for view in [&mut tiled, &mut projected] {
+            view.set_scene(Scene::new(common::plane()).theme(plain_theme()));
+            common::settle(&gpu, view);
+            let snapshot = view.snapshot("run").unwrap();
+            assert!(snapshot.get("Bus", 7_u64, "v", 0.).is_none(), "the previous selection released its raw pages");
+            assert_eq!(snapshot.describe().span, Some([times[0], times[1000]]));
+            view.set_scene(scene.clone());
+            assert_eq!(common::settle(&gpu, view).pixels(), common::settle(&gpu, &mut direct).pixels());
         }
     }
     let asked = files.asked.lock().unwrap();
-    let raw = asked.iter().filter(|url| url.starts_with("0/0/")).count();
-    assert!(raw < 40, "five seeks should not fetch the 126 raw tiles: {raw}");
+    let manifest: serde_json::Value = serde_json::from_slice(&files.files["frames.json"]).unwrap();
+    let fields = manifest["frames"].as_array().unwrap();
+    let prefix = |name| format!("{}/", fields.iter().position(|f| f["field"] == name).unwrap());
+    let unused = prefix("unused");
+    assert!(!asked.iter().any(|url| url.starts_with(&unused)), "unused fields fetched: {asked:?}");
+    let raw_prefix = prefix("v") + "0/";
+    let raw = asked.iter().filter(|url| url.starts_with(&raw_prefix)).count();
+    assert!(raw < 40, "five seeks per view should not fetch the 126 raw tiles: {raw}");
+    assert!(
+        asked.iter().filter(|url| url.starts_with(&prefix("v"))).all(|url| url.starts_with(&raw_prefix)),
+        "indexed point reads and whole-history colors need only raw cursor tiles: {asked:?}"
+    );
 }
 
 #[test]

@@ -94,6 +94,10 @@ opt-level = 2
 panic = "abort"
 strip = true
 
+# Keep the shared core compact in both modules. Dependencies retain the profile's speed setting.
+[profile.wasm.package.latkit]
+opt-level = "s"
+
 # Keep manifest parsing and compression compact in the browser distribution.
 [profile.wasm.package.serde_json]
 opt-level = "z"

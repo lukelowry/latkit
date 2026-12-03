@@ -590,6 +590,9 @@ struct Logs {
 /// may have gaps. Values are stored per row block of [`PAGE_ROWS`] rows.
 #[derive(Clone, Default)]
 pub(crate) struct Samples {
+    /// Bounds of the full field when this snapshot is a view of selected tiles.
+    #[cfg(feature = "gpu")]
+    pub(crate) recorded: Option<([f64; 2], Option<[f32; 2]>)>,
     /// The frames this version reads, `start..end`, numbered from the first ever written.
     start: u64,
     end: u64,
@@ -1015,6 +1018,10 @@ impl Samples {
     /// Sets the frames this version reads to `frames`. Decoding calls it after inserting the runs,
     /// to restore the encoded frame range.
     pub(crate) fn reads(&mut self, frames: Range<u64>) {
+        #[cfg(feature = "gpu")]
+        {
+            self.recorded = None;
+        }
         (self.start, self.end) = (frames.start, frames.end);
     }
 
@@ -1059,6 +1066,10 @@ impl Samples {
     }
 
     fn keep(&mut self, logs: Logs) {
+        #[cfg(feature = "gpu")]
+        {
+            self.recorded = None;
+        }
         self.layout = new_lineage();
         self.axes = logs.axes.into();
         self.blocks = logs.blocks.into();
@@ -1162,6 +1173,10 @@ impl Samples {
     /// where it holds them, else those of the coarser buckets covering them, as time tiles hold
     /// before their finer spans arrive. Forgetting frames moves the first to the first kept.
     pub(crate) fn span(&self) -> Option<[f64; 2]> {
+        #[cfg(feature = "gpu")]
+        if let Some((time, _)) = self.recorded {
+            return Some(time);
+        }
         let mut span: Option<[f64; 2]> = None;
         for (level, log) in self.axes.iter().enumerate() {
             let pages = held(log, self.visible(level as u32));
@@ -1804,6 +1819,11 @@ impl Samples {
             (range, at) = (up, at + 1);
         }
         out
+    }
+
+    /// Exact stored value bounds over complete raw frames, using existing block summaries.
+    pub(crate) fn value_extent(&self, frames: Range<u64>) -> [f32; 2] {
+        (0..self.blocks.len()).fold(NO_EXTENT, |bounds, block| widen(bounds, self.extent(block, 0, frames.clone())))
     }
 
     /// Whether every entry of `level` in `entries` is present.

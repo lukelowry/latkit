@@ -34,6 +34,9 @@ await load({ wasm: wasmUrl, jobs: jobsUrl, worker: workerUrl });
 ```
 
 If you supply a `wasm` URL, also supply `jobs` and, where workers are available, `worker`.
+For an archive-only producer, call `await load({ rendering: false, jobs: jobsUrl, worker: workerUrl })`
+and pass serialized base bytes to `TileWriter.create`. This compiles the jobs module. A later
+`await load({ wasm: wasmUrl })` reuses those jobs assets and adds the rendering bindings.
 Missing assets cause an `invalid` error. Workers start on demand and stop after 30 idle
 seconds. Without workers, jobs run on the calling thread.
 
