@@ -12,7 +12,16 @@ import {
   Tiles,
   type TilesOptions,
 } from './data.js';
-import { bytesOf, due, thrown, waited, wasm, type ByteSource, type Wait } from './internal.js';
+import {
+  bytesOf,
+  due,
+  emit,
+  thrown,
+  waited,
+  wasm,
+  type ByteSource,
+  type Wait,
+} from './internal.js';
 import { Ingest, type Command, type FileBytes } from './ingest.js';
 import { load, recordingWorker } from './load.js';
 import { framed, Patch } from './patch.js';
@@ -65,7 +74,11 @@ export interface TileStore {
 
 /** Options for opening a recording with {@link Tiles.live}. */
 export interface LiveTilesOptions extends TilesOptions, Wait {
-  /** The most bytes of entries not yet archived the reader holds. Defaults to 256 MiB. */
+  /**
+   * The most bytes of entries not yet archived the reader holds. Defaults to the writer's. A reader
+   * that holds less can fail to take a batch, as `limit`: apply the next publication, which
+   * releases what is archived, then the batch again.
+   */
   maxPendingBytes?: number;
 }
 
@@ -113,6 +126,7 @@ interface Index {
   recording: string;
   fields: readonly (readonly [string, string])[];
   chunk: number;
+  maxPendingBytes: number;
   url: string;
   checkpoint: Checkpoint;
   published: Coverage;
@@ -174,6 +188,7 @@ function decodeIndex(bytes: Uint8Array): Index {
     )
       throw invalid('invalid live index');
     named(i.recording);
+    budget(i.maxPendingBytes);
     count(BigInt(i.checkpoint.seq));
     count(BigInt(i.published.seq));
     return i;
@@ -209,7 +224,7 @@ export class LiveTiles extends Tiles {
   ) {
     super(name, url, options);
     this.#index = index;
-    this.#limit = budget(options.maxPendingBytes);
+    this.#limit = budget(options.maxPendingBytes ?? index.maxPendingBytes);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#coverage = {
       seq: index.checkpoint.seq,
@@ -532,6 +547,7 @@ export class TileWriter {
       recording,
       fields,
       chunk,
+      maxPendingBytes,
       url: recording + '/{field}/{level}/{index}.latk',
       checkpoint,
       published: { seq: '0', archived, final: false },
@@ -596,7 +612,9 @@ export class TileWriter {
       try {
         await this.#live.apply(update);
       } catch (cause) {
-        if (!coded(cause, 'limit')) throw cause;
+        // Batches replayed through the last publication are archived already: archiving again
+        // would publish less than it.
+        if (!coded(cause, 'limit') || update.seq <= BigInt(this.#index.published.seq)) throw cause;
         await this.#archived();
         await this.#live.apply(update);
       }
@@ -606,7 +624,7 @@ export class TileWriter {
     }
     const published = BigInt(this.#index.published.seq);
     if (update.seq > published) this.#archive();
-    else if (update.seq === published && this.#last) this.#emit(this.#published, this.#last);
+    else if (update.seq === published && this.#last) emit(this.#published, this.#last);
     return update;
   }
 
@@ -639,6 +657,8 @@ export class TileWriter {
     this.#ready();
     await this.#archived();
     return this.#serial(async () => {
+      // Destroyed while the archive ran, the sources may be released.
+      this.#check();
       if (this.#index.published.final) return this.cursor;
       const { frontier, bytes } = this.#live.capture(false);
       const path = `${this.#index.recording}/checkpoints/${frontier.seq}.latk`;
@@ -660,7 +680,7 @@ export class TileWriter {
     return this.#serial(async () => {
       if (this.#last?.final) return this.#last;
       const published = (await this.#publish(true))!;
-      this.#emit(this.#published, published);
+      emit(this.#published, published);
       return published;
     });
   }
@@ -711,12 +731,12 @@ export class TileWriter {
         do {
           this.#again = false;
           const published = await this.#publish(false);
-          if (published) this.#emit(this.#published, published);
+          if (published) emit(this.#published, published);
         } while (this.#again && !this.#closed);
         this.#failure = undefined;
       } catch (cause) {
         this.#failure = cause instanceof Error ? cause : new Error(String(cause));
-        this.#emit(this.#errors, this.#failure);
+        emit(this.#errors, this.#failure);
       } finally {
         this.#archiving = false;
       }
@@ -751,19 +771,6 @@ export class TileWriter {
     this.#index = index;
     this.#last = publication;
     return publication;
-  }
-
-  /** Calls each of `listeners` with `value`. A listener that throws throws on its own. */
-  #emit<T>(listeners: Set<(value: T) => void>, value: T) {
-    for (const listener of [...listeners]) {
-      try {
-        listener(value);
-      } catch (cause) {
-        queueMicrotask(() => {
-          throw cause;
-        });
-      }
-    }
   }
 
   /** Releases both sources once destroyed and idle. */

@@ -6,6 +6,7 @@ import type { Budget } from './inputs.js';
 import {
   due,
   Handle,
+  heard,
   inner,
   rebind,
   stopped,
@@ -61,14 +62,21 @@ export class Gpu extends Handle {
     const until = due(options);
     await waited(load(), until, 'loading latkit');
     const gpu = new Gpu(await requested(firstDevice() ?? wasm().Gpu.create(), until));
-    if (options.budget) gpu.budget = options.budget;
+    try {
+      if (options.budget) gpu.budget = options.budget;
+    } catch (error) {
+      // A budget it can't take frees the device rather than leave it to the collector.
+      gpu.destroy();
+      throw error;
+    }
     if (!Gpu.#shared || Gpu.#shared.lost) Gpu.#shared = gpu;
     return gpu;
   }
 
   /**
-   * Resolves to the GPU that views draw with unless given another, requesting it if there is none
-   * or it is lost for good. Concurrent calls share one request, and an app that asks here for the
+   * Resolves to the GPU that views draw with unless given another, requesting it if there is none.
+   * One whose device was lost resolves once it moved to a new device with its views, as they move
+   * on their own. Concurrent calls share one request, and an app that asks here for the
    * GPU its views use needs no copy of its own to keep. Given a `budget`, sets it: ask with it
    * before any view draws, since the memory for data never shrinks. Waits within `signal`, and
    * rejects as {@link Gpu.create} does.
@@ -80,15 +88,24 @@ export class Gpu extends Handle {
    */
   static shared(options: GpuOptions = {}): Promise<Gpu> {
     const shared = Gpu.#shared;
-    // The GPU there is waits like one requested, so an aborted signal rejects either way.
+    // The GPU there is waits like one requested, so an aborted signal rejects either way. One whose
+    // device was lost moves to a new device, as its views do, so they stay on one GPU.
     const gpu =
       shared && !shared.lost
         ? Promise.resolve(shared)
-        : (Gpu.#creating ??= Gpu.create().finally(() => (Gpu.#creating = undefined)));
-    const budgeted = options.budget
-      ? gpu.then((gpu) => ((gpu.budget = options.budget!), gpu))
+        : shared && !stopped()
+          ? shared.recover().then(() => shared)
+          : (Gpu.#creating ??= Gpu.create().finally(() => (Gpu.#creating = undefined)));
+    const until = due(options);
+    const { budget } = options;
+    // A wait that ended sets no budget.
+    const budgeted = budget
+      ? gpu.then((gpu) => {
+          if (!until.signal.aborted) gpu.budget = budget;
+          return gpu;
+        })
       : gpu;
-    return waited(budgeted, due(options), 'requesting a GPU');
+    return waited(budgeted, until, 'requesting a GPU');
   }
 
   /**
@@ -97,7 +114,7 @@ export class Gpu extends Handle {
    * frame runs on every animation frame. Returns a function that removes the listener.
    */
   on(type: 'frame', listener: (now: number) => void): () => void {
-    const called = (now: number): void => listener(now);
+    const called = (now: number): void => heard(listener, now);
     this.#listeners.set(called, device(this).onFrame(called));
     return () => {
       this.#listeners.get(called)?.free();
@@ -148,7 +165,8 @@ export class Gpu extends Handle {
 
   /**
    * How much memory this GPU's views use, every option set: the budget set, each option it left out
-   * at its default, and its bytes lowered to what a device gave if it had no memory for more. Set
+   * at its default, and its bytes within what the device binds, lowered to what a device gave if it
+   * had no memory for more. Set
    * it to ask for another: each option left out takes its default. A device views move to after
    * this one is lost takes the same. See {@link Budget}.
    */

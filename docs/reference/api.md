@@ -346,7 +346,9 @@ Options for opening a recording with [`Tiles.live()`](#tiles-live).
 
 {#livetilesoptions-maxpendingbytes .member}
 **`maxPendingBytes`**`?: number` [¶](#livetilesoptions-maxpendingbytes){.headerlink}
-: The most bytes of entries not yet archived the reader holds. Defaults to 256 MiB.
+: The most bytes of entries not yet archived the reader holds. Defaults to the writer's. A reader
+  that holds less can fail to take a batch, as `limit`: apply the next publication, which
+  releases what is archived, then the batch again.
 
 (liveupdate)=
 
@@ -1019,8 +1021,8 @@ away.
 `function colormapCss(map:` [`Colormap`](#colormap)`, { direction, background, contrast }?:` [`ColormapCssOptions`](#colormapcssoptions)`): string`
 
 Returns a CSS `linear-gradient(...)` with the colors a view draws for `map`, a catalog name or a
-custom colormap. Give the `background` and `contrast` of the view's theme, and the gradient
-shows the colors the view draws with them. A categorical map gives one solid band per category.
+custom colormap. Give the view's `background` and the `contrast` of the mark's theme, and the
+gradient shows the colors the mark draws. A categorical map gives one solid band per category.
 
 (colormaps)=
 
@@ -1516,7 +1518,8 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 {#gpu-budget .member}
 **`budget`**`: Required<`[`Budget`](#budget)`>` [¶](#gpu-budget){.headerlink}
 : How much memory this GPU's views use, every option set: the budget set, each option it left out
-  at its default, and its bytes lowered to what a device gave if it had no memory for more. Set
+  at its default, and its bytes within what the device binds, lowered to what a device gave if it
+  had no memory for more. Set
   it to ask for another: each option left out takes its default. A device views move to after
   this one is lost takes the same. See [`Budget`](#budget).
 
@@ -1546,8 +1549,9 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 
 {#gpu-shared .member}
 `static` **`shared`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
-: Resolves to the GPU that views draw with unless given another, requesting it if there is none
-  or it is lost for good. Concurrent calls share one request, and an app that asks here for the
+: Resolves to the GPU that views draw with unless given another, requesting it if there is none.
+  One whose device was lost resolves once it moved to a new device with its views, as they move
+  on their own. Concurrent calls share one request, and an app that asks here for the
   GPU its views use needs no copy of its own to keep. Given a `budget`, sets it: ask with it
   before any view draws, since the memory for data never shrinks. Waits within `signal`, and
   rejects as [`Gpu.create()`](#gpu-create) does.

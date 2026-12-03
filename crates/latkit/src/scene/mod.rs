@@ -106,10 +106,31 @@ pub struct Scene {
 /// isn't an object, or its space, its marks, or a mark's dataset and table can't be read.
 impl<'de> serde::Deserialize<'de> for Scene {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Scene, D::Error> {
-        let (mut form, tables) = tables::read(deserializer)?;
-        let view_wide = mark_themes(&mut form);
-        let (Strict(mut scene), mut unread) = crate::json::lenient(form, option)?;
-        unread.splice(0..0, view_wide);
+        use serde_json::{Value, json};
+        let (form, tables) = tables::read(deserializer)?;
+        let read = |over: &Value| {
+            let mut form = form.clone();
+            let view_wide = mark_themes(&mut form, over);
+            crate::json::lenient::<Strict, D::Error>(form, option).map(|(Strict(scene), mut unread)| {
+                unread.splice(0..0, view_wide);
+                (scene, unread)
+            })
+        };
+        let over = match form.get("theme") {
+            Some(Value::String(name)) => json!({ "base": name }),
+            Some(options @ Value::Object(_)) => options.clone(),
+            _ => json!({}),
+        };
+        let (mut scene, mut unread) = read(&over)?;
+        // A scene theme it can't read is left out, and the scene draws with the default. So do its
+        // marks, each with its own options, rather than lose them to the scene's error.
+        let theme = |error: &Error| match error {
+            Error::Invalid { path, .. } => matches!(path.0.as_slice(), [Step::Name(n)] if n.as_str() == "theme"),
+            _ => false,
+        };
+        if unread.iter().any(theme) {
+            (scene, unread) = read(&json!({}))?;
+        }
         scene.tables = tables;
         if scene.marks.iter().any(|m| m.style().local) {
             scene.tables.declare();
@@ -119,16 +140,11 @@ impl<'de> serde::Deserialize<'de> for Scene {
     }
 }
 
-/// Makes the options of each mark's theme in the scene's JSON `form` change the scene's theme, as
-/// they read: merged over the scene's options, unless they name a base theme of their own. Leaves
-/// out each option that applies to the whole view, and returns why.
-fn mark_themes(form: &mut serde_json::Value) -> Vec<Error> {
-    use serde_json::{Value, json};
-    let scene = match form.get("theme") {
-        Some(Value::String(name)) => json!({ "base": name }),
-        Some(options @ Value::Object(_)) => options.clone(),
-        _ => json!({}),
-    };
+/// Makes the options of each mark's theme in the scene's JSON `form` change the theme options
+/// `scene`, as they read: merged over them, unless they name a base theme of their own. Leaves out
+/// each option that applies to the whole view, and returns why.
+fn mark_themes(form: &mut serde_json::Value, scene: &serde_json::Value) -> Vec<Error> {
+    use serde_json::Value;
     let mut failures = Vec::new();
     let Some(marks) = form.get_mut("marks").and_then(Value::as_array_mut) else { return failures };
     for (i, mark) in marks.iter_mut().enumerate() {

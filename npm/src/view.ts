@@ -11,6 +11,7 @@ import { device, Gpu } from './gpu.js';
 import type { Arrange, Camera, Fit, Row, Rows, Scene } from './inputs.js';
 import {
   due,
+  emit,
   Handle,
   inner,
   onStop,
@@ -553,7 +554,7 @@ export class View extends Handle {
   /** Calls the listeners of `type` with `event`. */
   #emit(type: keyof ViewEvents, event: unknown): void {
     const listeners = this.#listeners.get(type) as Set<(event: unknown) => void> | undefined;
-    for (const listener of listeners ?? []) listener(event);
+    if (listeners) emit(listeners, event);
   }
 
   /** @internal Drops the listeners, and takes the view off its canvas and its GPU. */

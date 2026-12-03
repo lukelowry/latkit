@@ -275,10 +275,11 @@ impl Colormap {
 
     /// This colormap with each color made lighter or darker, keeping its hue, until its contrast
     /// ratio with `background` is at least `ratio`, as WCAG measures it: the colors a view draws it
-    /// in with a theme of that background and `contrast`. Unchanged for a ratio of 1 or less.
+    /// in with a theme of that background and `contrast`. Unchanged for a ratio of 1 or less, or one
+    /// that is not finite.
     #[must_use]
     pub fn legible(&self, background: Color, ratio: f32) -> Colormap {
-        if ratio <= 1.0 {
+        if !(ratio > 1.0 && ratio.is_finite()) {
             return self.clone();
         }
         let texels = ramp::legible(self.texels(), background.to_array(), ratio);

@@ -704,9 +704,10 @@ impl View {
     }
 
     /// A stamp of how mark `i` paints its rows into a slate of `content`, apart from where its
-    /// trace runs: its uniform but for the trace and focus words and where its words lie, its
-    /// program's code, the tables of the columns it reads beside the trace, and the frame's theme
-    /// and lengths. A slate of colors takes the program's constants too, and one of rows only the
+    /// trace runs: its uniform, with its theme's look, but for the trace and focus words and where
+    /// its words lie, its program's code, the tables of the columns it reads beside the trace, and
+    /// the frame's view-wide options and lengths. A slate of colors takes the program's constants
+    /// too, and one of rows only the
     /// tables that the channels shaping its rows read.
     fn paint(&self, i: usize, uniform: &wgsl::Frame, projected: &Projected, content: Content, first: i64) -> u64 {
         let shown = &self.marks[i];

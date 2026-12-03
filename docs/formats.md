@@ -104,6 +104,7 @@ relative to that directory. `fields` lists the recorded fields in order: a field
   "recording": "run-42",
   "fields": [["Bus", "voltage"]],
   "chunk": 64,
+  "maxPendingBytes": 268435456,
   "url": "run-42/{field}/{level}/{index}.latk",
   "checkpoint": {
     "data": "run-42/base.latk",
@@ -123,7 +124,9 @@ relative to that directory. `fields` lists the recorded fields in order: a field
 Batch numbers and entry counts are unsigned 64-bit integers written as decimal strings, and
 `bigint`s in JavaScript. `published` names the last batch the archive holds, and per field, the
 end of the entries archived at levels 0 through 6. Level 0 counts frames, and level `k` buckets of
-`8^k` frames. Until the recording ends, each end is a multiple of `chunk`. `checkpoint.data` is a
+`8^k` frames. Until the recording ends, each end is a multiple of `chunk`. `maxPendingBytes` is
+the most bytes of entries not yet archived the writer holds, which readers hold too unless they
+ask otherwise. `checkpoint.data` is a
 dataset holding the entries not yet archived, as of batch `seq`, and `last` the coordinate of each
 field's last frame. `published` may be newer than the checkpoint. Once `final`, the directory also
 holds a `frames.json` of the whole recording.

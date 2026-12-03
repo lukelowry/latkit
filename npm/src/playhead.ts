@@ -1,7 +1,7 @@
 /** Playheads, which move the axis coordinate that the views following them show. */
 
 import type * as bindings from '../pkg/latkit.js';
-import { Handle, inner, wasm } from './internal.js';
+import { emit, Handle, inner, wasm } from './internal.js';
 
 /**
  * A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
@@ -132,16 +132,14 @@ export class Playhead extends Handle {
   on(type: PlayheadEvent, listener: (value: never) => void): () => void {
     let set = this.#listeners.get(type);
     if (!set) {
-      const listeners = (set = new Set());
-      this.#listeners.set(type, listeners);
+      const listeners = new Set<(value: never) => void>();
       // One bindings listener per type, held here: a page that drops the returned function keeps
       // hearing it.
       this.#bound.set(
         type,
-        playhead(this).on(type, (value: never) => {
-          for (const listener of [...listeners]) listener(value);
-        }),
+        playhead(this).on(type, (value: never) => emit(listeners, value)),
       );
+      this.#listeners.set(type, (set = listeners));
     }
     set.add(listener);
     return () => {

@@ -48,8 +48,12 @@ export class Timeline implements Shown {
       signal,
     });
     this.playhead.on('at', (at) => this.#show(at));
-    // A replay that reaches the end goes live.
-    this.playhead.on('playing', (playing) => !playing && this.mode === 'playing' && this.play());
+    this.playhead.on('playing', (playing) => {
+      if (playing) return;
+      // A replay that reaches the end goes live, and scrubbing a view stops a live one.
+      if (this.mode === 'playing') this.play();
+      else if (this.mode === 'live' && !this.playhead.live) this.#set('paused');
+    });
     this.playhead.live = true;
     signal.addEventListener('abort', () => this.playhead.destroy());
     this.#label();

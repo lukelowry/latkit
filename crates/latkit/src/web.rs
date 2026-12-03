@@ -527,8 +527,11 @@ impl Playhead {
     /// Moves it to `at`, within its span, and every view that follows it at once. A coordinate that
     /// is not finite changes nothing. A live playhead stops playing along the end of its span.
     pub fn seek(&self, at: f64) {
-        self.leave_live();
+        if self.leave_live() {
+            self.set_playing(false);
+        }
         self.place(at);
+        self.tell();
     }
 
     /// Moves it to `at`, within its span, as [`seek`](Playhead::seek) does without leaving live.
@@ -577,14 +580,12 @@ impl Playhead {
             self.place(end);
         }
         self.wake();
+        self.tell();
     }
 
-    /// Stops playing along the end of its span, if it was.
-    fn leave_live(&self) {
-        let left = self.0.borrow_mut().live.take().is_some();
-        if left {
-            self.set_playing(false);
-        }
+    /// Stops playing along the end of its span, and says whether it was.
+    fn leave_live(&self) -> bool {
+        self.0.borrow_mut().live.take().is_some()
     }
 
     /// Plays from the next animation frame, requesting it for every view that follows.
@@ -601,11 +602,11 @@ impl Playhead {
         self.set_playing(true);
     }
 
-    /// Starts or stops it playing, telling its listeners of a change.
+    /// Starts or stops it playing, noting a change for its listeners.
     fn set_playing(&self, playing: bool) {
-        let changed = std::mem::replace(&mut self.0.borrow_mut().playing, playing) != playing;
-        if changed {
-            self.tell(PlayheadEvent::Playing(playing));
+        let mut moving = self.0.borrow_mut();
+        if std::mem::replace(&mut moving.playing, playing) != playing {
+            moving.untold.push(PlayheadEvent::Playing(playing));
         }
     }
 
@@ -618,19 +619,21 @@ impl Playhead {
     /// At the end of its span it stops, or wraps to the other end when it loops. A rate of 0, or one
     /// that is not finite, pauses it. A live playhead stops playing along the end of its span.
     pub fn play(&self, rate: f64) {
-        self.leave_live();
         if !(rate.is_finite() && rate != 0.0) {
             self.pause();
             return;
         }
+        self.leave_live();
         self.0.borrow_mut().rate = rate;
         self.wake();
+        self.tell();
     }
 
     /// Stops it where it is, live or not.
     pub fn pause(&self) {
         self.leave_live();
         self.set_playing(false);
+        self.tell();
     }
 
     /// The coordinates it stays between, lowest first, if any.
@@ -649,12 +652,11 @@ impl Playhead {
             moving.span = span;
             grew && moving.live.is_some() && !moving.playing
         };
-        if let Some(span) = span {
-            self.place(self.at().clamp(span[0], span[1]));
-        }
+        self.place(self.at());
         if resumes {
             self.wake();
         }
+        self.tell();
     }
 
     /// Whether it wraps to the other end of its span instead of stopping.
@@ -669,8 +671,9 @@ impl Playhead {
 
     /// Calls `listener` whenever it moves, at most once per animation frame while it plays and on
     /// each seek, and whenever it starts or stops playing, as when it reaches the end of its span.
-    /// Events that a listener causes, such as by seeking, reach every listener after the event it
-    /// hears. Stops when the returned [`Listener`] is dropped.
+    /// A listener hears an event once the change is whole, so it reads the state the event tells.
+    /// Events that a listener causes, such as by pausing, reach every listener after the ones
+    /// already told. Stops when the returned [`Listener`] is dropped.
     pub fn on(&self, listener: impl FnMut(PlayheadEvent) + 'static) -> Listener {
         let id = {
             let mut moving = self.0.borrow_mut();
@@ -727,13 +730,15 @@ impl Playhead {
             moving.at = at;
             (moved, playing)
         };
+        // Its listeners hear of the move and the stop only once both are made, below.
         if moved {
             self.moved();
         }
         self.set_playing(playing);
+        self.tell();
     }
 
-    /// Shows its coordinate in every view that follows it, then tells its listeners.
+    /// Shows its coordinate in every view that follows it, and notes the move for its listeners.
     fn moved(&self) {
         let (at, followers) = {
             let mut moving = self.0.borrow_mut();
@@ -743,18 +748,14 @@ impl Playhead {
         for held in followers.iter().filter_map(Weak::upgrade) {
             PageView(held).with(|view| view.set_at(at));
         }
-        self.tell(PlayheadEvent::At(at));
+        self.0.borrow_mut().untold.push(PlayheadEvent::At(at));
     }
 
-    /// Tells its listeners of `event`. One that comes while they hear another waits for them, so each
-    /// listener hears every event once, in order.
-    fn tell(&self, event: PlayheadEvent) {
-        {
-            let mut moving = self.0.borrow_mut();
-            moving.untold.push(event);
-            if std::mem::replace(&mut moving.telling, true) {
-                return;
-            }
+    /// Tells its listeners the events noted since, in order. Events noted while they hear one, as
+    /// when a listener seeks, are heard after it, so each listener hears every event once.
+    fn tell(&self) {
+        if std::mem::replace(&mut self.0.borrow_mut().telling, true) {
+            return;
         }
         let mut next = 0;
         loop {

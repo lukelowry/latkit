@@ -455,19 +455,19 @@ class OpenPage implements Context<Record<string, unknown>> {
   #meter(view: View): void {
     const line = h('p', { class: 'meter', 'aria-live': 'off' });
     const gpu = view.gpu;
-    const given = gpu.budget;
-    this.signal.addEventListener('abort', () => (gpu.budget = given));
+    // The next page starts from the default budget.
+    this.signal.addEventListener('abort', () => (gpu.budget = {}));
     const memory = h(
       'select',
       {},
-      ...[given.bytes, 256 * MB, 64 * MB, 16 * MB].map((bytes, i) =>
-        h('option', { value: bytes }, i ? `${bytes / MB} MB` : 'Default'),
+      ...[0, 256 * MB, 64 * MB, 16 * MB].map((bytes) =>
+        h('option', { value: bytes }, bytes ? `${bytes / MB} MB` : 'Default'),
       ),
     );
-    memory.addEventListener(
-      'change',
-      () => (gpu.budget = { ...gpu.budget, bytes: Number(memory.value) }),
-    );
+    memory.addEventListener('change', () => {
+      const bytes = Number(memory.value);
+      gpu.budget = bytes ? { bytes } : {};
+    });
     const group = this.#panel.appendChild(
       section(
         'Performance',

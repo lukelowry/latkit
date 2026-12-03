@@ -340,8 +340,10 @@ impl Recording {
     }
 
     /// Marks the entries before `ends` archived after batch `seq`, releasing them from memory. Fails,
-    /// changing nothing, unless `ends` lie between those archived and those publishable. A
-    /// publication older than the last does nothing.
+    /// changing nothing, unless `ends` lie between those archived and those publishable, and are
+    /// whole multiples of `chunk`, or for a `terminal` publication of the last batch, every entry
+    /// publishable. A publication older than the last does nothing, and fails if it covers more than
+    /// is archived.
     pub fn publish(&mut self, seq: u64, ends: Vec<Vec<u64>>, terminal: bool) -> Result<()> {
         if seq > self.seq || ends.len() != self.fields.len() || (terminal && seq != self.seq) {
             return Err(Error::invalid("publication does not match the recording head"));
@@ -388,16 +390,21 @@ impl Recording {
         Ok(())
     }
 
-    /// Takes up a checkpoint's batch number `seq`, archived `ends`, and `last` coordinates.
-    pub fn resume(&mut self, seq: u64, ends: Vec<Vec<u64>>, last: Vec<Option<f64>>, terminal: bool) -> Result<()> {
+    /// Takes up a checkpoint's batch number `seq`, archived `ends`, and `last` coordinates. At the
+    /// recording's start, batch 0, a field without a `last` coordinate takes its last frame's.
+    pub fn resume(&mut self, seq: u64, ends: Vec<Vec<u64>>, mut last: Vec<Option<f64>>, terminal: bool) -> Result<()> {
         if self.seq != 0 || last.len() != self.fields.len() || last.iter().flatten().any(|t| !t.is_finite()) {
             return Err(Error::invalid("invalid recording checkpoint"));
         }
         let mut next = self.clone();
         next.seq = seq;
         next.publish(seq, ends, terminal)?;
-        for (i, &coordinate) in last.iter().enumerate() {
+        for (i, coordinate) in last.iter_mut().enumerate() {
             let samples = next.samples(i);
+            if seq == 0 && coordinate.is_none() {
+                *coordinate = samples.end().checked_sub(1).and_then(|f| samples.at(f));
+            }
+            let coordinate = *coordinate;
             if samples.start() != 0
                 || (samples.end() == 0) != coordinate.is_none()
                 || samples.end().checked_sub(1).and_then(|f| samples.at(f)).is_some_and(|t| Some(t) != coordinate)

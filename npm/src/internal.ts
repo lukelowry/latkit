@@ -152,6 +152,31 @@ export function thrown(
   return Object.assign(error, steps ? { code, reason, path, steps } : { code, reason });
 }
 
+/**
+ * @internal Calls `listener` with `value`. An error it throws is thrown again on its own, so it
+ * reaches the page's error handlers without stopping whatever called the listener.
+ */
+export function heard<T>(listener: (value: T) => void, value: T): void {
+  try {
+    listener(value);
+  } catch (cause) {
+    queueMicrotask(() => {
+      throw cause;
+    });
+  }
+}
+
+/**
+ * @internal Calls each of `listeners` with `value`, as the DOM calls event listeners: one added
+ * meanwhile waits for the next event, one removed meanwhile is not called, and one that throws
+ * leaves the rest called.
+ */
+export function emit<T>(listeners: ReadonlySet<(value: T) => void>, value: T): void {
+  for (const listener of [...listeners]) {
+    if (listeners.has(listener)) heard(listener, value);
+  }
+}
+
 /** Each handle's bindings object, until the handle is destroyed, and the name its errors use. */
 const held = new WeakMap<Handle, { bound?: { free(): void }; what: string }>();
 

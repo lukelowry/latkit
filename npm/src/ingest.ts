@@ -12,9 +12,10 @@ export type Command =
 type Answer = { ready?: boolean; bytes?: Uint8Array; files?: FileBytes[]; error?: string };
 
 /**
- * A recording's worker. Requests run one at a time, in the order made. A worker that fails or
- * times out is closed, and the next request opens another from the recording's checkpoint. An
- * idle worker closes after 30 seconds, releasing its memory.
+ * A recording's worker. Requests run one at a time, in the order made. A worker that fails, times
+ * out, or answers with an error other than `invalid` or `limit` is closed, and the next request
+ * opens another from the recording's checkpoint. An idle worker closes after 30 seconds, releasing
+ * its memory.
  */
 export class Ingest {
   #worker?: Worker;
@@ -42,7 +43,7 @@ export class Ingest {
   /**
    * Sends the command `command` returns once the requests before it are answered. Opens the
    * worker first if needed, from the command `checkpoint` returns. A command the worker refuses
-   * rejects as it said, and leaves the worker open.
+   * rejects as it said, and leaves the worker open when refused as `invalid` or `limit`.
    */
   request(
     command: () => Exclude<Command, { kind: 'open' }>,
@@ -80,8 +81,17 @@ export class Ingest {
       this.close();
       throw cause;
     }
+    try {
+      refused(answer);
+    } catch (cause) {
+      // A command it couldn't take leaves it as it was. Any other failure may have broken it.
+      const code = (cause as { code?: unknown }).code;
+      if (code !== 'invalid' && code !== 'limit') this.close();
+      else this.#idle = setTimeout(() => this.close(), 30_000);
+      throw cause;
+    }
     this.#idle = setTimeout(() => this.close(), 30_000);
-    return refused(answer);
+    return answer;
   }
 
   /** Posts `message`, and resolves with the worker's answer, or rejects when the worker fails. */

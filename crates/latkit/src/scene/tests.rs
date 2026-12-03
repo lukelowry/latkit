@@ -273,6 +273,15 @@ fn a_marks_theme_changes_the_scenes_for_that_mark_alone() {
     assert!(unread[1].starts_with("marks[2].theme:"), "an option it can't read: {unread:?}");
     let built = Areas::of("map", "land").theme(land);
     assert_eq!(read.marks[0], crate::Mark::from(built), "as built in Rust");
+    // A scene theme it can't read leaves the default, for the scene and under its marks' options.
+    let typo = scene(
+        r#"{"space": "plane", "theme": {"edge": {"widht": 2}}, "marks": [
+            {"vertices": ["grid", "Bus"], "theme": {"focus": {"dim": 1}}}
+        ]}"#,
+    );
+    let dimmed = Theme { focus: FocusTheme { dim: 1.0, ..Theme::dark().focus }, ..Theme::dark() };
+    assert_eq!(*typo.marks[0].theme_or(&typo.theme), dimmed, "the mark keeps its own options");
+    assert_eq!(typo.unread.len(), 1, "only the scene's theme is left out: {:?}", typo.unread);
 }
 
 #[test]

@@ -20,8 +20,8 @@ export interface ColormapCssOptions {
 
 /**
  * Returns a CSS `linear-gradient(...)` with the colors a view draws for `map`, a catalog name or a
- * custom colormap. Give the `background` and `contrast` of the view's theme, and the gradient
- * shows the colors the view draws with them. A categorical map gives one solid band per category.
+ * custom colormap. Give the view's `background` and the `contrast` of the mark's theme, and the
+ * gradient shows the colors the mark draws. A categorical map gives one solid band per category.
  */
 export function colormapCss(
   map: Colormap,

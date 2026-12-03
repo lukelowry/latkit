@@ -451,7 +451,8 @@ impl View {
         let legend = style.legend.as_ref()?;
         let upright = matches!(place, Place::Left | Place::Right);
         let (colormap, input, _) = style.color.as_ref()?.colormap_of()?;
-        let colormap = colormap.legible(theme.background, theme.contrast);
+        // The colors the mark draws with: the view's background, at the mark's contrast.
+        let colormap = colormap.legible(theme.background, mark.theme_or(theme).contrast);
         let em = f64::from(theme.text.size);
         let title = legend.title.as_ref().filter(|title| !title.is_empty()).map(|title| m.text(title, 1.0));
         let color = |t: usize| Color::from_bytes(colormap.texels()[t.min(255)]);

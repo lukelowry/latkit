@@ -174,11 +174,12 @@ pub(crate) struct Inner {
     pub(crate) icons: Icons,
     pub(crate) readbacks: Readbacks,
     pub(crate) host: Option<Arc<dyn Host>>,
-    /// The budget asked for, the device's defaults, the most bytes a device gave when it had no
-    /// memory for more, and what views plan within: the budget asked for, with the defaults for the
-    /// options it leaves out, within that ceiling.
+    /// The budget asked for, the device's defaults, the bytes of pages it binds, the most bytes a
+    /// device gave when it had no memory for more, and what views plan within: the budget asked
+    /// for, with the defaults for the options it leaves out, within both of those.
     pub(crate) asked: Budget,
     defaults: Limits,
+    bindable: u64,
     ceiling: Option<u64>,
     pub(crate) budget: Limits,
     /// Each view's share of the budget, which it plans within.
@@ -345,25 +346,28 @@ pub(crate) struct Limits {
     pub(crate) draw_per_frame: u64,
 }
 
+/// The most bytes of pages `device` binds: a word texture with its most layers.
+pub(crate) fn bindable(device: &wgpu::Device) -> u64 {
+    u64::from(words::LAYER_WORDS) * u64::from(device.limits().max_texture_array_layers) * 4
+}
+
 impl Limits {
     /// The defaults on `device`: half the word-texture capacity it addresses, at most
     /// `DEFAULT_BYTES`, 32 MiB uploaded per frame, 256 MiB of tiles, and 250,000 segments drawn per
     /// frame.
     fn of(device: &wgpu::Device) -> Limits {
-        let limits = device.limits();
-        let largest = u64::from(words::LAYER_WORDS) * u64::from(limits.max_texture_array_layers) * 4;
         Limits {
-            bytes: (largest / 2).min(DEFAULT_BYTES),
+            bytes: (bindable(device) / 2).min(DEFAULT_BYTES),
             upload_per_frame: 32 << 20,
             tiles: 256 << 20,
             draw_per_frame: 250_000,
         }
     }
 
-    /// `asked`, each option left out taken from these defaults, with at most `ceiling` bytes.
-    fn with(self, asked: Budget, ceiling: Option<u64>) -> Limits {
+    /// `asked`, each option left out taken from these defaults, with at most `most` bytes.
+    fn with(self, asked: Budget, most: u64) -> Limits {
         Limits {
-            bytes: asked.bytes.unwrap_or(self.bytes).min(ceiling.unwrap_or(u64::MAX)),
+            bytes: asked.bytes.unwrap_or(self.bytes).min(most),
             upload_per_frame: asked.upload_per_frame.unwrap_or(self.upload_per_frame),
             tiles: asked.tiles.unwrap_or(self.tiles),
             draw_per_frame: asked.draw_per_frame.unwrap_or(self.draw_per_frame),
@@ -491,6 +495,7 @@ impl Gpu {
             ..Default::default()
         });
         let defaults = Limits::of(&device);
+        let bindable = bindable(&device);
         let budget = defaults;
         let counters = Arc::new(Counters::default());
         let queue = Queue::new(queue, counters.clone());
@@ -519,6 +524,7 @@ impl Gpu {
                 host: None,
                 asked: Budget::default(),
                 defaults,
+                bindable,
                 ceiling: None,
                 budget,
                 ledger: Ledger::default(),
@@ -601,13 +607,15 @@ impl Gpu {
     pub fn set_budget(&self, budget: Budget) {
         let mut inner = self.0.lock();
         inner.asked = budget;
-        inner.budget = inner.defaults.with(budget, inner.ceiling);
+        let most = inner.ceiling.map_or(inner.bindable, |ceiling| ceiling.min(inner.bindable));
+        inner.budget = inner.defaults.with(budget, most);
         let bytes = inner.budget.bytes;
         inner.arena.set_limit(&self.0.device, bytes);
     }
 
     /// How much memory latkit uses: the budget set, each option it left out at its default, and
-    /// its bytes lowered to what a device gave if it had no memory for more. Every option is set.
+    /// its bytes within what the device binds, lowered to what a device gave if it had no memory
+    /// for more. Every option is set.
     pub fn budget(&self) -> Budget {
         let limits = self.0.lock().budget;
         Budget {

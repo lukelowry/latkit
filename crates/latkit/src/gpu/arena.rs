@@ -917,8 +917,7 @@ impl Arena {
 /// Chunks in a pool of at most `bytes`, within what the device can bind, and at least
 /// `INITIAL_CHUNKS`.
 fn limit_of(device: &wgpu::Device, bytes: u64) -> u32 {
-    let limits = device.limits();
-    let bytes = bytes.min(u64::from(super::words::LAYER_WORDS) * u64::from(limits.max_texture_array_layers) * 4);
+    let bytes = bytes.min(super::bindable(device));
     ((bytes / CHUNK_BYTES).min(u64::from(u32::MAX / CHUNK_WORDS)) as u32).max(INITIAL_CHUNKS)
 }
 
