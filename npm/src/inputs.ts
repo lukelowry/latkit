@@ -102,7 +102,7 @@ export interface Bitmap {
 
 /**
  * How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside
- * it for the tiles they fetched.
+ * it for the tiles they fetched. Each option left out takes its default.
  */
 export interface Budget {
   /**
@@ -113,14 +113,14 @@ export interface Budget {
    * recording that forgets its oldest frames keeps only what it holds. Defaults to half the device's
    * addressable word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never
    * shrinks, so set the budget before drawing data. A device without the memory to grow the pool
-   * further lowers the budget to the pool's size.
+   * further uses no more than it gave, and so does the device views move to after it.
    */
-  bytes: number;
+  bytes?: number;
   /**
    * The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
    * MiB.
    */
-  uploadPerFrame: number;
+  uploadPerFrame?: number;
   /**
    * Memory in bytes for the tiles fetched from every `Tiles` source the views draw, and the rows
    * decoded from them. Tiles a view draws always stay. Past this, the tiles no view draws are

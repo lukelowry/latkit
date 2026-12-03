@@ -677,10 +677,10 @@ Sort direction. Rows where the key has no value sort last in either direction.
 `interface Budget`
 
 How much memory latkit keeps for a [`Gpu`](#gpu)'s views: on the GPU for the data they draw, and beside
-it for the tiles they fetched.
+it for the tiles they fetched. Each option left out takes its default.
 
 {#budget-bytes .member}
-**`bytes`**`: number` [¶](#budget-bytes){.headerlink}
+**`bytes`**`?: number` [¶](#budget-bytes){.headerlink}
 : GPU memory in bytes for the data all views of the [`Gpu`](#gpu) draw: its pages and each view's per-row
   state. A table too large for a view's share draws as a paged table, with only the pages the
   camera needs, so it always fits. Pages no view draws stay cached in the rest of the budget, and
@@ -688,10 +688,10 @@ it for the tiles they fetched.
   recording that forgets its oldest frames keeps only what it holds. Defaults to half the device's
   addressable word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never
   shrinks, so set the budget before drawing data. A device without the memory to grow the pool
-  further lowers the budget to the pool's size.
+  further uses no more than it gave, and so does the device views move to after it.
 
 {#budget-uploadperframe .member}
-**`uploadPerFrame`**`: number` [¶](#budget-uploadperframe){.headerlink}
+**`uploadPerFrame`**`?: number` [¶](#budget-uploadperframe){.headerlink}
 : The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
   MiB.
 

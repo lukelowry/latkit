@@ -8,5 +8,5 @@ A `TileWriter` records a live feed: its views draw each batch as it arrives, and
 - Added: `TileWriter.resume(name, store)` opens a recording again from its last checkpoint.
 - Added: `Tiles.live(name, url)` opens a recording's `live.json` elsewhere, and its `apply(update)` takes the feed's batches and publications.
 - Added: in Rust, `Recording`, and `Tiles::live`.
-- Changed: `tiles.refresh()` on time tiles starts over when the index changed, and otherwise fetches again only the files that failed.
+- Changed: `tiles.refresh()` on time tiles starts over when the index changed, and otherwise fetches again only the files that failed. An archive that grows as it is recorded is read with `Tiles.live`: refreshing a `frames.json` that grew fetches every span again.
 - Removed: `new TileWriter(base)`, its `apply` and `flush`, and in Rust `TileWriter`. Record with `TileWriter.create`, or write a whole dataset with `Snapshot::to_tiles` or `latkit tile`.

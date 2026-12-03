@@ -981,7 +981,7 @@ fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
 #[test]
 fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { draw_per_frame: 64, ..gpu.budget() });
+    gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
     let rows = 4_u32;
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");

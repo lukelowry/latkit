@@ -2,9 +2,11 @@
 
 ## Schema
 
-Run `latkit schema` to print the schema used for both JSON validation and the npm types.
-Inputs such as `Scene`, `Data`, and `Patch` appear under `$defs`. Results such as `Stats`,
-`Description`, and `Failure` appear under `outputs`.
+Run `latkit schema` to print the schema used for both JSON validation and the npm types. The npm
+package ships the same file as `latkit/schema.json`, for editors and JSON Schema validators.
+Inputs such as `Scene`, `Data`, and `Patch` appear under `$defs`, so a scene file validates
+against `latkit/schema.json#/$defs/Scene`. Results such as `Stats`, `Description`, and `Failure`
+appear under `outputs`.
 
 (json)=
 

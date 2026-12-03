@@ -339,7 +339,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     assert!(view.stats().tiles > 0 && fetches() == asked, "drawn again without a fetch");
     // Tiles no view draws go once they are over the budget, and are fetched when next shown.
     view.set_sources::<Source>([]).expect("no sources");
-    gpu.set_budget(latkit::Budget { tiles: 0, ..gpu.budget() });
+    gpu.set_budget(latkit::Budget { tiles: Some(0), ..gpu.budget() });
     frame(&gpu, &mut view);
     view.set_sources([&tiles]).expect("a source");
     frame(&gpu, &mut view);

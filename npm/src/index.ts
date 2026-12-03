@@ -53,8 +53,8 @@ export {
   type Values,
 } from './patch.js';
 export * from './scene.js';
-export { colormapCss, colormaps } from './colormap.js';
-export { Gpu } from './gpu.js';
+export { colormapCss, colormaps, type ColormapCssOptions } from './colormap.js';
+export { Gpu, type GpuOptions } from './gpu.js';
 export { Playhead } from './playhead.js';
 export {
   View,

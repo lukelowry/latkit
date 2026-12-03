@@ -363,7 +363,7 @@ fn a_frame_waiting_for_pages_packs_nothing_again() {
     frame(&gpu, &mut view);
     assert_eq!(errors(&mut view), []);
     // Pages upload a few at a time, so the area the camera moves to waits for them.
-    gpu.set_budget(Budget { upload_per_frame: 16 << 10, ..budget });
+    gpu.set_budget(Budget { upload_per_frame: Some(16 << 10), ..budget });
     view.set_camera(Camera::Map { center: [80.0, 60.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     let before = gpu.work();
     common::step(&gpu, &mut view);
@@ -577,7 +577,7 @@ fn a_kept_edge_draws_between_its_endpoints() {
     let Some(gpu) = gpu() else { return };
     let budget = gpu.budget();
     // So small a budget that only the coarsest edges draw.
-    gpu.set_budget(Budget { bytes: 8 << 20, ..budget });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), ..budget });
     let scene = Scene::new(plane())
         .theme(plain_theme())
         .ease(std::time::Duration::ZERO)
@@ -742,7 +742,7 @@ fn paged_edges_draw_with_their_endpoints() {
 #[test]
 fn a_tiny_budget_never_fails() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { bytes: 8 << 20, upload_per_frame: 32 << 20, ..gpu.budget() });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     let n = 200_000_u32;
     let data = Data::new("points");
     data.apply(
@@ -773,7 +773,7 @@ fn a_tiny_budget_never_fails() {
 #[test]
 fn a_first_look_stays_within_budget_while_pyramids_are_computed() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { bytes: 8 << 20, upload_per_frame: 4 << 20, ..gpu.budget() });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(4 << 20), ..gpu.budget() });
     gpu.set_host(Threads);
     let scene = Scene::new(plane())
         .theme(plain_theme())
@@ -833,7 +833,7 @@ fn far_apart(far: impl Fn(u32, u64) -> u64) -> Data {
 #[test]
 fn edges_ending_far_apart_make_their_endpoints_kept_rows() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { bytes: 8 << 20, upload_per_frame: 32 << 20, ..gpu.budget() });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Each edge joins a vertex to a far one. Even the fewest edges drawn end in every vertex page,
     // more pages than the budget allows, so their endpoints become kept rows.
     let data = far_apart(|_, random| random % 250_000);
@@ -865,7 +865,7 @@ fn edges_ending_far_apart_make_their_endpoints_kept_rows() {
 #[test]
 fn edges_ending_far_apart_draw_between_their_ends() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { bytes: 8 << 20, upload_per_frame: 32 << 20, ..gpu.budget() });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Each edge runs along its row to a far vertex in the same row, so every edge is horizontal. An
     // edge whose endpoint resolved to the wrong vertex would slant across the gaps between rows.
     let data = far_apart(|i, random| u64::from(i - i % 500) + random % 500);
@@ -908,7 +908,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
 #[test]
 fn traces_too_large_for_the_budget_thin_in_time() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { bytes: 8 << 20, upload_per_frame: 32 << 20, ..gpu.budget() });
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
     // Every frame of every row would take 12 MB, over the budget, so the traces draw coarser.
     let (rows, frames) = (20_000_usize, 150_u32);
     let mut patch = Patch::new().set(Table::new("Signal", Ids::count(rows as u32)));

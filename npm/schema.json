@@ -4548,7 +4548,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further lowers the budget to the pool's size."
+          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further uses no more than it gave, and so does\nthe device views move to after it."
         },
         "uploadPerFrame": {
           "type": "integer",
@@ -4566,14 +4566,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A plot draws only the columns that changed,\nso this bounds the frames that draw every column again: after a zoom, a new value range, a\nresize, or a restyle. Past it, a plot shows the traces it has, stretched to the new range,\nand draws the newest columns first over the next frames. A frame drawn for a picture or a\nvideo always draws them whole. Defaults to 250,000."
         }
       },
-      "required": [
-        "bytes",
-        "uploadPerFrame"
-      ],
-      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
+      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched. Each option left out takes its default."
     },
     "Shot": {
       "type": "object",
@@ -5986,7 +5982,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further lowers the budget to the pool's size."
+          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further uses no more than it gave, and so does\nthe device views move to after it."
         },
         "uploadPerFrame": {
           "type": "integer",
@@ -6004,16 +6000,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A plot draws only the columns that changed,\nso this bounds the frames that draw every column again: after a zoom, a new value range, a\nresize, or a restyle. Past it, a plot shows the traces it has, stretched to the new range,\nand draws the newest columns first over the next frames. A frame drawn for a picture or a\nvideo always draws them whole. Defaults to 250,000."
         }
       },
-      "required": [
-        "bytes",
-        "uploadPerFrame",
-        "tiles",
-        "drawPerFrame"
-      ],
-      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
+      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched. Each option left out takes its default."
     },
     "Value": {
       "description": "A value read from a dataset: a number (`null` when not finite), boolean, or text; a geometry as nested `[x, y]` points; a reference as the id of the row it names.",

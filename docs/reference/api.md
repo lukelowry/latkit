@@ -1016,11 +1016,11 @@ away.
 ### `colormapCss()`
 
 {.signature}
-`function colormapCss(map:` [`Colormap`](#colormap)`, direction?: string): string`
+`function colormapCss(map:` [`Colormap`](#colormap)`, { direction, background, contrast }?:` [`ColormapCssOptions`](#colormapcssoptions)`): string`
 
-Returns a CSS `linear-gradient(...)` with the colors the GPU draws for `map`, a catalog name or a
-custom colormap. `direction` is the CSS gradient direction and defaults to `'to right'`. A
-categorical map gives one solid band per category.
+Returns a CSS `linear-gradient(...)` with the colors a view draws for `map`, a catalog name or a
+custom colormap. Give the `background` and `contrast` of the view's theme, and the gradient
+shows the colors the view draws with them. A categorical map gives one solid band per category.
 
 (colormaps)=
 
@@ -1031,6 +1031,28 @@ categorical map gives one solid band per category.
 
 Returns the catalog's colormaps in order, each with its name, its label such as `'Red / Blue'`,
 its kind, and its colors as a custom colormap takes them. Needs no WebAssembly.
+
+(colormapcssoptions)=
+
+### `ColormapCssOptions`
+
+{.signature}
+`interface ColormapCssOptions`
+
+Options for [`colormapCss()`](#colormapcss).
+
+{#colormapcssoptions-direction .member}
+**`direction`**`?: string` [¶](#colormapcssoptions-direction){.headerlink}
+: The CSS gradient direction. Defaults to `'to right'`.
+
+{#colormapcssoptions-background .member}
+**`background`**`?:` [`Color`](#color) [¶](#colormapcssoptions-background){.headerlink}
+: The background the colors keep their contrast with. Defaults to the dark theme's.
+
+{#colormapcssoptions-contrast .member}
+**`contrast`**`?: number` [¶](#colormapcssoptions-contrast){.headerlink}
+: The least contrast ratio with `background` the colors keep, as a theme's `contrast` sets it.
+  Defaults to 1, which changes no color.
 
 (units-function)=
 
@@ -1492,9 +1514,11 @@ its views and frame listeners. Other GPUs and datasets stay usable.
   to what the old one gave.
 
 {#gpu-budget .member}
-**`budget`**`:` [`Budget`](#budget) [¶](#gpu-budget){.headerlink}
-: The GPU memory budget for data, shared by every view on this GPU. See [`Budget`](#budget). Defaults
-  to half the device's addressable word-texture capacity, at most 1 GiB, with 32 MiB uploaded per frame.
+**`budget`**`: Required<`[`Budget`](#budget)`>` [¶](#gpu-budget){.headerlink}
+: How much memory this GPU's views use, every option set: the budget set, each option it left out
+  at its default, and its bytes lowered to what a device gave if it had no memory for more. Set
+  it to ask for another: each option left out takes its default. A device views move to after
+  this one is lost takes the same. See [`Budget`](#budget).
 
 {#gpu-work .member}
 `readonly` **`work`**`:` [`Work`](#work) [¶](#gpu-work){.headerlink}
@@ -1514,18 +1538,19 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 ```
 
 {#gpu-create .member}
-`static` **`create`**`(wait?:` [`Wait`](#wait)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
-: Requests a WebGL2 device. The first call takes the device [`load()`](#load) requested. Create one before
-  any view to set its `budget` first, or create another for views that should not share memory
-  with the rest. Loading and the request wait within `wait`. Rejects with an `unsupported` error
-  when the browser has no WebGL2 device.
+`static` **`create`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
+: Requests a WebGL2 device, with `budget` set before any view draws. The first call takes the
+  device [`load()`](#load) requested. Create another for views that should not share memory with the
+  rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
+  the browser has no WebGL2 device.
 
 {#gpu-shared .member}
-`static` **`shared`**`(wait?:` [`Wait`](#wait)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
+`static` **`shared`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
 : Resolves to the GPU that views draw with unless given another, requesting it if there is none
   or it is lost for good. Concurrent calls share one request, and an app that asks here for the
-  GPU its views use needs no copy of its own to keep. Waits within `wait`, and rejects as
-  [`Gpu.create()`](#gpu-create) does.
+  GPU its views use needs no copy of its own to keep. Given a `budget`, sets it: ask with it
+  before any view draws, since the memory for data never shrinks. Waits within `signal`, and
+  rejects as [`Gpu.create()`](#gpu-create) does.
 
   ```ts
   const gpu = await Gpu.shared();
@@ -1562,6 +1587,19 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 : Resolves when work a view waits on arrives after this call (a readback, a pipeline compile, a
   job, a label text, or a fetch), or when a view requests a frame. A harness that steps frames
   awaits it to know when to step again.
+
+(gpuoptions)=
+
+### `GpuOptions`
+
+{.signature}
+`interface GpuOptions extends` [`Wait`](#wait)
+
+Options for [`Gpu.create()`](#gpu-create) and [`Gpu.shared()`](#gpu-shared).
+
+{#gpuoptions-budget .member}
+**`budget`**`?:` [`Budget`](#budget) [¶](#gpuoptions-budget){.headerlink}
+: The budget the GPU's views use, set before any of them draws. See [`Gpu.budget`](#gpu-budget).
 
 (playhead)=
 
@@ -1616,7 +1654,8 @@ playhead.play(); // one axis unit per second
 
 {#playhead-playing .member}
 `readonly` **`playing`**`: boolean` [¶](#playhead-playing){.headerlink}
-: Whether it is moving. A live playhead that reached the end of its span waits there.
+: Whether it is moving. A live playhead that reached the end of its span waits there, not
+  playing, until the span grows. `on('playing')` tells each change.
 
 {#playhead-live .member}
 **`live`**`: boolean` [¶](#playhead-live){.headerlink}
@@ -1658,6 +1697,11 @@ playhead.play(); // one axis unit per second
 **`on`**`(type: 'at', listener: (at: number) => void): () => void` [¶](#playhead-on){.headerlink}
 : Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
   and whenever it is set or scrubbed. Returns a function that stops it.
+
+{.member}
+**`on`**`(type: 'playing', listener: (playing: boolean) => void): () => void`
+: Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
+  a live playhead waits there for more. Returns a function that stops it.
 
 (view)=
 
@@ -1843,6 +1887,12 @@ const view = await View.create(canvas, {
   its background. A fit frames the earth at most at zoom 16, which is also where it frames a
   single point. Resolves to the camera it framed, or to
   `null` when a camera move or another fit replaces it.
+
+{#view-framed .member}
+**`framed`**`(wait?:` [`Wait`](#wait)`): Promise<`[`Camera`](#camera) `| null>` [¶](#view-framed){.headerlink}
+: Resolves once the fit due applies, to the camera it framed: a view given no camera fits once
+  on its own, and shows only its background until then. Resolves to `null` when no fit is due,
+  or a camera move or another fit replaces it.
 
 {#view-fly .member}
 **`fly`**`(camera: Partial<`[`Camera`](#camera)`>, seconds?: number): void` [¶](#view-fly){.headerlink}

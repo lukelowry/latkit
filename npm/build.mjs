@@ -64,6 +64,7 @@ if (mode === 'prepare') {
   fs.copyFileSync(path.join(root, 'npm/tsconfig.json'), path.join(stage, 'tsconfig.json'));
   fs.copyFileSync(path.join(root, 'LICENSE'), path.join(stage, 'LICENSE'));
   fs.copyFileSync(path.join(root, 'npm/README.md'), path.join(stage, 'README.md'));
+  fs.copyFileSync(path.join(root, 'npm/schema.json'), path.join(stage, 'schema.json'));
   fs.copyFileSync(
     path.join(root, 'crates/latkit/colormaps/NOTICES.md'),
     path.join(stage, 'NOTICES.md'),

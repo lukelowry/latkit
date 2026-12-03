@@ -56,6 +56,7 @@ impl Drop for Listener {
 
 type FrameListener = Rc<RefCell<dyn FnMut(f64)>>;
 type EventListener = Rc<RefCell<dyn FnMut(&[Event])>>;
+type PlayheadListener = Rc<RefCell<dyn FnMut(PlayheadEvent)>>;
 
 /// The animation frames of one `Gpu`. Each frame runs the listeners, then draws every canvas that
 /// needs a frame, then dispatches each view's events.
@@ -467,6 +468,15 @@ const MOST_PLAYED: f64 = 0.25;
 #[derive(Clone)]
 pub struct Playhead(Rc<RefCell<Moving>>);
 
+/// A change to a [`Playhead`], as its listeners hear it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayheadEvent {
+    /// It moved to this coordinate.
+    At(f64),
+    /// It started or stopped playing.
+    Playing(bool),
+}
+
 struct Moving {
     at: f64,
     /// Axis units per second while it plays. Negative plays backward.
@@ -481,8 +491,12 @@ struct Moving {
     /// The animation frame time it last played at, in seconds. `None` until it plays a frame.
     played: Option<f64>,
     followers: Vec<Weak<RefCell<Held>>>,
-    listeners: Vec<(u64, FrameListener)>,
+    listeners: Vec<(u64, PlayheadListener)>,
     next: u64,
+    /// Events not yet told, while its listeners hear an earlier one.
+    untold: Vec<PlayheadEvent>,
+    /// Whether its listeners are hearing an event.
+    telling: bool,
 }
 
 impl Playhead {
@@ -500,6 +514,8 @@ impl Playhead {
             followers: Vec::new(),
             listeners: Vec::new(),
             next: 0,
+            untold: Vec::new(),
+            telling: false,
         })))
     }
 
@@ -565,9 +581,9 @@ impl Playhead {
 
     /// Stops playing along the end of its span, if it was.
     fn leave_live(&self) {
-        let mut moving = self.0.borrow_mut();
-        if moving.live.take().is_some() {
-            moving.playing = false;
+        let left = self.0.borrow_mut().live.take().is_some();
+        if left {
+            self.set_playing(false);
         }
     }
 
@@ -575,13 +591,21 @@ impl Playhead {
     fn wake(&self) {
         let followers = {
             let mut moving = self.0.borrow_mut();
-            moving.playing = true;
             moving.played = None;
             moving.followers.clone()
         };
         for held in followers.iter().filter_map(Weak::upgrade) {
             let frames = held.borrow().frames.clone();
             schedule(&frames);
+        }
+        self.set_playing(true);
+    }
+
+    /// Starts or stops it playing, telling its listeners of a change.
+    fn set_playing(&self, playing: bool) {
+        let changed = std::mem::replace(&mut self.0.borrow_mut().playing, playing) != playing;
+        if changed {
+            self.tell(PlayheadEvent::Playing(playing));
         }
     }
 
@@ -606,7 +630,7 @@ impl Playhead {
     /// Stops it where it is, live or not.
     pub fn pause(&self) {
         self.leave_live();
-        self.0.borrow_mut().playing = false;
+        self.set_playing(false);
     }
 
     /// The coordinates it stays between, lowest first, if any.
@@ -643,9 +667,11 @@ impl Playhead {
         self.0.borrow_mut().looping = looping;
     }
 
-    /// Calls `listener` with the coordinate whenever it moves: at most once per animation frame
-    /// while it plays, and on each seek. Stops when the returned [`Listener`] is dropped.
-    pub fn on(&self, listener: impl FnMut(f64) + 'static) -> Listener {
+    /// Calls `listener` whenever it moves, at most once per animation frame while it plays and on
+    /// each seek, and whenever it starts or stops playing, as when it reaches the end of its span.
+    /// Events that a listener causes, such as by seeking, reach every listener after the event it
+    /// hears. Stops when the returned [`Listener`] is dropped.
+    pub fn on(&self, listener: impl FnMut(PlayheadEvent) + 'static) -> Listener {
         let id = {
             let mut moving = self.0.borrow_mut();
             moving.next += 1;
@@ -664,7 +690,7 @@ impl Playhead {
     /// Plays to animation frame time `now`, in seconds. However many `Gpu`s draw its followers, it
     /// moves once per frame.
     fn play_to(&self, now: f64) {
-        {
+        let (moved, playing) = {
             let mut held = self.0.borrow_mut();
             let moving = &mut *held;
             if !moving.playing {
@@ -672,39 +698,39 @@ impl Playhead {
             }
             let step = moving.played.map_or(0.0, |played| (now - played).clamp(0.0, MOST_PLAYED));
             moving.played = Some(now);
-            let at = if let Some(live) = &mut moving.live {
+            let (at, playing) = if let Some(live) = &mut moving.live {
                 // Live, it plays along the end of its span, and waits there, or until the rate is
                 // known, for the span to grow.
-                let Some([low, high]) = moving.span else {
-                    moving.playing = false;
-                    return;
-                };
-                live.heard(high, now);
-                let at = live.next(moving.at, high, step).max(low);
-                moving.playing = at < high && live.rate() > 0.0;
-                at
-            } else {
-                if step == 0.0 {
-                    return;
+                match moving.span {
+                    None => (moving.at, false),
+                    Some([low, high]) => {
+                        live.heard(high, now);
+                        let at = live.next(moving.at, high, step).max(low);
+                        (at, at < high && live.rate() > 0.0)
+                    }
                 }
+            } else {
                 let mut at = moving.at + moving.rate * step;
+                let mut playing = true;
                 if let Some([low, high]) = moving.span {
                     if moving.looping && high > low {
                         at = low + (at - low).rem_euclid(high - low);
                     } else {
                         at = at.clamp(low, high);
                         // It stops at the end it plays toward.
-                        moving.playing = !((moving.rate > 0.0 && at >= high) || (moving.rate < 0.0 && at <= low));
+                        playing = !((moving.rate > 0.0 && at >= high) || (moving.rate < 0.0 && at <= low));
                     }
                 }
-                at
+                (at, playing)
             };
-            if at.to_bits() == moving.at.to_bits() {
-                return;
-            }
+            let moved = at.to_bits() != moving.at.to_bits();
             moving.at = at;
+            (moved, playing)
+        };
+        if moved {
+            self.moved();
         }
-        self.moved();
+        self.set_playing(playing);
     }
 
     /// Shows its coordinate in every view that follows it, then tells its listeners.
@@ -717,10 +743,35 @@ impl Playhead {
         for held in followers.iter().filter_map(Weak::upgrade) {
             PageView(held).with(|view| view.set_at(at));
         }
-        let listeners = self.0.borrow().listeners.clone();
-        for (id, listener) in &listeners {
-            if self.0.borrow().listeners.iter().any(|(i, _)| i == id) {
-                (listener.borrow_mut())(at);
+        self.tell(PlayheadEvent::At(at));
+    }
+
+    /// Tells its listeners of `event`. One that comes while they hear another waits for them, so each
+    /// listener hears every event once, in order.
+    fn tell(&self, event: PlayheadEvent) {
+        {
+            let mut moving = self.0.borrow_mut();
+            moving.untold.push(event);
+            if std::mem::replace(&mut moving.telling, true) {
+                return;
+            }
+        }
+        let mut next = 0;
+        loop {
+            let (event, listeners) = {
+                let mut moving = self.0.borrow_mut();
+                let Some(&event) = moving.untold.get(next) else {
+                    moving.untold.clear();
+                    moving.telling = false;
+                    return;
+                };
+                (event, moving.listeners.clone())
+            };
+            next += 1;
+            for (id, listener) in &listeners {
+                if self.0.borrow().listeners.iter().any(|(i, _)| i == id) {
+                    (listener.borrow_mut())(event);
+                }
             }
         }
     }

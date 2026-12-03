@@ -105,5 +105,6 @@ fn a_moved_view_tells_its_failures_and_errors_only_when_they_change() {
 #[test]
 fn the_default_budget_stays_within_a_gibibyte() {
     let Some(gpu) = gpu() else { return };
-    assert!(gpu.budget().bytes <= 1 << 30, "{} bytes", gpu.budget().bytes);
+    let bytes = gpu.budget().bytes.expect("every option is set");
+    assert!(bytes <= 1 << 30, "{bytes} bytes");
 }

@@ -274,9 +274,10 @@ impl Colormap {
     }
 
     /// This colormap with each color made lighter or darker, keeping its hue, until its contrast
-    /// ratio with `background` is at least `ratio`, as WCAG measures it. Unchanged for a ratio of 1
-    /// or less.
-    pub(crate) fn legible(&self, background: Color, ratio: f32) -> Colormap {
+    /// ratio with `background` is at least `ratio`, as WCAG measures it: the colors a view draws it
+    /// in with a theme of that background and `contrast`. Unchanged for a ratio of 1 or less.
+    #[must_use]
+    pub fn legible(&self, background: Color, ratio: f32) -> Colormap {
         if ratio <= 1.0 {
             return self.clone();
         }

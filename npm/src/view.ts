@@ -421,6 +421,16 @@ export class View extends Handle {
   }
 
   /**
+   * Resolves once the fit due applies, to the camera it framed: a view given no camera fits once
+   * on its own, and shows only its background until then. Resolves to `null` when no fit is due,
+   * or a camera move or another fit replaces it.
+   */
+  framed(wait: Wait = {}): Promise<Camera | null> {
+    const framed = waited<string>(view(this).framed(), due(wait), 'fitting');
+    return framed.then((json) => JSON.parse(json) as Camera | null);
+  }
+
+  /**
    * Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
    * replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
    * moves at once. The camera stays within its limits, as {@link View.camera} describes. A camera

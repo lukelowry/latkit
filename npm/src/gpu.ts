@@ -18,6 +18,12 @@ import { firstDevice, load } from './load.js';
 import type { Work } from './outputs.js';
 import type { View } from './view.js';
 
+/** Options for {@link Gpu.create} and {@link Gpu.shared}. */
+export interface GpuOptions extends Wait {
+  /** The budget the GPU's views use, set before any of them draws. See {@link Gpu.budget}. */
+  budget?: Budget;
+}
+
 /**
  * A WebGL2 device that views draw with. Views on one `Gpu` share its memory and draw together in
  * each animation frame, so linked views always show the same moment. Views use the first `Gpu`
@@ -46,15 +52,16 @@ export class Gpu extends Handle {
   }
 
   /**
-   * Requests a WebGL2 device. The first call takes the device `load()` requested. Create one before
-   * any view to set its `budget` first, or create another for views that should not share memory
-   * with the rest. Loading and the request wait within `wait`. Rejects with an `unsupported` error
-   * when the browser has no WebGL2 device.
+   * Requests a WebGL2 device, with `budget` set before any view draws. The first call takes the
+   * device `load()` requested. Create another for views that should not share memory with the
+   * rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
+   * the browser has no WebGL2 device.
    */
-  static async create(wait: Wait = {}): Promise<Gpu> {
-    const until = due(wait);
+  static async create(options: GpuOptions = {}): Promise<Gpu> {
+    const until = due(options);
     await waited(load(), until, 'loading latkit');
     const gpu = new Gpu(await requested(firstDevice() ?? wasm().Gpu.create(), until));
+    if (options.budget) gpu.budget = options.budget;
     if (!Gpu.#shared || Gpu.#shared.lost) Gpu.#shared = gpu;
     return gpu;
   }
@@ -62,22 +69,26 @@ export class Gpu extends Handle {
   /**
    * Resolves to the GPU that views draw with unless given another, requesting it if there is none
    * or it is lost for good. Concurrent calls share one request, and an app that asks here for the
-   * GPU its views use needs no copy of its own to keep. Waits within `wait`, and rejects as
-   * {@link Gpu.create} does.
+   * GPU its views use needs no copy of its own to keep. Given a `budget`, sets it: ask with it
+   * before any view draws, since the memory for data never shrinks. Waits within `signal`, and
+   * rejects as {@link Gpu.create} does.
    *
    * ```ts
    * const gpu = await Gpu.shared();
    * gpu.on('frame', (now) => tick(now));
    * ```
    */
-  static shared(wait: Wait = {}): Promise<Gpu> {
+  static shared(options: GpuOptions = {}): Promise<Gpu> {
     const shared = Gpu.#shared;
     // The GPU there is waits like one requested, so an aborted signal rejects either way.
     const gpu =
       shared && !shared.lost
         ? Promise.resolve(shared)
         : (Gpu.#creating ??= Gpu.create().finally(() => (Gpu.#creating = undefined)));
-    return waited(gpu, due(wait), 'requesting a GPU');
+    const budgeted = options.budget
+      ? gpu.then((gpu) => ((gpu.budget = options.budget!), gpu))
+      : gpu;
+    return waited(budgeted, due(options), 'requesting a GPU');
   }
 
   /**
@@ -124,7 +135,7 @@ export class Gpu extends Handle {
 
   async #recover(): Promise<void> {
     const bound = await replacement();
-    bound.setBudget(device(this).budget);
+    bound.adoptBudget(device(this));
     this.#before = this.work;
     for (const view of this.#views) view.moved(bound);
     for (const canvas of this.#canvases.values()) canvas.moved(bound);
@@ -136,11 +147,13 @@ export class Gpu extends Handle {
   }
 
   /**
-   * The GPU memory budget for data, shared by every view on this GPU. See {@link Budget}. Defaults
-   * to half the device's addressable word-texture capacity, at most 1 GiB, with 32 MiB uploaded per frame.
+   * How much memory this GPU's views use, every option set: the budget set, each option it left out
+   * at its default, and its bytes lowered to what a device gave if it had no memory for more. Set
+   * it to ask for another: each option left out takes its default. A device views move to after
+   * this one is lost takes the same. See {@link Budget}.
    */
-  get budget(): Budget {
-    return JSON.parse(device(this).budget) as Budget;
+  get budget(): Required<Budget> {
+    return JSON.parse(device(this).budget) as Required<Budget>;
   }
 
   set budget(budget: Budget) {
