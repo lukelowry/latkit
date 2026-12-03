@@ -1,5 +1,44 @@
 # latkit
 
+## 0.15.0
+
+### Minor Changes
+
+- 2b84bbf: A `TileWriter` records a live feed: its views draw each batch as it arrives, and each span the batches complete is archived in the background, which frees its memory.
+
+  - Added: `TileWriter.create(base, { fields, store })`. `append(patch)` resolves once views can draw the batch, with the numbered batch for readers elsewhere. It waits for the archive only past `maxPendingBytes`. `on('published')` announces archived spans, and `on('error')` archiving that failed, which the next append tries again. `checkpoint()` writes a checkpoint new readers open, and `finish()` writes the `frames.json` of the whole recording.
+  - Added: `TileWriter.resume(name, store)` opens a recording again from its last checkpoint, with the `maxPendingBytes` it was created with. A recording whose `finish()` began ends where it began.
+  - Added: `Tiles.live(name, url)` opens a recording's `live.json` elsewhere, and its `apply(update)` takes the feed's batches and publications.
+  - Added: in Rust, `Recording`, and `Tiles::live`.
+  - Changed: `tiles.refresh()` on time tiles starts over when the index changed, and otherwise fetches again only the files that failed. An archive that grows as it is recorded is read with `Tiles.live`: refreshing a `frames.json` that grew fetches every span again.
+  - Removed: `new TileWriter(base)`, its `apply` and `flush`, and in Rust `TileWriter`. Record with `TileWriter.create`, or write a whole dataset with `Snapshot::to_tiles` or `latkit tile`.
+
+- 2b84bbf: A mark takes a `theme`: the scene's, with options changed for that mark alone.
+
+  - Added: `theme` on every mark. In JSON its options change the scene's theme, or the base theme they name. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`, `missing`, and `contrast`. `{ areas: 'land', theme: { focus: { dim: 1 } } }` keeps a map's land at full opacity while rows elsewhere are selected. A group that applies to the whole view (`background`, `grid`, `padding`, `earth`, or `plot`) on a mark is left out and listed in the view's `failures`. A theme a mark can't read leaves it the scene's, as a scene's leaves the default.
+  - Changed: focus glows and dimming, comets, parallel edges, dashes, and label halos follow each mark's theme, where the scene's theme set them for every mark.
+  - Rust: `Vertices::theme`, `Edges::theme`, `Lines::theme`, and `Areas::theme` take a whole `Theme`.
+
+- 2b84bbf: Budgets set only the options they name, legends match the colors marks draw, and pages hear when a view first frames its data and when a playhead stops.
+
+  - Changed: setting `gpu.budget` changes only the options it names. Each option left out takes its default, where before it had to name `bytes` and `uploadPerFrame`. The getter returns every option as the `Gpu` uses it, with `bytes` lowered when a device had no memory for more, and the device views move to after a loss keeps both.
+  - Added: `Gpu.create({ budget })` and `Gpu.shared({ budget })` set the budget before any view draws. They take `signal` as before.
+  - Changed: `colormapCss(map, { direction, background, contrast })` draws a colormap in the colors a view with that background and `contrast` draws it, so a legend matches the marks. `direction` moved into the options.
+  - Added: `view.framed()` resolves to the camera once the fit due applies, as when a view given no camera first frames its data.
+  - Added: `playhead.on('playing', listener)` hears a playhead start and stop, as when it reaches the end of its span. Events a listener causes, such as a seek, reach every listener after the one it hears.
+  - Fixed: a playhead listener keeps hearing it when the page drops the function `on` returns. It stopped once the browser collected garbage.
+  - Fixed: a view, playhead, or frame listener that throws leaves the listeners after it called, and its error reaches the page's error handlers. The error was lost, and the rest missed the event.
+  - Fixed: `Gpu.shared()` while the device is lost resolves once the GPU moved to a new device with its views. It made a second GPU, so views made meanwhile drew apart from the others.
+  - Added: `latkit/schema.json`, the JSON Schema of scenes and the other inputs. A scene file validates against `latkit/schema.json#/$defs/Scene`.
+  - Rust: `Budget` options are `Option<u64>`, `Gpu::adopt_budget` carries a budget to another `Gpu`, `Colormap::legible` is public, and `Playhead::on` hears a `PlayheadEvent`.
+
+### Patch Changes
+
+- 2b84bbf: A plot of time tiles draws a history's last frames, and draws again only what a span changes.
+
+  - Fixed: the frames past the last whole bucket of a history's coarsest level draw once their spans arrive. They could stay blank.
+  - Changed: time tiles draw again only the columns a span reaches as it arrives or leaves.
+
 ## 0.14.0
 
 ### Minor Changes
