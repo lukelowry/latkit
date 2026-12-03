@@ -3,7 +3,7 @@ import { Data } from 'latkit';
 import type { Picture } from './render.ts';
 
 export default function (): Picture {
-  const times = Array.from({ length: 241 }, (_, i) => i / 10);
+  const times = Float64Array.from({ length: 241 }, (_, i) => i / 10);
   const target = times.map((t) => (t < 3 ? 40 : t < 14 ? 80 : 55));
   const response: number[] = [target[0]!];
   for (let i = 1; i < times.length; i++) {

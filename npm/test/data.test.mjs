@@ -73,7 +73,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const frames = (start, n) =>
     new Patch('grid').append(
       'Bus',
-      Array.from({ length: n }, (_, i) => start + i),
+      Float64Array.from({ length: n }, (_, i) => start + i),
       { v: new Float32Array(n * 2).fill(start) },
     );
   writes.length = 0;
@@ -480,6 +480,35 @@ test('text offsets survive adjacent ASCII, Unicode, empty and missing bus names'
   grid.destroy();
 });
 
+test('typed coordinate subarrays encode one owned operation per append', () => {
+  const at = Float64Array.of(-99, 0.25, 1.5, 99).subarray(1, 3);
+  const v = Float32Array.of(-99, 10, 20, 99).subarray(1, 3);
+  const patch = new Patch().append('Bus', at, { v });
+  at.set([2, 3]);
+  v.set([30, 40]);
+  patch.append('Bus', at, { v });
+  at.fill(99);
+  v.fill(99);
+
+  const expected = new Patch()
+    .append('Bus', [0.25, 1.5], { v: Float32Array.of(10, 20) })
+    .extend(new Patch().append('Bus', [2, 3], { v: Float32Array.of(30, 40) }));
+  assert.deepEqual(patch.toBytes(), expected.toBytes());
+  const data = new Data('grid').replace('Bus', [7]).apply(patch);
+  for (const [t, value] of [
+    [0.25, 10],
+    [1.5, 20],
+    [2, 30],
+    [3, 40],
+  ])
+    assert.equal(data.get('Bus', 7, 'v', { at: t }), value);
+
+  data.append('Bus', new Float64Array(), { v: new Float32Array() });
+  data.append('Bus', Float64Array.of(4), { v: [50] }, { ids: [7] });
+  assert.equal(data.get('Bus', 7, 'v', { at: 4 }), 50);
+  data.destroy();
+});
+
 test('appended frames retain their values', () => {
   const frame = new Float32Array(2);
   const patch = new Patch().replace('Bus', [1, 2], { x: [1, 2] });
@@ -508,7 +537,11 @@ test('time tiles store runs of a sampled field with gaps between them', async ()
   const data = new Data('grid').apply(new Patch().replace('Bus', [1, 2], { x: [1, 2] }));
   data.apply(
     new Patch()
-      .frames('Bus', 'v', { first: 100, at: [100, 101], values: Float32Array.of(1, 2, 3, 4) })
+      .frames('Bus', 'v', {
+        first: 100,
+        at: Float64Array.of(0, 100, 101, 999).subarray(1, 3),
+        values: Float32Array.of(1, 2, 3, 4),
+      })
       .frames('Bus', 'v', { level: 1, first: 0, at: [0, 7], values: [0.5, 0.25, 1.5, 1.25] }),
   );
   assert.deepEqual(data.describe().span, [0, 101]);

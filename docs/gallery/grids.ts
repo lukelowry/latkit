@@ -42,7 +42,7 @@ export async function readCase(id: string): Promise<Case> {
     });
   if (c.simulation) {
     const { frames, dt, speeds } = c.simulation;
-    const times = Array.from({ length: frames }, (_, f) => f * dt);
+    const times = Float64Array.from({ length: frames }, (_, f) => f * dt);
     grid.axis('time', 's').append('Machine', times, { speed: speeds });
   }
   return { ...c, grid };

@@ -10,6 +10,9 @@ grid.append('Bus', [0, 1], { voltage: [1.02, 1.0, 0.98, 1.01, 0.99, 0.96] });
 view.at = 0.5;
 ```
 
+Pass a batch of timestamps as a `Float64Array` and its frame-major values in the same append.
+Each call writes one operation. You can refill both buffers as soon as the call returns.
+
 Use the sampled field `voltage` for the bus color or a plot trace. Marks interpolate between samples. Use `field('voltage').step()` to hold each value until the next sample. Use `grid.forget(t)` to discard older history as a stream grows.
 
 To play the axis, give views a `Playhead`. Views that follow one show the same coordinate in the
@@ -132,6 +135,13 @@ only when the entries not yet archived would pass `maxPendingBytes`. `finish()` 
 and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
 under the recording's directory, each path once with the same bytes, and must accept the same
 bytes written twice.
+
+For a browser store backed by the origin private file system (OPFS), resolve each write after
+`close()` commits it. Main-thread `createWritable()` shipped in
+[Safari 26](https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes).
+Check the store in the recording's browser context by writing, closing, replacing, and reading
+a temporary file. Earlier Safari versions can open the OPFS directory even when writable streams
+are unavailable.
 
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
 new name: the rows and fields of one never change.

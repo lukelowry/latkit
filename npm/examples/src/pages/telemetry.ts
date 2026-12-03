@@ -334,7 +334,7 @@ const monitors: Record<Chosen['monitor'], (c: Open) => Promise<void>> = {
     // Half a second of frames arrives at once. The timeline's playhead trails the end of the data
     // at the pace it arrives, so the plot moves as evenly as when a frame arrives at a time.
     const batch = RATE / 2;
-    const [times, values] = [new Array<number>(batch), new Float32Array(batch * s.n)];
+    const [times, values] = [new Float64Array(batch), new Float32Array(batch * s.n)];
     feed(c, made, 3 * WINDOW, (patch, t, frame) => {
       const k = (frame - 1) % batch;
       times[k] = t;
@@ -403,7 +403,7 @@ const monitors: Record<Chosen['monitor'], (c: Open) => Promise<void>> = {
     const made = await views(c, (table, chosen) => [traces(table, chosen)], { x: [0, span] });
     const { s, live, plot, map } = made;
     // The recording is written once, a second of frames to a patch.
-    const [times, values] = [new Array<number>(RATE), new Float32Array(RATE * s.n)];
+    const [times, values] = [new Float64Array(RATE), new Float32Array(RATE * s.n)];
     for (let second = 0; second < span; second++) {
       for (let k = 0; k < RATE; k++) {
         times[k] = second + (k + 1) / RATE;

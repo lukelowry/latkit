@@ -47,7 +47,7 @@ const name = Array.from(
   (_, i) => `${AREAS[i % AREAS.length]} ${Math.floor(i / AREAS.length) + 1}`,
 );
 const offset = Float32Array.from({ length: BUSES }, () => next() - 0.5);
-const at = Array.from({ length: DAY / EVERY }, (_, k) => k * EVERY);
+const at = Float64Array.from({ length: DAY / EVERY }, (_, k) => k * EVERY);
 const values = new Float32Array(at.length * BUSES);
 for (const [k, t] of at.entries()) {
   const swing = load(t);

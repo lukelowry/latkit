@@ -493,7 +493,7 @@ grid.set('Bus', [2], { kv: [69] }); // drawn the next frame
 : Applies [`Patch.remove()`](#patch-remove): removes the rows of `table` with `ids`.
 
 {#data-append .member}
-**`append`**`(table: string, at: number | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#data-append){.headerlink}
+**`append`**`(table: string, at: number | Float64Array | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#data-append){.headerlink}
 : Applies [`Patch.append()`](#patch-append): records frames of `table` at the axis coordinates `at`.
 
   {#data-append-ids .member}
@@ -890,12 +890,12 @@ const patch = new Patch('grid')
 : Removes the rows of `table` with `ids`.
 
 {#patch-append .member}
-**`append`**`(table: string, at: number | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#patch-append){.headerlink}
+**`append`**`(table: string, at: number | Float64Array | readonly number[], fields: Readonly<Record<string,` [`Values`](#values)`>>, options?: { ids?:` [`RowIds`](#rowids) `}): this` [¶](#patch-append){.headerlink}
 : Records a frame of `table` at each axis coordinate in `at`. Each field gives one value per row
   for each frame, frame by frame. A field becomes a sampled field at its first append, even of no
-  frames, which declares it so views can read it before its frames arrive. Consecutive
-  appends of typed float arrays to the same fields of every row are written as one change, so
-  appending one frame per call costs no more than one call with every frame.
+  frames, which declares it so views can read it before its frames arrive. Pass a batch of
+  coordinates together to encode it in one operation. The input buffers can be reused as soon
+  as this method returns.
 
   {#patch-append-ids .member}
   **`ids`**`?:` [`RowIds`](#rowids) [¶](#patch-append-ids){.headerlink}

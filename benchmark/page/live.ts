@@ -1,7 +1,9 @@
-import { Data, Gpu, Tiles, TileWriter, View, type LivePublished } from 'latkit';
+import { Data, Gpu, Tiles, TileWriter, View, type LivePublished, type LiveTiles } from 'latkit';
 import bindings from 'latkit-bindings';
 import { quantile } from '../../npm/examples/gate/quantile.ts';
 import { machine } from './main.ts';
+import { openStore } from './opfs.ts';
+import type { EncodedBatch } from './live-feed.ts';
 
 /** A fixed-window recording on a real worker, backed by origin-private files. */
 export async function recording(
@@ -19,43 +21,34 @@ export async function recording(
     .use(new Data('stream'))
     .axis('time', 's')
     .replace('Signal', { count: rows });
-  const root = await navigator.storage.getDirectory();
-  const name = `recording-${crypto.randomUUID()}`;
-  const directory = await root.getDirectoryHandle(name, { create: true });
-  resources.defer(() => root.removeEntry(name, { recursive: true }));
-  const file = (path: string, create = false) =>
-    directory.getFileHandle(encodeURIComponent(path), { create });
   let fetched = 0;
   const fetchedByLevel: Record<string, number> = {};
-  const read = async (path: string) => {
-    const bytes = new Uint8Array(await (await (await file(path)).getFile()).arrayBuffer());
-    fetched += bytes.length;
-    const level = /\/(\d+)\/\d+\.latk$/.exec(path)?.[1];
-    if (level) fetchedByLevel[level] = (fetchedByLevel[level] ?? 0) + bytes.length;
-    return bytes;
-  };
-  const write = async (path: string, bytes: Uint8Array) => {
-    const stream = await (await file(path, true)).createWritable();
-    await stream.write(bytes as Uint8Array<ArrayBuffer>);
-    await stream.close();
-  };
-  const writer = resources.use(
-    mode === 'data'
-      ? undefined
-      : await TileWriter.create(base, {
-          recording: 'run',
-          fields: [['Signal', 'v']],
-          chunk,
-          store: {
-            put: write,
-            publish: write,
-            read,
-          },
-        }),
-  );
-  const reader = resources.use(
-    mode === 'reader' ? await Tiles.live('stream', 'live.json', { fetch: read }) : undefined,
-  );
+  let writer: TileWriter | undefined;
+  let reader: LiveTiles | undefined;
+  if (mode !== 'data') {
+    const root = await navigator.storage.getDirectory();
+    const name = `recording-${crypto.randomUUID()}`;
+    const directory = await root.getDirectoryHandle(name, { create: true });
+    resources.defer(() => root.removeEntry(name, { recursive: true }));
+    const store = await openStore(directory);
+    const read = async (path: string) => {
+      const bytes = await store.read(path);
+      fetched += bytes.length;
+      const level = /\/(\d+)\/\d+\.latk$/.exec(path)?.[1];
+      if (level) fetchedByLevel[level] = (fetchedByLevel[level] ?? 0) + bytes.length;
+      return bytes;
+    };
+    writer = resources.use(
+      await TileWriter.create(base, {
+        recording: 'run',
+        fields: [['Signal', 'v']],
+        chunk,
+        store: { ...store, read },
+      }),
+    );
+    if (mode === 'reader')
+      reader = resources.use(await Tiles.live('stream', 'live.json', { fetch: read }));
+  }
   // Publications by the batch they follow: what a reader takes after that batch.
   const publications = new Map<number, LivePublished[]>();
   const framesPerBatch = 10;
@@ -90,13 +83,13 @@ export async function recording(
   const producer = new Worker(new URL('./live-feed.ts', import.meta.url), { type: 'module' });
   resources.defer(() => producer.terminate());
   const batch = (i: number) =>
-    new Promise<Uint8Array>((resolve, reject) => {
-      producer.onmessage = ({ data }: MessageEvent<Uint8Array>) => resolve(data);
+    new Promise<EncodedBatch>((resolve, reject) => {
+      producer.onmessage = ({ data }: MessageEvent<EncodedBatch>) => resolve(data);
       producer.onerror = (event) => reject(new Error(event.message));
       producer.postMessage([rows, i, framesPerBatch]);
     });
   if (reader && writer) {
-    for (let i = 0; i < batches; i++) await writer.append(await batch(i));
+    for (let i = 0; i < batches; i++) await writer.append((await batch(i)).patch);
     await writer.finish();
     // Only the reader holds the recording while it is measured.
     writer.destroy();
@@ -131,7 +124,8 @@ export async function recording(
     }
     throw new Error('live frame did not settle');
   };
-  const append: number[] = [],
+  const encode: number[] = [],
+    append: number[] = [],
     cpu: number[] = [],
     device: number[] = [],
     uploaded: number[] = [];
@@ -141,7 +135,7 @@ export async function recording(
   await draw();
   for (let i = 0; i < batches; i++) {
     if (i === warm) startedTasks = await task();
-    const patch = await batch(i);
+    const { patch, encodeMs } = await batch(i);
     const started = performance.now(),
       prior = gpu.work.uploaded;
     if (reader) {
@@ -155,6 +149,7 @@ export async function recording(
     const rendered = await draw();
     if (i >= warm) {
       wire += patch.length;
+      encode.push(encodeMs);
       append.push(written);
       uploaded.push(gpu.work.uploaded - prior);
       cpu.push(rendered.cpu);
@@ -181,6 +176,8 @@ export async function recording(
     fetchedByLevel,
     patchBytes: wire / (batches - warm),
     controlBytes: control / (batches - warm),
+    encodeMs: quantile(encode, 0.5),
+    encodeP95: quantile(encode, 0.95),
     applyMs: quantile(append, 0.5),
     applyP95: quantile(append, 0.95),
     archiveMs: archive.length ? quantile(archive, 0.5) : null,
