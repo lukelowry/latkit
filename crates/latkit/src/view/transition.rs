@@ -231,6 +231,9 @@ impl Shown {
     /// Takes over `before`'s held rows and their words, as a changed version of the same mark.
     pub(crate) fn inherit(&mut self, before: &mut Shown) {
         self.words = std::mem::take(&mut before.words);
+        if self.mark.flows() && before.mark.flows() {
+            self.flow_time = before.flow_time;
+        }
         self.before = before.before;
         self.rows = before.rows;
         self.holding.clone_from(&before.holding);

@@ -127,8 +127,10 @@ Batch numbers and entry counts are unsigned 64-bit integers written as decimal s
 per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
 `k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of `chunk`.
 `maxPendingBytes` is the most bytes of entries not yet archived that the writer and every reader
-hold. `checkpoint.data` is a dataset holding the entries not yet archived, as of batch `seq`, and
-`last` the coordinate of each field's last frame. Each checkpoint is a file of its own under
+hold. Encoded batches follow the LATK frame limit of 256 MiB. Version-1 indexes that omit
+`maxPendingBytes` use a 256 MiB entry budget. `checkpoint.data` holds the entries not yet archived
+at batch `seq`, and `last` the coordinate of each field's last frame. Each checkpoint is a file under
 `checkpoints/`. `published` may be newer than the checkpoint. `ending` names the last batch once
-the writer began to finish, before it writes the last spans, which are partly full. Once `final`,
+the writer began to finish, before it writes the last spans, which are partly full. Earlier
+version-1 indexes use their final publication to determine the last batch when `ending` is absent. Once `final`,
 the directory also holds a `frames.json` of the whole recording.

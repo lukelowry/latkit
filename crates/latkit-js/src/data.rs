@@ -241,13 +241,33 @@ impl Source {
     }
 
     /// Appends batch `seq`, a patch in `bytes`, where no worker builds it.
-    pub fn append(&self, seq: u64, bytes: &[u8]) -> Result<(), Error> {
-        Ok(self.tiles_ref()?.append(seq, latkit::Patch::from_bytes(bytes)?)?)
+    pub fn append(&self, seq: u64, bytes: &[u8], ends: Option<String>, terminal: Option<bool>) -> Result<bool, Error> {
+        let tiles = self.tiles_ref()?;
+        let patch = latkit::Patch::from_bytes(bytes)?;
+        if let Some(ends) = ends {
+            return Ok(tiles.append_published(
+                seq,
+                patch,
+                &latkit::Recording::published_ends(&ends)?,
+                terminal.unwrap_or(false),
+            )?);
+        }
+        tiles.append(seq, patch)?;
+        Ok(true)
     }
 
     /// Takes a batch the recording's worker appended (see `Recording::install`).
-    pub fn install(&self, bytes: &[u8]) -> Result<(), Error> {
-        Ok(self.tiles_ref()?.install(bytes)?)
+    pub fn install(&self, bytes: &[u8], ends: Option<String>, terminal: Option<bool>) -> Result<bool, Error> {
+        let tiles = self.tiles_ref()?;
+        if let Some(ends) = ends {
+            return Ok(tiles.install_published(
+                bytes,
+                &latkit::Recording::published_ends(&ends)?,
+                terminal.unwrap_or(false),
+            )?);
+        }
+        tiles.install(bytes)?;
+        Ok(true)
     }
 
     /// Releases the entries a publication archived: `ends` as JSON (see `Recording::publish`).

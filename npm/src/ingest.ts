@@ -6,16 +6,28 @@ export type FileBytes = [path: string, bytes: Uint8Array];
 type Publication = { seq: bigint; ends: string; final: boolean };
 export type Command =
   | { kind: 'open'; base: Uint8Array; metadata: string }
-  | { kind: 'append'; seq: bigint; patch: Uint8Array; published?: Publication }
+  | {
+      kind: 'append';
+      seq: bigint;
+      patch: Uint8Array;
+      returnPatch?: boolean;
+      published?: Publication;
+    }
   | { kind: 'spans'; final: boolean; published?: Publication };
 
-type Answer = { ready?: boolean; bytes?: Uint8Array; files?: FileBytes[]; error?: string };
+type Answer = {
+  ready?: boolean;
+  bytes?: Uint8Array;
+  patch?: Uint8Array;
+  files?: FileBytes[];
+  error?: string;
+};
 
 /**
  * A recording's worker. Requests run one at a time, in the order made. A worker that fails, times
  * out, or answers with an error other than `invalid` or `limit` is closed, and the next request
- * opens another from the recording's checkpoint. Otherwise it lives as long as the recording, so a
- * feed however slow never pays to open it again.
+ * opens another from the recording's checkpoint. An open recording keeps its worker between batches
+ * and releases it when it takes the final publication or is destroyed.
  */
 export class Ingest {
   #worker?: Worker;
@@ -46,8 +58,9 @@ export class Ingest {
   request(
     command: () => Exclude<Command, { kind: 'open' }>,
     checkpoint: () => Extract<Command, { kind: 'open' }>,
+    returned?: (patch: Uint8Array) => void,
   ): Promise<Answer> {
-    const run = this.#queue.then(() => this.#run(command, checkpoint));
+    const run = this.#queue.then(() => this.#run(command, checkpoint, returned));
     this.#queue = run.catch(() => undefined);
     return run;
   }
@@ -55,6 +68,7 @@ export class Ingest {
   async #run(
     command: () => Exclude<Command, { kind: 'open' }>,
     checkpoint: () => Extract<Command, { kind: 'open' }>,
+    returned?: (patch: Uint8Array) => void,
   ): Promise<Answer> {
     if (this.#disposed) throw thrown({ code: 'destroyed', message: 'recording worker closed' });
     let answer: Answer;
@@ -74,6 +88,11 @@ export class Ingest {
       const sent = command();
       const transfer = sent.kind === 'append' ? [sent.patch.buffer as ArrayBuffer] : [];
       answer = await this.#send(this.#worker, sent, transfer);
+      if (returned) {
+        if (!answer.patch)
+          throw thrown({ code: 'io', message: 'worker did not return the recording batch' });
+        returned(answer.patch);
+      }
     } catch (cause) {
       this.close();
       throw cause;

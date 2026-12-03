@@ -13,6 +13,7 @@
 //! level's coordinate pages contain it, because every write stores an entry's coordinates and every
 //! row block's values together.
 
+use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -361,15 +362,31 @@ impl FramePage {
         if kept.len() < to {
             let known = kept.len();
             self.read(|items| {
-                kept.extend(
-                    items[known * per..to * per]
-                        .chunks(per)
-                        .map(|entry| entry.iter().fold(NO_EXTENT, |e, &v| widen(e, [v, v]))),
-                );
+                kept.extend(items[known * per..to * per].chunks(per).map(value_extent));
             });
         }
         kept[from..to].iter().fold(NO_EXTENT, |e, &entry| widen(e, entry))
     }
+}
+
+/// Independent lanes let the compiler reduce a block of rows with SIMD. Comparisons skip NaNs.
+fn value_extent(values: &[f32]) -> [f32; 2] {
+    let (groups, rest) = values.as_chunks::<4>();
+    let mut low = [f32::INFINITY; 4];
+    let mut high = [f32::NEG_INFINITY; 4];
+    for group in groups {
+        for i in 0..4 {
+            let v = group[i];
+            if v < low[i] {
+                low[i] = v;
+            }
+            if v > high[i] {
+                high[i] = v;
+            }
+        }
+    }
+    let covered = [low.into_iter().fold(f32::INFINITY, f32::min), high.into_iter().fold(f32::NEG_INFINITY, f32::max)];
+    rest.iter().fold(covered, |e, &v| widen(e, [v, v]))
 }
 
 impl AxisPage {
@@ -524,7 +541,14 @@ fn grow<T: Copy>(log: &mut Log<Page<T>>, entry: u64, items: &[T], limit: usize, 
 
 /// Writes entries from `entry` on, `per` items each, after the last entry of `log`: into its last
 /// page while that can grow and has room within `limit` items, then into new pages.
-fn grow_many<T: Copy>(log: &mut Log<Page<T>>, mut entry: u64, per: usize, mut items: &[T], limit: usize) {
+fn grow_many<T: Copy>(
+    log: &mut Log<Page<T>>,
+    mut entry: u64,
+    per: usize,
+    mut items: &[T],
+    limit: usize,
+    reserve: usize,
+) {
     if items.is_empty() {
         return;
     }
@@ -540,7 +564,9 @@ fn grow_many<T: Copy>(log: &mut Log<Page<T>>, mut entry: u64, per: usize, mut it
         }
     }
     for part in items.chunks(limit / per * per) {
-        log.push(Page::new(entry, per, part.to_vec(), true));
+        let mut stored = Vec::with_capacity(part.len().max((per * reserve).min(limit)));
+        stored.extend_from_slice(part);
+        log.push(Page::new(entry, per, stored, true));
         entry += (part.len() / per) as u64;
     }
 }
@@ -633,14 +659,15 @@ impl Filling {
                 filled.index = NOT_FILLED;
                 return;
             }
-            (filled.index, filled.folded) = (index, 0);
+            (filled.index, filled.folded) = (index, 1);
             filled.blocks.resize_with(blocks, Default::default);
             for (b, block) in filled.blocks.iter_mut().enumerate() {
-                for side in block {
-                    side.clear();
-                    side.resize(sides(b)[0].len(), f32::NAN);
+                for (out, values) in block.iter_mut().zip(sides(b)) {
+                    out.clear();
+                    out.extend_from_slice(values);
                 }
             }
+            return;
         }
         if filled.blocks.len() != blocks {
             filled.index = NOT_FILLED;
@@ -724,6 +751,7 @@ impl Samples {
             per: usize,
             limit: usize,
             growing: bool,
+            reserve: usize,
         ) -> Option<()> {
             let n = usize::try_from(entries.end.checked_sub(entries.start)?).ok()?.checked_mul(per)?;
             let raw = input.bytes(n.checked_mul(size_of::<T>())?)?;
@@ -734,13 +762,14 @@ impl Samples {
                 &copy
             });
             if growing {
-                grow_many(log, entries.start, per, items, limit);
+                grow_many(log, entries.start, per, items, limit, reserve);
             } else {
                 put(log, entries, items, per, limit);
             }
             Some(())
         }
         let level = run.level;
+        let reserve = if level == 0 { OPENED } else { 1 };
         install(
             input,
             &mut logs.axes[level as usize],
@@ -748,12 +777,13 @@ impl Samples {
             coordinates(level),
             FRAME_PAGE_WORDS / 2,
             growing,
+            reserve,
         )?;
         for (b, block) in logs.blocks.iter_mut().enumerate() {
             let width = (rows - b * PAGE_ROWS).min(PAGE_ROWS);
             for side in 0..sides(level) {
                 let log = &mut block[slot(level, side)];
-                install(input, log, &run.entries, width, FRAME_PAGE_WORDS, growing)?;
+                install(input, log, &run.entries, width, FRAME_PAGE_WORDS, growing, reserve)?;
                 for (page, r) in held(log, run.entries.clone()) {
                     let from = (r.start - page.first) as usize;
                     let n = (r.end - r.start) as usize;
@@ -858,14 +888,15 @@ impl Samples {
         let (at, _) = self.read(run, &[]);
         let n = run.len();
         let mut values = vec![f32::NAN; n * rows * sides(run.level)];
-        for b in 0..self.blocks.len() {
+        for b in 0..self.blocks.len().min(rows.div_ceil(PAGE_ROWS)) {
             for side in 0..sides(run.level) {
                 for (page, range) in self.pages(b, run.level, side, run.entries.clone()) {
+                    let width = (rows - b * PAGE_ROWS).min(page.per as usize);
                     page.read(|items| {
                         for entry in range {
                             let src = (entry - page.first) as usize * page.per as usize;
                             let dst = (side * n + (entry - run.entries.start) as usize) * rows + b * PAGE_ROWS;
-                            values[dst..dst + page.per as usize].copy_from_slice(&items[src..src + page.per as usize]);
+                            values[dst..dst + width].copy_from_slice(&items[src..src + width]);
                         }
                     });
                 }
@@ -1851,11 +1882,18 @@ impl Samples {
                 let run = Run { level, entries: part };
                 let (at, values) = self.read(&run, rows);
                 let start = run.entries.start;
-                grow_many(&mut logs.axes[level as usize], start, coordinates(level), &at, FRAME_PAGE_WORDS / 2);
+                grow_many(&mut logs.axes[level as usize], start, coordinates(level), &at, FRAME_PAGE_WORDS / 2, 1);
                 let n = run.len() * rows.len();
                 if n > 0 {
                     for (side, values) in values.chunks_exact(n).enumerate() {
-                        grow_many(&mut logs.blocks[0][slot(level, side)], start, rows.len(), values, FRAME_PAGE_WORDS);
+                        grow_many(
+                            &mut logs.blocks[0][slot(level, side)],
+                            start,
+                            rows.len(),
+                            values,
+                            FRAME_PAGE_WORDS,
+                            1,
+                        );
                     }
                 }
             }
@@ -1863,7 +1901,7 @@ impl Samples {
         gathered.keep(logs);
         gathered.reads(self.start..self.end);
         gathered.layout = layout;
-        gathered.lineage = crate::derive::stamp_of((self.lineage, rows));
+        gathered.lineage = rustc_hash::FxBuildHasher.hash_one((self.lineage, rows)).max(1);
     }
 }
 

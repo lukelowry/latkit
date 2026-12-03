@@ -716,6 +716,7 @@ impl View {
         (mark.mask, mark.remap, mark.focus, mark.focused, mark.pieces) = (0, 0, 0, 0, 0);
         (mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head) = (0, 0, 0, 0, 0);
         (mark.per_row, mark.fill, mark.fill_head) = (0, 0, 0);
+        (mark.flow_step, mark.flow_time) = (0.0, 0.0);
         (mark.runs, mark.label_metadata, mark.label_positions) = (0, 0, 0);
         // Where its words lie in the GPU's buffers, which moves whenever its program is laid out
         // again, as when a trace outgrows its table. What lies there is stamped here or counts in
@@ -1139,6 +1140,5 @@ fn page_frame(uniform: &wgsl::Frame, hi: [f32; 2], lo: [f32; 2]) -> wgsl::Frame 
     frame.probe_skip = [wgsl::NONE; 2];
     frame.probe_covers = 0;
     (frame.selecting, frame.fitting) = (0, 0);
-    (frame.flow_step, frame.flow_time) = (0.0, 0.0);
     frame
 }

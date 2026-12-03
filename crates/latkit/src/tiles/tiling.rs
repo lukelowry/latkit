@@ -41,7 +41,7 @@ pub(crate) enum Requested {
     /// The source has no such piece, which draws nothing.
     Missing,
     /// What locates the piece failed to fetch. The piece draws nothing until `Retry`.
-    Failed(Retry),
+    Failed(Retry, Error),
 }
 
 /// How a piece's bytes become its patch: immediately, or as a job's result.
@@ -115,14 +115,31 @@ struct Held {
     used: u64,
     /// When its bytes landed, which changes when a renewal brings new bytes.
     landed: u64,
-    /// When it is fetched again, if its last fetch failed.
-    retry: Option<Retry>,
-    /// The retry of its last failure, kept for a piece the source must hold once bytes land until
-    /// they decode, so one that keeps landing unreadable waits longer each time.
-    failed: Option<Retry>,
+    /// A failed piece is fetched again after its retry. A required span keeps the failure while
+    /// checking replacement bytes, so only a successful decode clears it.
+    failure: Option<(Retry, Error)>,
+    checking: bool,
 }
 
 impl Held {
+    fn new(bytes: Vec<u8>, tick: u64) -> Self {
+        Self {
+            bytes: Arc::new(bytes),
+            samples: None,
+            decoded: Vec::new(),
+            used: tick,
+            landed: tick,
+            failure: None,
+            checking: false,
+        }
+    }
+
+    fn fail(&mut self, error: Error, waker: &Waker) {
+        let retry = Retry::after(self.failure.as_ref().map(|(r, _)| *r), waker);
+        self.failure = Some((retry, error));
+        self.checking = false;
+    }
+
     /// Bytes it takes: those fetched, and its decoded patches.
     fn size(&self) -> usize {
         self.bytes.len()
@@ -145,9 +162,6 @@ pub(crate) struct Tiling<K: Key> {
     decoding: FxHashMap<(K, u64), DecodeJob>,
     /// Each drawing set's claim, by set.
     claims: FxHashMap<u64, Claim<K>>,
-    /// The first fetch failure, until no piece is failing. Every set drawing the tiling reports it
-    /// once.
-    failure: Option<Error>,
     /// The latest update, recording when each piece last drew.
     tick: u64,
 }
@@ -166,7 +180,6 @@ impl<K: Key> Default for Tiling<K> {
             stale: FxHashSet::default(),
             decoding: FxHashMap::default(),
             claims: FxHashMap::default(),
-            failure: None,
             tick: 0,
         }
     }
@@ -189,7 +202,7 @@ impl<K: Key> Tiling<K> {
         // placeholders. Fetch the rest. A piece decoded immediately draws immediately.
         let mut decode: Vec<K> = Vec::new();
         for &key in wanted {
-            if self.held.get(&key).and_then(|held| held.retry).is_some_and(Retry::due) {
+            if self.held.get(&key).is_some_and(|h| !h.checking && h.failure.as_ref().is_some_and(|(r, _)| r.due())) {
                 self.renewing.insert(key);
             }
             if self.renewing.contains(&key) {
@@ -256,7 +269,8 @@ impl<K: Key> Tiling<K> {
         }
         self.claims.insert(set, Claim { stamp, drawn: drawn.clone(), keys });
         self.forget(set);
-        Drawn { keys: drawn, standing_in, bare, renewing, failure: self.failure.clone() }
+        let failure = wanted.iter().find_map(|key| self.held.get(key)?.failure.as_ref().map(|(_, e)| e.clone()));
+        Drawn { keys: drawn, standing_in, bare, renewing, failure }
     }
 
     /// The patch decoded from `key` for `stamp`, once ready.
@@ -282,8 +296,7 @@ impl<K: Key> Tiling<K> {
             return;
         }
         self.tick = UPDATES.fetch_add(1, Ordering::Relaxed) + 1;
-        self.hold(key, Vec::new(), None);
-        self.held.get_mut(&key).expect("just inserted").samples = Some((samples, size));
+        self.hold(key, Vec::new()).samples = Some((samples, size));
     }
 
     /// Fetches and decodes in progress.
@@ -294,24 +307,11 @@ impl<K: Key> Tiling<K> {
     /// Fetches the pieces `stale` accepts again once wanted, and every piece whose fetch failed,
     /// without waiting for its retry. Each draws what it holds until the new bytes land. A stale
     /// piece whose fetch is under way takes what it brings, which may be the old bytes, then is
-    /// fetched once more. Clears the failure to report.
+    /// fetched once more.
     pub(crate) fn renew(&mut self, stale: impl Fn(&K) -> bool) {
         self.stale.extend(self.fetching.keys().filter(|key| stale(key)).copied());
-        let renewed = self.held.iter().filter(|(key, held)| held.retry.is_some() || stale(key)).map(|(key, _)| *key);
+        let renewed = self.held.iter().filter(|(key, held)| held.failure.is_some() || stale(key)).map(|(key, _)| *key);
         self.renewing.extend(renewed);
-        self.failure = None;
-    }
-
-    /// Records `error` as the tiling's failure, unless one is recorded already.
-    pub(crate) fn fail(&mut self, error: Error) {
-        self.failure.get_or_insert(error);
-    }
-
-    /// Clears the failure once a fetch succeeds and no piece is failing.
-    pub(crate) fn recovered(&mut self) {
-        if self.held.values().all(|held| held.retry.is_none()) {
-            self.failure = None;
-        }
     }
 
     /// Whether `key` is decoded for `stamp`.
@@ -319,12 +319,8 @@ impl<K: Key> Tiling<K> {
         self.samples(&key).is_some() || self.decoded(&key, stamp).is_some()
     }
 
-    /// Collects finished fetches and decodes, keeping the first failure. A piece whose fetch
-    /// failed is fetched again after its retry, which wakes `waker`. A renewed piece keeps the
-    /// bytes it held meanwhile, and a piece renewed during its fetch is renewed again once the
-    /// bytes land. A cancelled fetch leaves the piece as it was, to be fetched again once wanted. A
-    /// decode of a piece evicted since is dropped. A piece the source must hold, when `required`,
-    /// that lands empty is still failing, and waits longer for its next fetch.
+    /// Collects finished fetches and decodes. Failed pieces retry when wanted. A required span
+    /// keeps its last failure through the retry until it decodes successfully.
     fn land(&mut self, required: bool, waker: &Waker) {
         let fetched: Vec<_> = self.fetching.iter().filter_map(|(key, p)| p.take().map(|r| (*key, r))).collect();
         for (key, result) in fetched {
@@ -338,37 +334,30 @@ impl<K: Key> Tiling<K> {
                     }
                 }
                 Err(error) => {
-                    self.failure.get_or_insert(error);
-                    let last = self.held.get(&key).and_then(|held| held.retry.or(held.failed));
-                    let retry = Some(Retry::after(last, waker));
-                    match self.held.get_mut(&key) {
-                        Some(held) if renewed => (held.retry, held.failed) = (retry, retry),
-                        _ => self.hold(key, Vec::new(), retry),
-                    }
+                    self.held.entry(key).or_insert_with(|| Held::new(Vec::new(), self.tick)).fail(error, waker);
                 }
                 Ok(bytes) => {
                     if renewed {
                         self.decoding.retain(|(k, _), _| *k != key);
                     }
-                    // A piece the source must hold waits longer each time it lands unreadable.
-                    let failed = self.held.get(&key).and_then(|held| held.retry.or(held.failed)).filter(|_| required);
-                    let missing = required && bytes.is_empty();
-                    self.hold(key, bytes, None);
-                    if let Some(held) = self.held.get_mut(&key) {
-                        held.failed = failed;
+                    let prior = self.held.get_mut(&key).and_then(|h| h.failure.take());
+                    let held = self.hold(key, bytes);
+                    if required {
+                        held.failure = prior;
+                        if held.bytes.is_empty() {
+                            held.fail(Error::Io("an archived span is missing".into()), waker);
+                        } else {
+                            held.checking = held.failure.is_some();
+                        }
                     }
                     if stale {
                         self.renewing.insert(key);
-                    }
-                    if !missing {
-                        self.recovered();
                     }
                 }
             }
         }
         let decoded: Vec<_> =
             self.decoding.iter().filter_map(|(at, job)| job.pending.take().map(|r| (*at, job.archive, r))).collect();
-        let mut decoded_any = false;
         for ((key, stamp), span, result) in decoded {
             self.decoding.remove(&(key, stamp));
             let Some(held) = self.held.get_mut(&key) else {
@@ -384,24 +373,16 @@ impl<K: Key> Tiling<K> {
                     Ok(samples) => {
                         held.samples = Some(samples);
                         held.bytes = Arc::default();
-                        held.failed = None;
-                        decoded_any = true;
+                        held.failure = None;
+                        held.checking = false;
                     }
                     Err(Error::Cancelled) => {}
-                    Err(error) => {
-                        self.failure.get_or_insert(error);
-                        held.retry = Some(Retry::after(held.retry.or(held.failed), waker));
-                        held.failed = held.retry;
-                    }
+                    Err(error) => held.fail(error, waker),
                 }
             } else {
                 let bytes = result.unwrap_or_default();
                 held.decoded.push((stamp, Patch::from_bytes(&bytes).unwrap_or_default(), bytes.len()));
             }
-        }
-        // A span that landed missing reports its failure until one decodes.
-        if decoded_any {
-            self.recovered();
         }
     }
 
@@ -417,28 +398,18 @@ impl<K: Key> Tiling<K> {
             Requested::Wait => {}
             Requested::Missing => {
                 self.renewing.remove(&key);
-                self.hold(key, Vec::new(), None);
+                self.hold(key, Vec::new());
             }
-            Requested::Failed(retry) => {
+            Requested::Failed(retry, error) => {
                 self.renewing.remove(&key);
-                self.hold(key, Vec::new(), Some(retry));
+                self.hold(key, Vec::new()).failure = Some((retry, error));
             }
         }
     }
 
-    /// Keeps `bytes` as `key`'s, landed now, with nothing decoded from them yet, and the retry of
-    /// a fetch that failed.
-    fn hold(&mut self, key: K, bytes: Vec<u8>, retry: Option<Retry>) {
-        let held = Held {
-            samples: None,
-            bytes: Arc::new(bytes),
-            decoded: Vec::new(),
-            used: self.tick,
-            landed: self.tick,
-            retry,
-            failed: retry,
-        };
-        self.held.insert(key, held);
+    /// Replaces a piece with its freshly fetched bytes.
+    fn hold(&mut self, key: K, bytes: Vec<u8>) -> &mut Held {
+        self.held.entry(key).insert_entry(Held::new(bytes, self.tick)).into_mut()
     }
 
     /// Starts decoding `key` for `stamp`, unless [`REQUESTS`] decodes are already in progress.
@@ -449,16 +420,8 @@ impl<K: Key> Tiling<K> {
             return;
         }
         let Some(held) = self.held.get_mut(&key) else { return };
-        if pieces.required() {
-            if held.retry.is_some() {
-                return;
-            }
-            if held.bytes.is_empty() {
-                self.failure.get_or_insert_with(|| Error::Io("an archived span is missing".into()));
-                held.retry = Some(Retry::after(held.failed, jobs.waker()));
-                held.failed = held.retry;
-                return;
-            }
+        if pieces.required() && held.failure.is_some() && !held.checking {
+            return;
         }
         if held.bytes.is_empty() {
             held.decoded.push((stamp, Patch::new(), 0));
@@ -538,6 +501,35 @@ mod tests {
         fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
             Decoding::Now(Patch::new())
         }
+    }
+
+    #[test]
+    fn a_span_failure_follows_the_wanted_key_until_it_decodes() {
+        struct Archive;
+        impl Pieces<Span> for Archive {
+            fn required(&self) -> bool {
+                true
+            }
+            fn request(&mut self, _: Span, _: &Jobs<'_>) -> Requested {
+                Requested::Wait
+            }
+            fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
+                Decoding::TimeSpan(Pending::ready(Err(Error::invalid("corrupt span"))))
+            }
+        }
+        let (counters, errors) = (Counters::default(), Arc::new(Mutex::new(Vec::new())));
+        let jobs = Jobs::new(None, Waker::noop(), &counters, &errors);
+        let mut tiling = Tiling::default();
+        let a = Span { level: 0, index: 0 };
+        let b = Span { level: 0, index: 1 };
+        tiling.remember(b, crate::data::Samples::over(8..16), 0);
+        tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
+        assert!(tiling.update(1, &[a], 0, &mut Archive, &jobs).failure.is_some());
+        assert!(tiling.update(1, &[b], 0, &mut Archive, &jobs).failure.is_none());
+        tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
+        assert!(tiling.update(2, &[a], 0, &mut Archive, &jobs).failure.is_some(), "replacement is still decoding");
+        assert!(tiling.update(2, &[a], 0, &mut Archive, &jobs).failure.is_some(), "replacement failed");
+        assert!(tiling.update(1, &[b], 0, &mut Archive, &jobs).failure.is_none());
     }
 
     #[test]

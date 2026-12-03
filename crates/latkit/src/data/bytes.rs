@@ -363,9 +363,8 @@ impl Writer {
                     self.0.u8(samples.levels() as u8);
                     let runs = samples.stored_runs();
                     self.0.len(runs.len());
-                    let rows: Vec<usize> = (0..table.len()).collect();
                     for run in &runs {
-                        let (at, values) = samples.read(run, &rows);
+                        let (at, values) = samples.read_all(run, table.len());
                         self.run(run, &at, &values);
                     }
                 }

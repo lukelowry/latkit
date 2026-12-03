@@ -164,10 +164,6 @@ pub struct View {
     at: f64,
     clock: Clock,
     effect_time: f64,
-    /// Seconds comets have traveled, each frame's step at most [`frame::TRAVEL`], and that clock
-    /// when their rows' travel was last written. Comets move on from there at their flow.
-    comet_clock: f64,
-    travel_written: f64,
     /// How far comets show, from 0 while the camera moves to 1 once it rests (see
     /// `View::comets_travel`).
     comets_shown: f64,
@@ -325,8 +321,6 @@ impl View {
             at: f64::INFINITY,
             clock: Clock::default(),
             effect_time: f64::NAN,
-            comet_clock: 0.0,
-            travel_written: 0.0,
             comets_shown: 1.0,
             still: still::Still::default(),
             slate_turn: 0,
@@ -1419,9 +1413,9 @@ impl View {
         let projected = self.projected();
         let mut all = true;
         for shown in &mut self.marks {
-            let length = shown.mark.theme_or(&self.scene.theme).flow.length;
-            shown.comets_rest = shown.mark.flows() && tiny(length, &self.scene, &projected);
-            all &= !shown.mark.flows() || shown.comets_rest;
+            let flow = &shown.mark.theme_or(&self.scene.theme).flow;
+            shown.comets_rest = flow.color.a <= 0.0 || tiny(flow.length, &self.scene, &projected);
+            all &= !shown.drawable() || !shown.mark.flows() || shown.comets_rest;
         }
         all
     }

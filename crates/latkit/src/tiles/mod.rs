@@ -173,6 +173,31 @@ impl Tiles {
         Ok(())
     }
 
+    /// Appends a batch whose publication arrived first. Returns false and changes nothing if the
+    /// batch disagrees with its archived ends. Once it agrees, [`Self::publish`] releases the entries.
+    pub fn append_published(
+        &self,
+        seq: u64,
+        patch: crate::Patch,
+        ends: &[Vec<u64>],
+        terminal: bool,
+    ) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.append_if(seq, patch, Some((ends, terminal)))?;
+        if taken {
+            self.refreshes.views.wake_all();
+        }
+        Ok(taken)
+    }
+
+    /// Like [`Self::append_published`], for a batch prepared by the recording's worker.
+    pub fn install_published(&self, bytes: &[u8], ends: &[Vec<u64>], terminal: bool) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.install_if(bytes, Some((ends, terminal)))?;
+        if taken {
+            self.refreshes.views.wake_all();
+        }
+        Ok(taken)
+    }
+
     /// Releases the entries a publication archived (see [`Recording::publish`](crate::Recording::publish)),
     /// and wakes every view drawing it. A view showing them keeps drawing them.
     pub fn publish(&self, seq: u64, ends: Vec<Vec<u64>>, terminal: bool) -> crate::Result<()> {

@@ -176,6 +176,9 @@ pub(crate) struct Shown {
     /// Whether its comets are too small to see this frame, so they rest while other marks' travel:
     /// they draw nothing, and nothing places or measures them.
     pub(crate) comets_rest: bool,
+    /// Visible travel time since the last row write, and the time to write this frame.
+    pub(super) flow_time: f64,
+    pub(super) flow_step: f32,
     /// What the lanes of an edge mark's table ask of its list, read when the lane column it draws
     /// was last replaced: `lanes_at` is that column's generation.
     pub(crate) lanes: crate::derive::Laned,
@@ -256,6 +259,8 @@ impl Shown {
             fans: false,
             along_units: false,
             comets_rest: false,
+            flow_time: 0.0,
+            flow_step: 0.0,
             lanes: crate::derive::Laned::default(),
             lanes_at: 0,
             version: 0,

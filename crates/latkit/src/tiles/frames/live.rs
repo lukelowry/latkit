@@ -126,10 +126,10 @@ impl Drawing {
         }
         if !updated.standing_in && !updated.renewing && updated.failure.is_none() {
             self.settled = Some((head.version(), reading.clone()));
-            // Settled, the set holds what it draws of what the last publication released.
-            if let Some(handoff) = &previous {
-                live.lock().unwrap_or_else(PoisonError::into_inner).took(set, Some(handoff));
-            }
+        }
+        // The set now owns its selected pages, including any standing in while history loads.
+        if let Some(handoff) = &previous {
+            live.lock().unwrap_or_else(PoisonError::into_inner).took(set, Some(handoff));
         }
         updated
     }
@@ -339,4 +339,53 @@ fn extend_window(
     next.extends_layout(before);
     next.same_lineage(current);
     Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::task::Waker;
+
+    use super::*;
+    use crate::{Data, Ids, Patch, Pending, Recording, Table, Tiles};
+
+    #[test]
+    fn views_release_the_final_handoff_while_history_is_loading() {
+        let base = Data::new("d");
+        base.apply(Table::new("t", Ids::count(1))).unwrap();
+        let recording = Recording::new(base.snapshot(), vec![("t".into(), "v".into())], 8, 1 << 16).unwrap();
+        let tiles = Tiles::live("d", "live.json", recording, "{field}/{level}/{index}".into());
+        let at: Vec<_> = (0..16).map(f64::from).collect();
+        tiles.append(1, Patch::new().append("t", &at, [("v", at.clone())])).unwrap();
+        tiles.publish(1, tiles.recording().unwrap().publishable(false), false).unwrap();
+        tiles.append(2, Patch::new().append("t", [16.], [("v", [16.])])).unwrap();
+        for set in [1, 2] {
+            tiles.refreshes.views.watch(set, Waker::noop());
+        }
+        tiles.publish(2, tiles.recording().unwrap().publishable(true), true).unwrap();
+        let live = tiles.live.as_ref().unwrap();
+        let handoff = Arc::downgrade(live.lock().unwrap().previous.as_ref().unwrap());
+        let mut fetched = Fetched::live("live.json", live.clone());
+        let (counters, errors) = (crate::gpu::work::Counters::default(), Arc::default());
+        let unresolved = Mutex::new(Vec::new());
+        let fetch: crate::tiles::Fetch = Arc::new(move |_| {
+            let (pending, resolver) = Pending::new();
+            unresolved.lock().unwrap().push(resolver);
+            pending
+        });
+        let jobs = Jobs::new(None, Waker::noop(), &counters, &errors).fetching(Some(&fetch));
+        let reading = Reading {
+            across: Some([0., 16.]),
+            columns: 100,
+            most: 100,
+            fields: vec![("d".into(), "t".into(), "v".into(), true)],
+            ..Reading::default()
+        };
+        for set in [1, 2] {
+            let mut drawing = Drawing::new(&fetched);
+            let mut data = base.snapshot();
+            assert!(drawing.update(set, &"d".into(), &mut data, &reading, &mut fetched, &jobs).standing_in);
+            assert_eq!(handoff.upgrade().is_some(), set == 1);
+        }
+    }
 }

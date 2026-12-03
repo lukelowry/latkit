@@ -152,9 +152,10 @@ for await (const update of subscribe(live.cursor)) await live.apply(update);
 ```
 
 An update a reader already took does nothing. After a gap, replay from its cursor. A
-publication may arrive before the batches it covers. `writer.checkpoint()` writes a checkpoint
-that new readers open, so the feed may forget the batches before it. A publication's batch is not
-such a point: its spans hold only part of that batch.
+publication may arrive before the batches it covers. A reader releases its ingest worker once
+it takes the final batch and publication. Its views can still draw the archive. New readers open
+the checkpoint written by `writer.checkpoint()`, so the feed may forget the batches before it.
+A publication can cover only part of its batch, so keep replaying from the checkpoint's cursor.
 
 After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Append the batches
 after its cursor again, in order, then go on. A recording whose `finish()` began takes the

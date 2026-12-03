@@ -156,7 +156,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         phase = select(vec2f(0.0), mark.phase + vec2f(s.a.x, s.a.x + pixels), PAINTED & (s.dash | (s.flow != 0.0)));
     }
     // Comets move on from where their row's travel was last written, at its flow.
-    let travel = select(0.0, s.travel + s.flow * frame.flow_time, PAINTED);
+    let travel = select(0.0, s.travel + s.flow * mark.flow_time, PAINTED);
     // Where the segment shares its end with the next, its quad stops a pixel past the split line
     // there. The comets draw's quad spans only the comets on the segment, as fractions of it: it
     // reaches past an end as the rows' does only where a comet does.

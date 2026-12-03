@@ -99,6 +99,15 @@ const utf8 = new TextEncoder();
 /** @internal Returns `patch`'s frame without copying it. Read it before the patch changes again. */
 export let framed: (patch: Patch) => Uint8Array;
 
+/** @internal The bytes of one complete LATK frame within the decoder's limit, uncopied. */
+export function frameBytes(patch: Patch | Uint8Array, limit = LIMIT): Uint8Array {
+  const bytes = patch instanceof Patch ? framed(patch) : patch;
+  if (bytes.byteLength > limit)
+    throw thrown({ code: 'limit', message: `the patch is longer than ${limit} bytes` });
+  if (frameLength(bytes, limit) !== bytes.length) throw malformed('not one whole frame');
+  return bytes;
+}
+
 /** @internal Wraps one whole frame `bytes` as a patch without copying them. */
 export let owned: (bytes: Uint8Array) => Patch;
 
@@ -173,19 +182,17 @@ export class Patch {
     const until = due(options);
     const { bytes, base } = await bytesOf(source, until);
     if (MAGIC.every((byte, i) => bytes[i] === byte))
-      return Patch.#owning(bytes.slice(), options.limit);
+      return Patch.#owning(bytes, options.limit, true);
     const read = wasm().readPatch(bytes, options.base ?? base);
     return Patch.#owning(await waited<Uint8Array>(read, until, 'reading a patch'), options.limit);
   }
 
   /**
-   * Wraps frame `bytes` as a patch without copying them. Throws unless they are exactly one valid
-   * frame of at most `limit` bytes.
+   * Takes one valid frame of at most `limit` bytes, copying it when the caller owns the storage.
    */
-  static #owning(bytes: Uint8Array, limit = LIMIT): Patch {
+  static #owning(bytes: Uint8Array, limit = LIMIT, copy = false): Patch {
+    frameBytes(bytes, limit);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const length = frameLength(bytes, limit);
-    if (length === undefined || length !== bytes.length) throw malformed('not one whole frame');
     const nameLength = bytes.length >= HEADER + 4 ? view.getUint32(HEADER, true) : -1;
     const start = HEADER + 4 + nameLength + 4;
     if (nameLength < 0 || start > bytes.length) throw malformed('truncated');
@@ -199,7 +206,7 @@ export class Patch {
     }
     const patch = new Patch();
     patch.#data = name || undefined;
-    patch.#writer = new Writer(bytes);
+    patch.#writer = new Writer(copy ? new Uint8Array(bytes) : bytes);
     patch.#count = view.getUint32(start - 4, true);
     patch.#ops = start;
     return patch;

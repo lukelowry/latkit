@@ -24,7 +24,7 @@ import {
 } from './internal.js';
 import { Ingest, type Command, type FileBytes } from './ingest.js';
 import { load, recordingWorker } from './load.js';
-import { framed, Patch } from './patch.js';
+import { frameBytes, type Patch } from './patch.js';
 
 /** Where a reader is in a recording's feed. */
 export interface LiveCursor {
@@ -100,7 +100,8 @@ export interface TileWriterOptions {
   chunk?: number;
   /**
    * The most bytes of entries not yet archived, for the writer and every reader. An append past it
-   * waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
+   * waits for the archive. Encoded batches use the LATK frame limit of 256 MiB. The entry budget
+   * stays the recording's, resumed or not. Defaults to 256 MiB.
    */
   maxPendingBytes?: number;
 }
@@ -161,12 +162,12 @@ function budget(n = 256 * 1024 * 1024) {
     throw invalid('maxPendingBytes must be a positive safe integer');
   return n;
 }
+function decimal(value: string): bigint {
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value))
+    throw invalid('expected an unsigned decimal counter');
+  return count(BigInt(value));
+}
 function event(recording: string, c: Coverage): LivePublished {
-  const decimal = (value: string) => {
-    if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value))
-      throw invalid('expected an unsigned decimal counter');
-    return count(BigInt(value));
-  };
   if (typeof c.final !== 'boolean') throw invalid('expected a boolean publication flag');
   return {
     kind: 'published',
@@ -218,10 +219,16 @@ function decodeIndex(bytes: Uint8Array): Index {
     )
       throw invalid('invalid live index');
     named(i.recording);
-    budget(i.maxPendingBytes);
-    count(BigInt(i.checkpoint.seq));
-    count(BigInt(i.published.seq));
-    if (i.ending !== null) count(BigInt(i.ending));
+    // Early version-1 indexes omitted the byte limit and finish intent.
+    i.maxPendingBytes = budget(i.maxPendingBytes);
+    const checkpoint = decimal(i.checkpoint.seq);
+    const published = decimal(i.published.seq);
+    if (i.ending === undefined) i.ending = i.published.final ? i.published.seq : null;
+    if (i.ending !== null) {
+      const ending = decimal(i.ending);
+      if (ending < checkpoint || ending < published || (i.published.final && ending !== published))
+        throw invalid('invalid end of recording');
+    } else if (i.published.final) throw invalid('final publication has no end');
     return i;
   } catch (cause) {
     throw invalid('invalid live index: ' + String(cause));
@@ -240,6 +247,7 @@ export class LiveTiles extends Tiles {
   #seq: bigint;
   #coverage: Coverage;
   #pending?: LivePublished;
+  #endsAt?: bigint;
   #busy = false;
   #closed = false;
   /** A publication the ingest worker has not taken yet. */
@@ -254,6 +262,7 @@ export class LiveTiles extends Tiles {
   ) {
     super(name, url, options);
     this.#index = index;
+    if (index.ending !== null) this.#endsAt = BigInt(index.ending);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#coverage = {
       seq: index.checkpoint.seq,
@@ -316,7 +325,18 @@ export class LiveTiles extends Tiles {
    * {@link LiveTiles.cursor}. A publication may come at any time, and one older than the last does
    * nothing. An update of another recording fails as `invalid`: open its checkpoint instead.
    */
-  async apply(update: LiveUpdate): Promise<void> {
+  apply(update: LiveUpdate): Promise<void> {
+    return this.#apply(update);
+  }
+
+  /** @internal Transfers the writer's private batch to ingest and gets it back for its feed. */
+  take(update: LiveAppend): Promise<void> {
+    return this.#apply(update, (bytes) => {
+      update.patch = bytes;
+    });
+  }
+
+  async #apply(update: LiveUpdate, returned?: (patch: Uint8Array) => void): Promise<void> {
     if (this.#closed) throw thrown({ code: 'destroyed', message: 'recording is closed' });
     if (update.recording !== this.#index.recording)
       throw invalid('an update of another recording; open its checkpoint');
@@ -329,32 +349,50 @@ export class LiveTiles extends Tiles {
     count(update.seq);
     if (update.seq <= this.#seq) return;
     if (this.#busy) throw limit('await the pending recording append');
-    if (this.#coverage.final || update.seq !== this.#seq + 1n)
+    const ending = this.#pending?.final ? this.#pending.seq : this.#endsAt;
+    if ((ending !== undefined && update.seq > ending) || update.seq !== this.#seq + 1n)
       throw invalid('expected the next batch; replay from the cursor');
-    const bytes = update.patch instanceof Uint8Array ? update.patch : framed(update.patch);
-    if (bytes.byteLength > this.#index.maxPendingBytes) throw limit('a batch past maxPendingBytes');
+    const bytes = frameBytes(update.patch);
     this.#busy = true;
     try {
       if (recordingWorker) {
-        const answer = await this.#request({
-          kind: 'append',
-          seq: update.seq,
-          patch: bytes.slice(),
-        });
+        const answer = await this.#request(
+          {
+            kind: 'append',
+            seq: update.seq,
+            patch: returned ? bytes : new Uint8Array(bytes),
+            returnPatch: !!returned,
+          },
+          returned,
+        );
         if (this.#closed) throw thrown({ code: 'destroyed', message: 'recording is closed' });
-        if (!answer.bytes) throw invalid('worker returned no sample pages');
-        this.#source.install(answer.bytes);
+        try {
+          if (!answer.bytes) throw invalid('worker returned no sample pages');
+          this.#takeBatch(update.seq, answer.bytes, true);
+        } catch (cause) {
+          // The worker advanced but the main recording did not. Recreate it at the last accepted batch.
+          this.#ingest.close();
+          throw cause;
+        }
       } else {
-        this.#source.append(update.seq, bytes);
+        this.#takeBatch(update.seq, bytes, false);
       }
       this.#seq = update.seq;
-    } catch (cause) {
-      // A batch that is invalid or past the limit changed nothing, so the worker stays as it is.
-      if (!coded(cause, 'invalid') && !coded(cause, 'limit')) this.#ingest.close();
-      throw cause;
     } finally {
       this.#busy = false;
       if (!this.#closed) this.#drain();
+    }
+  }
+
+  #takeBatch(seq: bigint, bytes: Uint8Array, prepared: boolean) {
+    const pending = this.#pending?.seq === seq ? this.#pending : undefined;
+    const ends = pending && JSON.stringify(pending.archived.map((row) => row.map(String)));
+    const accepted = prepared
+      ? this.#source.install(bytes, ends, pending?.final)
+      : this.#source.append(seq, bytes, ends, pending?.final);
+    if (!accepted) {
+      this.#pending = undefined;
+      throw invalid('publication disagrees with the batch; replay from the cursor');
     }
   }
 
@@ -377,8 +415,21 @@ export class LiveTiles extends Tiles {
     )
       throw invalid('a publication before the last ends at span boundaries');
     const prior = this.#pending ?? event(this.#index.recording, this.#coverage);
+    const ending = prior.final ? prior.seq : this.#endsAt;
+    if (ending !== undefined && (update.seq > ending || (update.final && update.seq !== ending)))
+      throw invalid('publication disagrees with the end of the recording');
+    if (update.final && (update.seq < this.#seq + (this.#busy ? 1n : 0n) || update.seq < prior.seq))
+      throw invalid('the recording ends before an accepted batch or publication');
     if (update.seq < prior.seq) return;
     if (prior.final && !update.final) return;
+    if (
+      prior.final &&
+      update.final &&
+      update.archived.some((r: readonly bigint[], i) =>
+        r.some((n, l) => n !== prior.archived[i]![l]),
+      )
+    )
+      throw invalid('the final publication changed');
     if (
       update.archived.some((row: readonly bigint[], i) =>
         row.some((v, l) => v < prior.archived[i]![l]!),
@@ -407,11 +458,15 @@ export class LiveTiles extends Tiles {
     }
     this.#source.publish(seq, JSON.stringify(archived), final);
     this.#coverage = { seq: String(seq), archived, final };
-    this.#workerPublication = this.#coverage;
+    if (final) {
+      this.#endsAt = seq;
+      this.#workerPublication = undefined;
+      this.#ingest.dispose();
+    } else this.#workerPublication = this.#coverage;
   }
 
   /** Sends `command` to the ingest worker, with the publication it has not taken yet. */
-  #request(command: Exclude<Command, { kind: 'open' }>) {
+  #request(command: Exclude<Command, { kind: 'open' }>, returned?: (patch: Uint8Array) => void) {
     return this.#ingest.request(
       () => {
         const c = this.#workerPublication;
@@ -424,6 +479,7 @@ export class LiveTiles extends Tiles {
         return { ...command, published };
       },
       () => this.#openWorker(),
+      returned,
     );
   }
   #metadata(frontier: Frontier) {
@@ -482,21 +538,26 @@ export class LiveTiles extends Tiles {
    */
   async archive(final: boolean): Promise<{ coverage: Coverage; files: FileBytes[] }> {
     let files: FileBytes[] = [];
-    const before = this.#progress(final).archived;
-    if (final || !same(before, this.#coverage.archived)) {
+    let archived = this.#progress(final).archived;
+    if (final || !same(archived, this.#coverage.archived)) {
       if (recordingWorker) {
         const answer = await this.#request({ kind: 'spans', final });
         if (!answer.files) throw invalid('worker returned no archive response');
         files = answer.files;
+        archived = this.#progress(final).archived;
       } else
         this.#source.spans(final, (path: string, bytes: Uint8Array) => files.push([path, bytes]));
     }
-    const archived = this.#progress(final).archived;
     return { coverage: { seq: String(this.#seq), archived, final }, files };
   }
   /** @internal A checkpoint to resume from, or with `base`, the base of the final archive. */
   capture(base: boolean) {
     return { frontier: this.#frontier(), bytes: this.#source.checkpoint(base) };
+  }
+  /** @internal A checkpoint only when the recording or its durable coverage changed. */
+  checkpointAfter(last: Checkpoint) {
+    if (String(this.#seq) === last.seq && same(this.#coverage.archived, last.archived)) return;
+    return this.capture(false);
   }
   /** @internal The final archive's `frames.json`. */
   manifest(base: string) {
@@ -637,18 +698,18 @@ export class TileWriter {
       kind: 'append',
       recording: this.#index.recording,
       seq,
-      patch: patch instanceof Uint8Array ? patch.slice() : patch.toBytes(),
+      patch: new Uint8Array(frameBytes(patch)),
     };
     this.#appending = true;
     try {
       try {
-        await this.#live.apply(update);
+        await this.#live.take(update);
       } catch (cause) {
         // Batches replayed through the last publication are archived already: archiving again
         // would publish less than it.
         if (!coded(cause, 'limit') || update.seq <= BigInt(this.#index.published.seq)) throw cause;
         await this.#archived();
-        await this.#live.apply(update);
+        await this.#live.take(update);
       }
     } finally {
       this.#appending = false;
@@ -688,17 +749,22 @@ export class TileWriter {
    */
   async checkpoint(): Promise<LiveCursor> {
     this.#ready();
+    if (this.#index.published.final) return this.cursor;
     await this.#archived();
     return this.#serial(async () => {
       // Destroyed while the archive ran, the sources may be released.
       this.#check();
       const last = this.#index.checkpoint;
       if (this.#index.published.final) return this.cursor;
-      const { frontier, bytes } = this.#live.capture(false);
-      if (frontier.seq === last.seq && same(frontier.archived, last.archived))
-        return { recording: this.#index.recording, seq: BigInt(last.seq) };
-      // Each checkpoint has a name of its own, as the store keeps each file once.
-      const path = `${this.#index.recording}/checkpoints/${frontier.seq}-${random()}.latk`;
+      const snapshot = this.#live.checkpointAfter(last);
+      if (!snapshot) return this.cursor;
+      const { frontier, bytes } = snapshot;
+      // Each durable end only grows: their sum changes whenever coverage changes at this batch.
+      const entries = frontier.archived.reduce(
+        (total, row) => row.reduce((n, end) => n + BigInt(end), total),
+        0n,
+      );
+      const path = `${this.#index.recording}/checkpoints/${frontier.seq}-${entries}.latk`;
       await this.#store.put(path, bytes);
       await this.#reindex({ checkpoint: { ...frontier, data: path } });
       return { recording: this.#index.recording, seq: BigInt(frontier.seq) };
@@ -762,7 +828,7 @@ export class TileWriter {
 
   /** Archives what the batches completed, in the background, and again while batches complete more. */
   #archive() {
-    if (this.#closed) return;
+    if (this.#closed || this.#index.published.final) return;
     if (this.#archiving) {
       this.#again = true;
       return;
@@ -770,6 +836,7 @@ export class TileWriter {
     this.#archiving = true;
     void this.#serial(async () => {
       try {
+        if (this.#index.published.final) return;
         do {
           this.#again = false;
           const published = await this.#publish(false);

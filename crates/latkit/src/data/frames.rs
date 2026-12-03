@@ -141,7 +141,6 @@ impl Snapshot {
         let mut base = self.clone();
         let mut fields = Vec::new();
         for table in self.tables() {
-            let rows: Vec<usize> = (0..table.len()).collect();
             for (name, field) in &table.fields {
                 let Field::Sampled(samples, _) = field else { continue };
                 let place = fields.len();
@@ -159,7 +158,7 @@ impl Snapshot {
                         let entries = run.entries.start.max(index * entries_per_span)
                             ..run.entries.end.min((index + 1).saturating_mul(entries_per_span));
                         let part = Run { level: run.level, entries };
-                        let (at, values) = samples.read(&part, &rows);
+                        let (at, values) = samples.read_all(&part, table.len());
                         let op =
                             Op::frames(table.name.clone(), name.clone(), part.level, part.entries.start, at, values);
                         if span.as_ref().is_some_and(|(key, _)| *key != (part.level, index))

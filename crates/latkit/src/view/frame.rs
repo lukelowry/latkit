@@ -11,7 +11,7 @@
 use web_time::Instant;
 
 use super::drawing::Drawn;
-use super::marks::{Holding, Shown};
+use super::marks::Holding;
 use super::resources::{MARK_STRIDE, Resources};
 use super::sync::{Inputs, Rebuilt, Rows, Source, Window};
 use super::transition::{bound, holds_alike, in_place, moved};
@@ -150,7 +150,7 @@ impl View {
         let query = self.lay_out_lists(answers, self.sorted());
         let projected = self.projected();
         let mut uniform = uniforms::frame(&self.scene, &projected, frame.format.is_srgb(), elapsed, self.at);
-        let catch_up = self.comets_travel(&mut uniform, step, input);
+        self.comets_travel(&mut uniform, step, input);
         if self.signal.transparent() {
             uniform.background[3] = 0.0;
         }
@@ -166,7 +166,7 @@ impl View {
         let eye = uniforms::eye(&projected, self.size, self.pixel_ratio);
         let (sprites, under) = self.overlay(&mut inner);
         self.lay_out_blocks();
-        let (asks, below) = ([measure.is_some(), catch_up, input], &sprites[..under as usize]);
+        let (asks, below) = ([measure.is_some(), input], &sprites[..under as usize]);
         let (work, mut marks) = self.choose_still(&mut inner, frame, asks, &uniform, &eye, below);
         if let Some(readback) = self.prepare_rows(encoder, &mut inner, work) {
             self.measuring_started(readback, measure.and_then(|m| m.fit));
@@ -235,19 +235,9 @@ impl View {
         landed
     }
 
-    /// Moves comets on by `step` seconds, and gives shaders in `uniform` how long they have traveled
-    /// since their rows' travel was written: comets stand at that travel plus their flow times that
-    /// time, so frames move them with no pass over their rows. Returns whether this frame writes the
-    /// travel first, which the travel pass does at the flows the rows still hold: before anything
-    /// rewrites the rows comets ride, and every [`REWRITE`] seconds.
-    ///
-    /// In a frame the user steers (`input`), comets rest while the camera moves by anything but an
-    /// orbit: they fade out over [`FADE`] seconds as they slow to a stop, and once the camera has
-    /// held still for [`REST`] seconds, they fade back in and travel on. Comets too small to see
-    /// rest as well, each mark's on its own (see [`View::rest_tiny_comets`]). Hidden, they cost a
-    /// frame nothing. Pictures and
-    /// videos, and reduced motion, keep them.
-    fn comets_travel(&mut self, uniform: &mut wgsl::Frame, step: f64, input: bool) -> bool {
+    /// Advances each visible mark’s comets. Commit its elapsed time before a flow or row change,
+    /// or every `REWRITE` seconds to keep shader arithmetic precise.
+    fn comets_travel(&mut self, uniform: &mut wgsl::Frame, step: f64, input: bool) {
         let fades = input && self.moves();
         let resting = fades && self.rig.moved_at.is_some_and(|at| self.clock.now() - at < REST);
         let most = if fades { step / FADE } else { 1.0 };
@@ -255,14 +245,17 @@ impl View {
         let toward = if resting || tiny { 0.0 } else { 1.0 };
         self.comets_shown += (toward - self.comets_shown).clamp(-most, most);
         uniform.flow_shown = self.comets_shown as f32;
-        self.comet_clock += step * self.comets_shown;
-        let since = self.comet_clock - self.travel_written;
-        let catch_up = since > 0.0 && (since >= REWRITE || self.marks.iter().any(Shown::rewrites_comets));
-        if catch_up {
-            self.travel_written = self.comet_clock;
+        for mark in &mut self.marks {
+            mark.flow_step = 0.0;
+            if mark.drawable() && mark.mark.flows() {
+                if !mark.comets_rest {
+                    mark.flow_time += step * self.comets_shown;
+                }
+                if mark.flow_time > 0.0 && (mark.flow_time >= REWRITE || mark.rewrites_comets()) {
+                    mark.flow_step = std::mem::take(&mut mark.flow_time) as f32;
+                }
+            }
         }
-        (uniform.flow_step, uniform.flow_time) = if catch_up { (since as f32, 0.0) } else { (0.0, since as f32) };
-        catch_up
     }
 
     /// The effect time for this frame, and the seconds comets travel to reach it. Channels reading

@@ -71,13 +71,36 @@ pub struct Recording {
     finished: bool,
 }
 
+/// Bytes of prepared coordinates, values, and row-block extents for new frames at every level.
+fn suffix_bytes(rows: usize, first: u64, end: u64) -> Option<usize> {
+    let width =
+        rows.checked_mul(4)?.checked_add(rows.div_ceil(super::column::PAGE_ROWS).checked_mul(8)?)?.checked_add(8)?;
+    (0..=LEVELS).try_fold(0usize, |size, level| {
+        let count = usize::try_from(end / bucket_frames(level) - first / bucket_frames(level)).ok()?;
+        size.checked_add(count.checked_mul(sides(level))?.checked_mul(width)?)
+    })
+}
+
 impl Recording {
     /// Opens checkpoint `bytes` with `metadata`, the JSON of its fields, `chunk`, `maxPendingBytes`,
     /// `seq`, `archived`, `last`, and `final`.
     pub fn open(bytes: &[u8], metadata: &str) -> Result<Self> {
         let index: Bootstrap = crate::json::from_bytes(metadata.as_bytes())?;
-        let mut recording = Self::from_checkpoint(bytes, index.fields, index.chunk, index.max_pending_bytes)?;
-        recording.resume(counter(&index.seq)?, counters(index.archived)?, index.last, index.finished)?;
+        let mut recording =
+            Self::declared(Snapshot::from_bytes(bytes)?, index.fields, index.chunk, index.max_pending_bytes)?;
+        recording.seq = counter(&index.seq)?;
+        let mut last = index.last;
+        if last.len() != recording.fields.len() || last.iter().flatten().any(|t| !t.is_finite()) {
+            return Err(Error::invalid("invalid recording checkpoint"));
+        }
+        // At batch zero the original base may already hold frames, without a separately recorded last.
+        if recording.seq == 0 {
+            for (coordinate, &from) in last.iter_mut().zip(&recording.last) {
+                *coordinate = coordinate.or(from);
+            }
+        }
+        recording.publish(recording.seq, counters(index.archived)?, index.finished)?;
+        recording.check(last)?;
         Ok(recording)
     }
 
@@ -158,16 +181,10 @@ impl Recording {
         self.seq
     }
 
-    /// A recording from checkpoint `bytes`, as [`new`](Recording::new) makes one from a base, to take
-    /// up with [`resume`](Recording::resume), which checks it against what is archived.
-    pub fn from_checkpoint(bytes: &[u8], fields: Vec<(Name, Name)>, chunk: u32, limit: u64) -> Result<Self> {
-        Self::declared(Snapshot::from_bytes(bytes)?, fields, chunk, limit)
-    }
-
     /// Appends batch `seq` as [`append`](Recording::append) does, and returns the entries it added
     /// at every level, for [`install`](Recording::install) on a copy of the recording.
     pub fn prepare(&mut self, seq: u64, patch: Patch) -> Result<Vec<u8>> {
-        let before: Vec<_> = (0..self.fields.len()).map(|i| self.samples(i).end()).collect();
+        let before = self.heads();
         self.append(seq, patch)?;
         let mut out = crate::wire::Out::default();
         out.bytes(b"LR02");
@@ -176,6 +193,8 @@ impl Recording {
             let s = self.samples(i);
             out.u64(first);
             out.u64(s.end());
+            let rows = self.head.table(&self.fields[i].0).expect("declared").len();
+            out.0.reserve(suffix_bytes(rows, first, s.end()).expect("stored entries fit in memory"));
             s.write_suffix(first, &mut out);
         }
         Ok(out.0)
@@ -185,6 +204,11 @@ impl Recording {
     /// decoding the batch or building its levels again. Fails, changing nothing, unless they follow
     /// this recording's last batch.
     pub fn install(&mut self, bytes: &[u8]) -> Result<()> {
+        self.install_if(bytes, None).map(drop)
+    }
+
+    /// A prepared batch with an optional publication to check before growing any shared pages.
+    pub(crate) fn install_if(&mut self, bytes: &[u8], published: Option<(&[Vec<u64>], bool)>) -> Result<bool> {
         let invalid = || Error::invalid("invalid recording worker response");
         let mut input = crate::wire::In::new(bytes);
         if input.bytes(4) != Some(b"LR02") {
@@ -204,23 +228,14 @@ impl Recording {
                 return Err(invalid());
             }
             let rows = self.head.table(table).expect("declared").len();
-            let extents = rows.div_ceil(super::PAGE_ROWS).checked_mul(8).ok_or_else(invalid)?;
-            let width = rows
-                .checked_mul(4)
-                .and_then(|n| n.checked_add(extents))
-                .and_then(|n| n.checked_add(8))
-                .ok_or_else(invalid)?;
-            for l in 0..=LEVELS {
-                let count =
-                    usize::try_from(end / bucket_frames(l) - first / bucket_frames(l)).map_err(|_| invalid())?;
-                check
-                    .bytes(count.checked_mul(width).and_then(|n| n.checked_mul(sides(l))).ok_or_else(invalid)?)
-                    .ok_or_else(invalid)?;
-            }
+            check.bytes(suffix_bytes(rows, first, end).ok_or_else(invalid)?).ok_or_else(invalid)?;
             ends.push(end);
         }
         if !check.is_empty() || self.size(&ends) > self.limit {
             return Err(invalid());
+        }
+        if published.is_some_and(|(ranges, terminal)| !self.covers(&ends, ranges, terminal)) {
+            return Ok(false);
         }
         for (i, (table, field)) in self.fields.iter().enumerate() {
             let _ = input.u64();
@@ -236,7 +251,7 @@ impl Recording {
             });
         }
         self.seq = seq;
-        Ok(())
+        Ok(true)
     }
     /// Per field, the end of the entries archived at each level, from level 0.
     pub fn archived(&self) -> &[Vec<u64>] {
@@ -251,6 +266,11 @@ impl Recording {
     fn samples(&self, i: usize) -> &Samples {
         let (table, field) = &self.fields[i];
         Self::sample(&self.head, table, field).expect("declared")
+    }
+
+    /// Each field's frame count at this batch.
+    fn heads(&self) -> Vec<u64> {
+        (0..self.fields.len()).map(|i| self.samples(i).end()).collect()
     }
 
     /// The bytes of the entries not yet archived when each field's frames end at `ends`.
@@ -275,14 +295,20 @@ impl Recording {
     /// not decrease. A batch already appended does nothing. Fails, changing nothing, for any batch
     /// but the next, an append of other fields, or one past `limit`.
     pub fn append(&mut self, seq: u64, patch: Patch) -> Result<()> {
+        self.append_if(seq, patch, None).map(drop)
+    }
+
+    /// A raw batch with an optional publication to check before growing any shared pages.
+    pub(crate) fn append_if(&mut self, seq: u64, patch: Patch, published: Option<(&[Vec<u64>], bool)>) -> Result<bool> {
         if seq <= self.seq {
-            return Ok(());
+            return Ok(published
+                .is_none_or(|(ranges, terminal)| seq == self.seq && self.covers(&self.heads(), ranges, terminal)));
         }
         if self.finished || self.seq.checked_add(1) != Some(seq) {
             return Err(Error::invalid("expected the next append sequence of an open recording"));
         }
         let mut last = self.last.clone();
-        let mut ends: Vec<_> = (0..self.fields.len()).map(|i| self.samples(i).end()).collect();
+        let mut ends = self.heads();
         for op in &patch.ops {
             let Op::Append { table, at, ids: None, fields } = op else {
                 return Err(Error::invalid("live recordings accept only appends of every row"));
@@ -310,9 +336,12 @@ impl Recording {
         if self.size(&ends) > self.limit {
             return Err(Error::Limit("await archive publication before appending".into()));
         }
+        if published.is_some_and(|(ranges, terminal)| !self.covers(&ends, ranges, terminal)) {
+            return Ok(false);
+        }
         let next = self.head.applied(patch)?;
         (self.head, self.last, self.seq) = (next, last, seq);
-        Ok(())
+        Ok(true)
     }
 
     /// Per field and level, the end of the entries complete spans hold, or with `terminal`, of all.
@@ -370,18 +399,8 @@ impl Recording {
                 Err(Error::invalid("stale publication extends durable coverage"))
             };
         }
-        let possible = self.publishable(terminal);
-        for (i, row) in ends.iter().enumerate() {
-            if row.len() != LEVELS as usize + 1
-                || row.iter().enumerate().any(|(l, &n)| {
-                    n < self.archived[i][l]
-                        || n > possible[i][l]
-                        || (terminal && n != possible[i][l])
-                        || (!terminal && !n.is_multiple_of(u64::from(self.chunk)))
-                })
-            {
-                return Err(Error::invalid("invalid durable entry ranges"));
-            }
+        if !self.covers(&self.heads(), &ends, terminal) {
+            return Err(Error::invalid("invalid durable entry ranges"));
         }
         for (i, (table, field)) in self.fields.iter().enumerate() {
             if ends[i] != self.archived[i] {
@@ -401,23 +420,21 @@ impl Recording {
         Ok(())
     }
 
-    /// Takes up a checkpoint's batch number `seq`, archived `ends`, and `last` coordinates. At the
-    /// recording's start, batch 0, a field without a `last` coordinate takes its last frame's.
-    pub fn resume(&mut self, seq: u64, ends: Vec<Vec<u64>>, mut last: Vec<Option<f64>>, terminal: bool) -> Result<()> {
-        if self.seq != 0 || last.len() != self.fields.len() || last.iter().flatten().any(|t| !t.is_finite()) {
-            return Err(Error::invalid("invalid recording checkpoint"));
-        }
-        let mut next = self.clone();
-        next.seq = seq;
-        next.publish(seq, ends, terminal)?;
-        if seq == 0 {
-            for (coordinate, &from) in last.iter_mut().zip(&self.last) {
-                *coordinate = coordinate.or(from);
-            }
-        }
-        next.check(last)?;
-        *self = next;
-        Ok(())
+    /// Whether a batch with field frame counts `heads` can publish `ends`.
+    fn covers(&self, heads: &[u64], ends: &[Vec<u64>], terminal: bool) -> bool {
+        ends.len() == heads.len()
+            && ends.iter().enumerate().all(|(i, row)| {
+                row.len() == LEVELS as usize + 1
+                    && row.iter().enumerate().all(|(l, &n)| {
+                        let possible = heads[i] / bucket_frames(l as u32);
+                        n >= self.archived[i][l]
+                            && if terminal {
+                                n == possible
+                            } else {
+                                n <= possible && n.is_multiple_of(u64::from(self.chunk))
+                            }
+                    })
+            })
     }
 
     /// Takes `last` as each field's last coordinate once the head holds what it should: every
@@ -439,8 +456,7 @@ impl Recording {
                 }
             }
         }
-        let heads: Vec<_> = (0..self.fields.len()).map(|i| self.samples(i).end()).collect();
-        if self.size(&heads) > self.limit {
+        if self.size(&self.heads()) > self.limit {
             return Err(Error::Limit("the entries not yet archived pass the pending byte limit".into()));
         }
         self.last = last;
@@ -540,9 +556,17 @@ mod tests {
             renderer.publish(seq, ends.clone(), false).unwrap();
             if end == 70 {
                 let bytes = renderer.snapshot().to_bytes();
-                let mut reopened = Recording::from_checkpoint(&bytes, renderer.fields.clone(), 8, 32 << 20).unwrap();
-                reopened.resume(seq, ends, renderer.last.clone(), false).unwrap();
-                worker = reopened;
+                let mut metadata = serde_json::json!({
+                    "fields": renderer.fields, "chunk": 8, "maxPendingBytes": 32 << 20,
+                    "seq": seq.to_string(), "archived": serde_json::from_str::<serde_json::Value>(&renderer.ends_json(false)).unwrap(),
+                    "last": renderer.last, "final": false
+                });
+                worker = Recording::open(&bytes, &metadata.to_string()).unwrap();
+                metadata["archived"] = serde_json::json!([vec!["0"; LEVELS as usize + 1]]);
+                assert!(
+                    Recording::open(&bytes, &metadata.to_string()).is_err(),
+                    "released frames must be accounted for"
+                );
             }
         }
         worker
@@ -574,8 +598,12 @@ mod tests {
         let mut renderer = worker.clone();
         for (seq, field, start, end) in [(1, "p", 0, 8), (2, "v", 0, 2), (3, "p", 8, 12)] {
             let at = (start..end).map(f64::from).collect::<Vec<_>>();
-            let delta = worker.prepare(seq, Patch::new().append("Bus", at.clone(), [(field, at)])).unwrap();
+            let patch = Patch::new().append("Bus", at.clone(), [(field, at)]);
+            let delta = worker.prepare(seq, patch.clone()).unwrap();
             let before = renderer.snapshot().to_bytes();
+            let impossible = vec![vec![u64::MAX; LEVELS as usize + 1]; 2];
+            assert!(!renderer.append_if(seq, patch, Some((&impossible, true))).unwrap());
+            assert!(!renderer.install_if(&delta, Some((&impossible, true))).unwrap());
             assert!(renderer.install(&delta[..delta.len() - 1]).is_err());
             assert_eq!(renderer.sequence(), seq - 1);
             assert_eq!(renderer.snapshot().to_bytes(), before);
@@ -586,6 +614,8 @@ mod tests {
             renderer.publish(seq, ends, false).unwrap();
         }
         assert_eq!(renderer.last(), [Some(1.), Some(11.)]);
+        let complete = renderer.publishable(true);
+        assert!(!renderer.append_if(1, Patch::new(), Some((&complete, true))).unwrap(), "a final cannot move back");
         assert_eq!((renderer.archived()[0][0], renderer.archived()[1][0]), (0, 8));
     }
 

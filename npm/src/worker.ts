@@ -15,6 +15,8 @@ const scope = globalThis as unknown as {
 let ready = false;
 let recording: Ingest | undefined;
 scope.onmessage = ({ data }) => {
+  const patch =
+    'kind' in data && data.kind === 'append' && data.returnPatch ? data.patch : undefined;
   try {
     if (data instanceof WebAssembly.Module) {
       initSync({ module: data });
@@ -35,7 +37,8 @@ scope.onmessage = ({ data }) => {
       if (p) recording.publish(p.seq, p.ends, p.final);
       if (data.kind === 'append') {
         const bytes = recording.append(data.seq, data.patch);
-        scope.postMessage({ bytes }, [bytes.buffer]);
+        if (patch) scope.postMessage({ bytes, patch }, [bytes.buffer, patch.buffer as ArrayBuffer]);
+        else scope.postMessage({ bytes }, [bytes.buffer]);
         return;
       }
       const files: FileBytes[] = [];
@@ -46,6 +49,7 @@ scope.onmessage = ({ data }) => {
       );
     }
   } catch (error) {
-    scope.postMessage({ error: String(error) });
+    if (patch) scope.postMessage({ error: String(error), patch }, [patch.buffer as ArrayBuffer]);
+    else scope.postMessage({ error: String(error) });
   }
 };

@@ -283,6 +283,8 @@ pub(crate) fn mark(
     mark.kind = shown.kind().code();
     look(&mut mark, shown.mark.theme_or(&scene.theme), scene, projected);
     mark.rows = shown.rows;
+    mark.flow_step = shown.flow_step;
+    mark.flow_time = shown.flow_time as f32;
     mark.exits = shown.exits;
     mark.held = shown.held();
     mark.row_runs = shown.offsets.runs;
@@ -335,12 +337,8 @@ pub(crate) fn mark(
             mark.glow_opacity = drawing.glow_opacity;
             mark.glow_color = glow.color.map_or(0, Color::packed);
         }
-        if let Some([records, points, rows, capacity, head]) = shown.tables.trace_layout(shown.offsets.columns) {
-            mark.trace = records;
-            mark.trace_points = points;
-            mark.trace_rows = rows;
-            mark.trace_capacity = capacity;
-            mark.trace_head = head;
+        if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns) {
+            [mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head] = layout;
         }
         fill(&mut mark, shown, drawing);
         mark.markers = described(&drawing.stroke_markers);
