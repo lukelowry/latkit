@@ -20,10 +20,10 @@ use super::View;
 use super::kept::KeptTable;
 use crate::data::{Field, Name, Reference, Runs, Table, UNWIRED, Version};
 use crate::derive::order::{Order, Written};
-use crate::derive::stamp_of;
 use crate::derive::tiled::{Chosen, Draw, Place};
 use crate::gpu::shaders as wgsl;
 use crate::gpu::shaders::PAGE_ROWS;
+use crate::stamp::stamp_of;
 
 /// Flag bit of a slot holding a page of kept rows. The low bits are that page's number.
 const KEPT: u32 = 1 << 31;

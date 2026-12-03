@@ -27,6 +27,7 @@ pub(crate) struct Compiled {
 /// when it compiles to more than 32 channels, or when its options keep more values for each row than
 /// a row of state holds.
 pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Result<Option<Compiled>> {
+    let context = Context { theme: mark.theme_or(context.theme), ..context };
     let style = mark.style();
     let Some(data) = all.iter().find(|d| *d.name() == style.data) else { return Ok(None) };
     let Some(table) = data.table(&style.table) else { return Ok(None) };

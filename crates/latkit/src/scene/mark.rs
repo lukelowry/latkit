@@ -121,6 +121,8 @@ pub(crate) struct Style {
     pub(crate) label: Option<Label>,
     pub(crate) legend: Option<super::Legend>,
     pub(crate) shade: Option<super::Shade>,
+    /// The mark's own theme, in place of the scene's.
+    pub(crate) theme: Option<Box<super::Theme>>,
 }
 
 /// Options of marks that draw strokes: edges and lines.
@@ -211,6 +213,7 @@ impl Style {
             label: None,
             legend: None,
             shade: None,
+            theme: None,
         }
     }
 }
@@ -534,6 +537,11 @@ impl Mark {
     /// not draws none either.
     pub(crate) fn active_glow(&self) -> Option<&crate::Glow> {
         self.drawn_glow().ok().flatten()
+    }
+
+    /// The theme the mark draws with: its own, or else the scene's `theme`.
+    pub(crate) fn theme_or<'a>(&'a self, theme: &'a super::Theme) -> &'a super::Theme {
+        self.style().theme.as_deref().unwrap_or(theme)
     }
 
     pub(crate) fn style(&self) -> &Style {
@@ -1228,6 +1236,11 @@ macro_rules! mark {
             /// WGSL that colors each pixel of the rows before it blends: its source and inputs. See
             /// [`Shade`](crate::Shade).
             shade: Option<$crate::Shade>,
+            /// How the mark looks: the scene's theme with these options changed, for this mark
+            /// alone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,
+            /// `focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps
+            /// the mark at full opacity while rows of others are selected.
+            theme: Option<Box<$crate::Theme>>,
         }
 
         impl Form {
@@ -1245,6 +1258,7 @@ macro_rules! mark {
                     label: self.label.clone(),
                     legend: self.legend.clone(),
                     shade: self.shade.clone(),
+                    theme: self.theme.clone(),
                 }
             }
         }
@@ -1355,6 +1369,23 @@ macro_rules! style_methods {
             #[must_use]
             pub fn shade(mut self, shade: $crate::Shade) -> Self {
                 self.style.shade = Some(shade);
+                self
+            }
+
+            /// Sets how the mark looks, in place of the scene's [`Theme`](crate::Theme). The
+            /// groups marks read apply: `vertex`, `edge`, `line`, `area`, `text`, `focus`,
+            /// `flow`, `dash`, `missing`, and `contrast`. To change a few options, start from the
+            /// scene's theme:
+            ///
+            /// ```
+            /// # use latkit::{Areas, Theme};
+            /// let mut land = Theme::dark();
+            /// land.focus.dim = 1.0;
+            /// let land = Areas::of("map", "land").theme(land);
+            /// ```
+            #[must_use]
+            pub fn theme(mut self, theme: $crate::Theme) -> Self {
+                self.style.theme = Some(Box::new(theme));
                 self
             }
         }

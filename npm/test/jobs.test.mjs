@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { Worker as NodeWorker } from 'node:worker_threads';
 
 const directory = process.env.LATKIT_TEST_PACKAGE ?? path.resolve(import.meta.dirname, '..');
 const { compiled, jobs } = await import(pathToFileURL(path.join(directory, 'dist/jobs.js')).href);
@@ -11,6 +13,120 @@ const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 
 const loaded = () => Promise.resolve(module);
 /** Resolves once pending promises have settled. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test(
+  'recording workers return transferred batches for retries and retire at the terminal publication',
+  { timeout: 20_000 },
+  async (t) => {
+    const { load, Data, Patch, Tiles, TileWriter } = await import(
+      pathToFileURL(path.join(directory, 'dist/index.js')).href
+    );
+    // Run the shipped browser worker on a real thread with the browser's two message methods.
+    const entry = new URL(
+      'data:text/javascript,' +
+        encodeURIComponent(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    globalThis.postMessage = (value, transfer) => parentPort.postMessage(value, transfer);
+    await import(workerData);
+    parentPort.on('message', data => globalThis.onmessage({ data }));
+  `),
+    );
+    const workers = new Set();
+    let refused = 0;
+    let echoes = 0;
+    let release;
+    const slow = new Promise((resolve) => {
+      release = resolve;
+    });
+    const worker = () => {
+      const thread = new NodeWorker(entry, {
+        workerData: pathToFileURL(path.join(directory, 'dist/worker.js')).href,
+      });
+      const handle = {
+        postMessage(value, transfer) {
+          thread.postMessage(value, transfer);
+        },
+        terminate() {
+          workers.delete(handle);
+          void thread.terminate();
+        },
+      };
+      thread.on('message', (data) => {
+        if (data.patch) echoes++;
+        if (data.error?.startsWith('limit|')) {
+          refused++;
+          release();
+        }
+        handle.onmessage?.({ data });
+      });
+      thread.on('error', (error) => handle.onerror?.(error));
+      workers.add(handle);
+      return handle;
+    };
+    t.after(() => {
+      release();
+      for (const w of workers) w.terminate();
+    });
+    const [wasm, jobs] = ['latkit', 'latkit_jobs'].map(
+      (name) =>
+        new WebAssembly.Module(fs.readFileSync(path.join(directory, `pkg/${name}_bg.wasm`))),
+    );
+    await load({ wasm, jobs, worker });
+    const files = new Map();
+    const store = {
+      async read(p) {
+        return files.get(p);
+      },
+      async put(p, b) {
+        if (p.includes('/0/')) await slow;
+        files.set(p, b);
+      },
+      async publish(p, b) {
+        files.set(p, b);
+      },
+    };
+    const base = new Data('grid').axis('time', 's').replace('Bus', { count: 100 });
+    const writer = await TileWriter.create(base, {
+      store,
+      fields: [['Bus', 'v']],
+      chunk: 8,
+      maxPendingBytes: 42_432,
+    });
+    const reader = await Tiles.live('grid', 'live.json', { fetch: store.read });
+    const batch = (first) =>
+      new Patch('grid')
+        .append(
+          'Bus',
+          Array.from({ length: 70 }, (_, i) => first + i),
+          { v: new Float32Array(7000) },
+        )
+        .toBytes();
+    const expected = batch(0);
+    const buffer = Buffer.allocUnsafeSlow(expected.length + 9).subarray(9);
+    buffer.set(expected);
+    const one = await writer.append(buffer);
+    assert.equal(buffer.byteLength, expected.length);
+    buffer.fill(0);
+    assert.deepEqual(one.patch, expected);
+    const two = await writer.append(batch(70));
+    assert.equal(refused, 1, 'archive progress allowed the same transferred batch to be retried');
+    assert.deepEqual(two.patch, batch(70));
+    assert.equal(echoes, 3, 'both accepted writer batches and the refusal returned the payload');
+    await reader.apply(one);
+    const final = await writer.finish();
+    assert.equal(workers.size, 1, 'the finished writer released its worker');
+    await reader.apply(final);
+    assert.equal(workers.size, 1, 'the reader still needs the announced final batch');
+    await reader.apply(two);
+    assert.equal(echoes, 3, 'reader ingests do not send their payload back');
+    assert.equal(workers.size, 0, 'the reader released its worker on catching up');
+    await writer.checkpoint();
+    assert.equal(workers.size, 0);
+    reader.destroy();
+    writer.destroy();
+    base.destroy();
+  },
+);
 
 class Worker {
   onmessage = null;

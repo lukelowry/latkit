@@ -772,19 +772,19 @@ fn lane_of(row: u32) -> Lane {
 // edges converge by fanning. Such a row draws one more segment at each end, from its vertex's center
 // out to its offset.
 fn fans(l: Lane) -> bool {
-    return (frame.converge == CONVERGE_FAN) & (l.offset != 0.0);
+    return (mark.converge == CONVERGE_FAN) & (l.offset != 0.0);
 }
 
 // The step between neighboring parallel edges of `p`'s family, in CSS pixels: an edge's width plus
 // the theme's gap. Squeezed, the family fits within `SQUEEZE_FILL` of the smaller of its vertices,
 // across the line between their centers on screen, `a` and `b`.
 fn lane_step(p: SegmentPoints, a: vec2f, b: vec2f) -> f32 {
-    let step = p.width + frame.gap;
+    let step = p.width + mark.gap;
     let across = beside(normalize(b - a + vec2f(1e-6, 0.0)));
     let room = SQUEEZE_FILL * min(marker_across(p.vertex_a, across), marker_across(p.vertex_b, across));
     // Half the family's width, in steps.
     let half = 0.5 * f32(max(p.lane.size, 1u) - 1u) * p.lane.step;
-    return select(step, min(step, room / max(half, 1e-6)), frame.converge == CONVERGE_SQUEEZE);
+    return select(step, min(step, room / max(half, 1e-6)), mark.converge == CONVERGE_SQUEEZE);
 }
 
 // Whether lane `l` is left out where neighboring parallel edges, `apart` CSS pixels apart, would lie

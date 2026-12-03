@@ -29,8 +29,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
-use rustc_hash::FxHasher;
-
 use crate::data::{Column, Field, Keyed, Name, Op, Patch, Snapshot, Table, Value, Values, Version};
 use crate::gpu::readback::Readback;
 use crate::gpu::work::{Count, Counters};
@@ -38,18 +36,6 @@ use crate::host::{Host, Job, Key, Request};
 use crate::tiles::TileSets;
 use crate::{Pending, Result, Scene};
 use places::Places;
-
-/// Hashes `inputs` into a stamp. Never 0, which means no value has been made yet.
-pub(crate) fn stamp_of(inputs: impl Hash) -> u64 {
-    stamp_with(|hasher| inputs.hash(hasher))
-}
-
-/// A stamp of what `hash` writes, for inputs that hash themselves into a hasher.
-pub(crate) fn stamp_with(hash: impl FnOnce(&mut FxHasher)) -> u64 {
-    let mut hasher = FxHasher::default();
-    hash(&mut hasher);
-    hasher.finish().max(1)
-}
 
 /// Work whose bytes arrive later: a GPU readback, or a host job or fetch.
 pub(crate) trait Answer {

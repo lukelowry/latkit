@@ -174,7 +174,14 @@ pub(crate) struct Inner {
     pub(crate) icons: Icons,
     pub(crate) readbacks: Readbacks,
     pub(crate) host: Option<Arc<dyn Host>>,
-    pub(crate) budget: Budget,
+    /// The budget asked for, the device's defaults, the bytes of pages it binds, the most bytes a
+    /// device gave when it had no memory for more, and what views plan within: the budget asked
+    /// for, with the defaults for the options it leaves out, within both of those.
+    pub(crate) asked: Budget,
+    defaults: Limits,
+    bindable: u64,
+    ceiling: Option<u64>,
+    pub(crate) budget: Limits,
     /// Each view's share of the budget, which it plans within.
     pub(crate) ledger: Ledger,
     /// What the current frame may still upload. Views drawn together share it.
@@ -207,10 +214,17 @@ impl Inner {
             self.arena.begin_frame(device, queue);
             self.tiles.trim(self.budget.tiles);
             if let Some(granted) = self.arena.refused() {
-                self.budget.bytes = self.budget.bytes.min(granted);
+                self.lower(granted);
             }
         }
         self.frame.drawn.push(view);
+    }
+
+    /// Uses at most `granted` bytes from now on, what the device gave when it had no memory for
+    /// more, however much is asked.
+    fn lower(&mut self, granted: u64) {
+        self.ceiling = Some(self.ceiling.map_or(granted, |ceiling| ceiling.min(granted)));
+        self.budget.bytes = self.budget.bytes.min(granted);
     }
 }
 
@@ -280,8 +294,8 @@ impl Ledger {
 }
 
 /// How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside
-/// it for the tiles they fetched.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+/// it for the tiles they fetched. Each option left out takes its default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Budget {
     /// GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's
@@ -291,24 +305,31 @@ pub struct Budget {
     /// freed instead, so a recording that forgets its oldest frames keeps only what it holds.
     /// Defaults to half the device's addressable word-texture capacity, at most 1 GiB. The page
     /// pool grows as data needs it and never shrinks, so set the budget before drawing data. A
-    /// device without the memory to grow the pool further lowers the budget to the pool's size.
-    pub bytes: u64,
+    /// device without the memory to grow the pool further uses no more than it gave, and so does
+    /// the device views move to after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub bytes: Option<u64>,
     /// The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to
     /// 32 MiB.
-    pub upload_per_frame: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub upload_per_frame: Option<u64>,
     /// Memory in bytes for the tiles fetched from every [`Tiles`](crate::Tiles) source the views
     /// draw, and the rows decoded from them. Tiles a view draws always stay. Past this, the tiles
     /// no view draws are dropped, least recently drawn first, and fetched again if drawn again.
     /// Defaults to 256 MiB.
-    #[serde(default = "Budget::default_tiles")]
-    pub tiles: u64,
-    /// The most trace segments a frame draws on plots. A
-    /// plot draws only the columns that changed, so this bounds the frames that draw every column
-    /// again: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the
-    /// traces it has, stretched to the new range, and draws the newest columns first over the next
-    /// frames. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000.
-    #[serde(default = "Budget::default_draw")]
-    pub draw_per_frame: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub tiles: Option<u64>,
+    /// The most trace segments a frame draws on plots. A plot draws only the columns that changed,
+    /// so this bounds the frames that draw every column again: after a zoom, a new value range, a
+    /// resize, or a restyle. Past it, a plot shows the traces it has, stretched to the new range,
+    /// and draws the newest columns first over the next frames. A frame drawn for a picture or a
+    /// video always draws them whole. Defaults to 250,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub draw_per_frame: Option<u64>,
 }
 
 /// The most bytes the default budget holds. How far a binding can address says nothing about free
@@ -316,29 +337,41 @@ pub struct Budget {
 /// that knows its device sets more.
 const DEFAULT_BYTES: u64 = 1 << 30;
 
-impl Budget {
-    /// The default budget: half the word-texture capacity `device` addresses, at most
+/// A budget with every option resolved: what views plan within.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Limits {
+    pub(crate) bytes: u64,
+    pub(crate) upload_per_frame: u64,
+    pub(crate) tiles: u64,
+    pub(crate) draw_per_frame: u64,
+}
+
+/// The most bytes of pages `device` binds: a word texture with its most layers.
+pub(crate) fn bindable(device: &wgpu::Device) -> u64 {
+    u64::from(words::LAYER_WORDS) * u64::from(device.limits().max_texture_array_layers) * 4
+}
+
+impl Limits {
+    /// The defaults on `device`: half the word-texture capacity it addresses, at most
     /// `DEFAULT_BYTES`, 32 MiB uploaded per frame, 256 MiB of tiles, and 250,000 segments drawn per
     /// frame.
-    fn of(device: &wgpu::Device) -> Budget {
-        let limits = device.limits();
-        let largest = u64::from(words::LAYER_WORDS) * u64::from(limits.max_texture_array_layers) * 4;
-        Budget {
-            bytes: (largest / 2).min(DEFAULT_BYTES),
+    fn of(device: &wgpu::Device) -> Limits {
+        Limits {
+            bytes: (bindable(device) / 2).min(DEFAULT_BYTES),
             upload_per_frame: 32 << 20,
-            tiles: Budget::default_tiles(),
-            draw_per_frame: Budget::default_draw(),
+            tiles: 256 << 20,
+            draw_per_frame: 250_000,
         }
     }
 
-    /// The trace segments drawn per frame unless a budget says otherwise.
-    fn default_draw() -> u64 {
-        250_000
-    }
-
-    /// The bytes of tiles kept unless a budget says otherwise.
-    fn default_tiles() -> u64 {
-        256 << 20
+    /// `asked`, each option left out taken from these defaults, with at most `most` bytes.
+    fn with(self, asked: Budget, most: u64) -> Limits {
+        Limits {
+            bytes: asked.bytes.unwrap_or(self.bytes).min(most),
+            upload_per_frame: asked.upload_per_frame.unwrap_or(self.upload_per_frame),
+            tiles: asked.tiles.unwrap_or(self.tiles),
+            draw_per_frame: asked.draw_per_frame.unwrap_or(self.draw_per_frame),
+        }
     }
 }
 
@@ -438,7 +471,7 @@ impl Gpu {
         {
             let mut inner = self.0.lock();
             let Some(granted) = inner.arena.broken() else { return };
-            inner.budget.bytes = inner.budget.bytes.min(granted);
+            inner.lower(granted);
         }
         self.device_events().lost();
         if self.0.instance.is_some() {
@@ -461,7 +494,9 @@ impl Gpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let budget = Budget::of(&device);
+        let defaults = Limits::of(&device);
+        let bindable = bindable(&device);
+        let budget = defaults;
         let counters = Arc::new(Counters::default());
         let queue = Queue::new(queue, counters.clone());
         #[cfg_attr(
@@ -487,6 +522,10 @@ impl Gpu {
                 icons: Icons::icons(&device),
                 readbacks: Readbacks::counted(counters.clone(), queue.retired()),
                 host: None,
+                asked: Budget::default(),
+                defaults,
+                bindable,
+                ceiling: None,
                 budget,
                 ledger: Ledger::default(),
                 frame: Allowance::default(),
@@ -562,17 +601,42 @@ impl Gpu {
         self.0.adapter.as_ref()
     }
 
-    /// Sets how much GPU memory latkit uses. Bytes beyond what the device can bind are not used.
+    /// Sets how much memory latkit uses: `budget`, with the defaults for the options it leaves
+    /// out. Bytes beyond what the device can bind are not used, nor bytes past what a device gave
+    /// when it had no memory for more.
     pub fn set_budget(&self, budget: Budget) {
         let mut inner = self.0.lock();
-        inner.arena.set_limit(&self.0.device, budget.bytes);
-        inner.budget = budget;
+        inner.asked = budget;
+        let most = inner.ceiling.map_or(inner.bindable, |ceiling| ceiling.min(inner.bindable));
+        inner.budget = inner.defaults.with(budget, most);
+        let bytes = inner.budget.bytes;
+        inner.arena.set_limit(&self.0.device, bytes);
     }
 
-    /// How much GPU memory latkit uses: the budget set, or the default, lowered to what the device
-    /// gave if it had no memory for more.
+    /// How much memory latkit uses: the budget set, each option it left out at its default, and
+    /// its bytes within what the device binds, lowered to what a device gave if it had no memory
+    /// for more. Every option is set.
     pub fn budget(&self) -> Budget {
-        self.0.lock().budget
+        let limits = self.0.lock().budget;
+        Budget {
+            bytes: Some(limits.bytes),
+            upload_per_frame: Some(limits.upload_per_frame),
+            tiles: Some(limits.tiles),
+            draw_per_frame: Some(limits.draw_per_frame),
+        }
+    }
+
+    /// Takes the budget `from` was set, and the most bytes its device gave when it had no memory for
+    /// more, as when views move here from a lost device.
+    pub fn adopt_budget(&self, from: &Gpu) {
+        let (asked, ceiling) = {
+            let from = from.0.lock();
+            (from.asked, from.ceiling)
+        };
+        if let Some(granted) = ceiling {
+            self.0.lock().lower(granted);
+        }
+        self.set_budget(asked);
     }
 
     /// Bytes resident on the GPU for all its views: data pages and each view's per-row state.
@@ -666,12 +730,21 @@ mod tests {
         gpu.0.lock().arena.refuse(granted);
         gpu.give_up_if_refused();
         assert!(gpu.lost(), "the device is given up, so its views move to a new one");
-        assert_eq!(gpu.budget().bytes, granted, "within the memory it gave");
+        assert_eq!(gpu.budget().bytes, Some(granted), "within the memory it gave");
         let raised = gpu.0.raised.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(raised.since(0).count(), 0, "and that is no error");
         drop(raised);
         gpu.give_up_if_refused();
-        assert_eq!(gpu.budget().bytes, granted, "once");
+        assert_eq!(gpu.budget().bytes, Some(granted), "once");
+        // Asking for more keeps within it, and so does the device views move to, which keeps what
+        // was asked.
+        gpu.set_budget(super::Budget { bytes: Some(granted * 4), tiles: Some(1 << 20), ..super::Budget::default() });
+        assert_eq!(gpu.budget().bytes, Some(granted));
+        let Some(next) = super::testing::gpu() else { return };
+        next.adopt_budget(&gpu);
+        let budget = next.budget();
+        assert_eq!((budget.bytes, budget.tiles), (Some(granted), Some(1 << 20)));
+        assert_eq!(budget.draw_per_frame, Some(250_000), "an option left out takes its default");
     }
 
     #[test]

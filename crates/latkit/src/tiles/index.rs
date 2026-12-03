@@ -140,6 +140,9 @@ impl Tiles {
     /// # }
     /// ```
     pub async fn describe(&self, host: &dyn Host) -> Result<TilesDescription> {
+        if self.live.is_some() {
+            return Ok(TilesDescription::default());
+        }
         let fetch = |request: &Request| match &self.fetch {
             Some(fetch) => fetch(request),
             None => host.fetch(request),

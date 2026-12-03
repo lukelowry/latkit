@@ -563,26 +563,9 @@ struct Frame {
     fitting: u32,
     // 1 when the target stores linear color (an sRGB format), so outputs convert from sRGB.
     linear: u32,
-    glow: f32,
-    dim: f32,
-    dash: f32,
-    // Comets: spacing and tail length in `flow_unit`, and head width in CSS pixels. `flow_step` is
-    // the seconds the travel pass adds to rows' travel this frame, and `flow_time` the seconds
-    // comets have moved on since their rows' travel was written.
-    flow_spacing: f32,
-    flow_length: f32,
-    flow_width: f32,
-    flow_unit: u32,
-    flow_step: f32,
-    flow_time: f32,
-    // The space between neighboring parallel edges, in CSS pixels.
-    gap: f32,
-    // Scale factor for a hovered vertex sized in CSS pixels.
-    grow: f32,
-    halo: f32,
+    // How far comets show, from 0 while the camera moves to 1 once it rests.
+    flow_shown: f32,
     zoom: f32,
-    // How parallel edges come together at their vertices: a `CONVERGE_` code.
-    converge: u32,
     // The grid on a plane or the earth: its kind, how far its finer step has faded in (0 to 1),
     // and the width of a line in CSS pixels. `grid_step` holds the two steps its lines lie at, the
     // finer then the coarser, in position units. `grid_phase` holds the camera's center as a
@@ -592,9 +575,6 @@ struct Frame {
     grid_width: f32,
     grid_step: vec2f,
     grid_phase: vec4f,
-    hover: vec4f,
-    selected: vec4f,
-    flow: vec4f,
     background: vec4f,
     // The earth's ground color.
     ground: vec4f,
@@ -612,12 +592,10 @@ struct Frame {
     probe_way: vec2f,
     probe_skip: vec2u,
     probe_covers: u32,
-    // The camera latitude's basis and sphere radius, computed once per frame. These occupy
-    // the three padding words before the aligned theme array.
+    // The camera latitude's basis and sphere radius, computed once per frame.
     latitude_sin: f32,
     latitude_cos: f32,
     globe_radius: f32,
-    theme: array<vec4u, 4>,
 }
 
 // The view's camera, which every pass projects through.
@@ -767,6 +745,32 @@ struct Mark {
     // pixel's place in the page adds to give its place in the view, as a shade reads it. 0 for any
     // other draw.
     shift: f32,
+    // How the mark looks, from its theme or else the scene's (see `Theme`), lengths in CSS
+    // pixels: the hover and selection glow's reach, the opacity of rows outside a selection, the
+    // scale of a hovered vertex, the dash period, comets (spacing and tail length in `flow_unit`),
+    // the space between parallel edges and how they converge (a `CONVERGE_` code), and the halo
+    // of label text.
+    focus_glow: f32,
+    dim: f32,
+    grow: f32,
+    dash: f32,
+    flow_spacing: f32,
+    flow_length: f32,
+    flow_width: f32,
+    flow_unit: u32,
+    // Comets: the seconds the travel pass adds to rows' travel this frame, and the seconds comets
+    // have moved on since their rows' travel was written.
+    flow_step: f32,
+    flow_time: f32,
+    gap: f32,
+    converge: u32,
+    text_halo: f32,
+    // The glow colors of hovered and selected rows (a negative red keeps each row's own), the
+    // comet color, and the theme's values in `THEME_` slots.
+    hover: vec4f,
+    selected: vec4f,
+    flow: vec4f,
+    theme: array<vec4u, 4>,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
     // `lib/along.wesl`). The copy a marker's draw binds describes that marker first, and the copy
     // that shows a slate places it in the first two (see `draw/slate.wesl`).

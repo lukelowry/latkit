@@ -23,9 +23,14 @@ fn focused(at: u32) -> u32 {
     return word_read(focused_words, at);
 }
 
-// The theme's word in slot `slot`, one of the `THEME_*` slots.
+// The mark's theme word in slot `slot`, one of the `THEME_*` slots.
 fn theme_word(slot: u32) -> u32 {
-    return lane_word(frame.theme[slot / 4u], slot % 4u);
+    return lane_word(mark.theme[slot / 4u], slot % 4u);
+}
+
+// The mark's comet color, faded as far as comets show this frame.
+fn comet_color() -> vec4f {
+    return vec4f(mark.flow.rgb, mark.flow.a * frame.flow_shown);
 }
 
 // All pages, in blocks allocated by the arena. Data pages hold column values as f32 or u32 words.

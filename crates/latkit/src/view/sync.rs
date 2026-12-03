@@ -37,11 +37,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::drawing::{Drawing, Holds};
 use crate::data::{
-    Column, Field, Inverse, Page, PageId, Reference, Run, Runs, Samples, Values, Version, bucket_frames, detail, sides,
+    Column, Field, Inverse, Log, Page, PageId, Reference, Run, Runs, Samples, Values, Version, bucket_frames, detail,
+    sides,
 };
 use crate::derive::order::Order;
 use crate::derive::shapes::PagedShapes;
-use crate::derive::stamp_of;
 use crate::derive::{Beside, Derivations};
 use crate::expr::compile::{ColumnUse, Program, Reads, Words};
 use crate::gpu::Inner;
@@ -50,6 +50,7 @@ use crate::gpu::packed::{self, Packing};
 use crate::gpu::shaders as wgsl;
 use crate::gpu::work::{Count, Queue};
 use crate::scene::mark::Style;
+use crate::stamp::stamp_of;
 use crate::{Name, Snapshot, Table};
 
 const WORDS: usize = wgsl::COLUMN_WORDS as usize;
@@ -66,7 +67,7 @@ enum Stamp {
     /// table, or the order paged shapes were made in. Otherwise 0.
     Field(Version, u64),
     Sampled(Version, Option<u64>, u32),
-    Trace(Version, Plan),
+    Trace(Version, TraceWindow),
     Join(Version, Version),
 }
 
@@ -78,6 +79,52 @@ pub(crate) struct Window {
     pub(crate) columns: u32,
     pub(crate) most: u64,
     pub(crate) steps: u32,
+}
+
+/// What of a plot window sets how a trace draws its samples: the frames in view, the level of
+/// detail, the levels that draw as lines (bit per level), a pixel column's width on the axis, and
+/// the frame steps.
+#[derive(Clone, PartialEq, Debug)]
+struct TraceWindow {
+    frames: Range<u64>,
+    level: u32,
+    lines: u32,
+    width: f64,
+    steps: u32,
+}
+
+impl TraceWindow {
+    /// Whether a trace drawn across `old` stays as drawn across this window, which shows more
+    /// frames after it: the same start, level, column width, and steps.
+    fn extends(&self, old: &Self) -> bool {
+        self.width == old.width
+            && self.steps == old.steps
+            && self.frames.start == old.frames.start
+            && self.frames.end >= old.frames.end
+            && self.level == old.level
+    }
+
+    /// The window `window` over the frames of `axis`.
+    fn new(axis: &Samples, window: Window) -> Self {
+        let frames = window.across.map_or(axis.start()..axis.end(), |across| axis.across(across));
+        let count = frames.end - frames.start;
+        let columns = u64::from(window.columns.max(1));
+        let mut lines = u32::from(count <= 2 * columns);
+        for level in 1..=axis.levels() {
+            if bucket_frames(level).saturating_mul(columns) > count {
+                lines |= 1 << level;
+            }
+        }
+        let width =
+            window.across.or_else(|| axis.span()).map_or(0., |[a, b]| f64::from(((b - a) / columns as f64) as f32));
+        Self {
+            frames,
+            level: detail(count, window.columns, window.most),
+            lines,
+            width: width.max(0.),
+            steps: window.steps,
+        }
+    }
 }
 
 /// What a traced column draws: runs of entries left to right, and the total point count.
@@ -93,7 +140,7 @@ pub(crate) struct Plan {
 #[derive(Clone)]
 pub(crate) struct Course {
     pub(crate) plan: Arc<Plan>,
-    pub(crate) across: Arc<[f64]>,
+    pub(crate) across: Log<f64>,
     pub(crate) lineage: u64,
 }
 
@@ -116,7 +163,7 @@ enum Shape {
     /// Each pixel column's least and greatest, one above the other, for entries narrower than a
     /// column. Lists each column's first entry in the run, with the bits of the coordinate at the
     /// column's middle.
-    Columns(Vec<(u32, u64)>),
+    Columns(Log<(u32, u64)>),
 }
 
 /// Where a point draws on the axis: at an entry (a frame's coordinate or a bucket's middle), or at
@@ -137,6 +184,16 @@ struct Point {
     side: usize,
 }
 
+impl Point {
+    /// The first entry needed by either this point's coordinate or its values.
+    fn first_entry(&self) -> u64 {
+        match self.at {
+            At::Entry(e) => e.min(self.entries.start),
+            At::Coordinate(_) => self.entries.start,
+        }
+    }
+}
+
 impl Drawn {
     /// The number of points it takes when frames step as `steps`.
     fn points(&self, steps: u32) -> u32 {
@@ -152,6 +209,81 @@ impl Drawn {
 }
 
 impl Plan {
+    /// Calls `visit` with each run of points whose coordinates rise, in drawing order, and with
+    /// each segment that joins two runs.
+    pub(super) fn sections(&self, mut visit: impl FnMut(Range<u32>)) {
+        let mut end = 0;
+        for drawn in &self.runs {
+            let start = drawn.first;
+            if start == end && start > 0 {
+                visit(start - 1..start + 1);
+            }
+            end = start + drawn.points(self.steps);
+            if drawn.run.level > 0 && drawn.run.len() > 1 && matches!(drawn.shape, Shape::Lines) {
+                let gap = start + drawn.run.len() as u32;
+                visit(start..gap);
+                visit(gap + 1..end);
+            } else {
+                visit(start..end);
+            }
+        }
+    }
+
+    /// For a band of least then greatest values grown from `old`: how many segments at the start of
+    /// each side draw as they did, and where the greatest side starts in `old` and in this plan.
+    /// The last two joints of each side may change as entries arrive.
+    pub(super) fn band_prefix(&self, old: &Self) -> Option<(u32, u32, u32)> {
+        let a = old.runs.first()?;
+        let b = self.runs.first()?;
+        if a.first != 0
+            || b.first != 0
+            || a.run.level == 0
+            || a.run.level != b.run.level
+            || a.run.entries.start != b.run.entries.start
+            || a.run.entries.end > b.run.entries.end
+            || !matches!(a.shape, Shape::Lines)
+            || !matches!(b.shape, Shape::Lines)
+        {
+            return None;
+        }
+        let n = a.run.len() as u32;
+        (n > 2).then_some((n.saturating_sub(2), n + 1, b.run.len() as u32 + 1))
+    }
+
+    /// Whether its points' coordinates rise throughout, as one run of frames or of pixel columns
+    /// does, so a binary search finds the points over a range of columns.
+    pub(super) fn rises(&self) -> bool {
+        matches!(self.runs.as_slice(), [d] if d.run.level == 0 || matches!(d.shape, Shape::Columns(_)))
+    }
+
+    /// How many of its first points draw as `old`'s do, where it grew from `old` by appended entries.
+    pub(super) fn prefix(&self, old: &Plan) -> u32 {
+        if self.steps != old.steps {
+            return 0;
+        }
+        let mut prefix = 0;
+        for (new, old) in self.runs.iter().zip(&old.runs) {
+            if new == old {
+                prefix = old.first + old.points(self.steps);
+                continue;
+            }
+            if new.first != old.first
+                || new.run.level != old.run.level
+                || new.run.entries.start != old.run.entries.start
+                || new.run.entries.end < old.run.entries.end
+            {
+                break;
+            }
+            let kept = match (&new.shape, &old.shape) {
+                (Shape::Lines, Shape::Lines) if new.run.level == 0 => old.points(self.steps),
+                (Shape::Columns(a), Shape::Columns(b)) => 2 * b.common(a).saturating_sub(1) as u32,
+                _ => 0,
+            };
+            prefix = new.first + kept;
+            break;
+        }
+        prefix
+    }
     /// A point's stable identity across overlapping windows. Run indices themselves change
     /// when an earlier run leaves, so identify its level and absolute entries instead.
     fn key(&self, point: u32) -> Option<(u32, At, u64, usize)> {
@@ -225,8 +357,7 @@ impl Plan {
         let (at, entries, side) = match shape {
             Shape::Columns(columns) => {
                 let column = (k / 2) as usize;
-                let (start, x) = columns[column];
-                let end = columns.get(column + 1).map_or(n, |&(next, _)| next);
+                let ((start, x), end) = columns.read(|v| (v[column], v.get(column + 1).map_or(n, |&(next, _)| next)));
                 (At::Coordinate(x), entry(start)..entry(end), (k % 2) as usize)
             }
             Shape::Lines if run.level > 0 && n == 1 => one(0, 0, k as usize),
@@ -308,6 +439,10 @@ struct Rewrite {
 /// its pinned pages, and `missing` the words still waiting for an offset. `rewrites` lists the
 /// pages that take over a block when the table swaps in. They wait for nothing.
 struct ColumnTable {
+    /// The layout of the samples its trace reads (see `Samples::layout`), and when the trace grew
+    /// in place, its first point not drawn before.
+    layout: u64,
+    suffix: Option<u32>,
     stamp: Stamp,
     /// Publication that last replaced this column, independent of changes to other columns.
     generation: u64,
@@ -320,13 +455,15 @@ struct ColumnTable {
     asks: Vec<(usize, Ask)>,
     rewrites: Vec<Rewrite>,
     pins: Vec<PageKey>,
+    /// The pages its trace pins, kept as the trace grows.
+    trace_pins: FxHashSet<PageKey>,
     /// Words waiting for a page's offset: the word, the page, and the words the page must hold.
     missing: Vec<(usize, PageKey, u32)>,
     /// What a traced column draws, shared with the probes that decode against it.
     plan: Option<Arc<Plan>>,
     /// Where each point of a traced column's plan draws on the axis, NaN where it breaks the line,
     /// and the lineage of the samples it reads (see `Samples::lineage`).
-    across: Arc<[f64]>,
+    across: Log<f64>,
     lineage: u64,
     /// The least and greatest value a traced column draws, `NO_EXTENT` if it draws none.
     values: [f32; 2],
@@ -345,6 +482,23 @@ struct ColumnTable {
 }
 
 impl ColumnTable {
+    /// How many points of its trace `next` draws as they are, where `next` extends it in place: in
+    /// the same ring, which holds all its points.
+    fn trace_prefix(&self, next: &Plan, blocks: usize) -> Option<u32> {
+        let prior = self.plan.as_ref()?;
+        let last = &prior.runs.last()?.run;
+        let extended = &next.runs.get(prior.runs.len() - 1)?.run;
+        let kept = next.prefix(prior);
+        (kept > 0
+            && kept.saturating_add(2) >= self.words[0]
+            && last.level == extended.level
+            && last.entries.start == extended.entries.start
+            && last.entries.end <= extended.entries.end
+            && next.points <= self.words[2]
+            && self.words[1] as usize == blocks)
+            .then_some(kept)
+    }
+
     /// Whether the pages it lists are the ones it pins, one per page of its table's rows: a column
     /// of an unpaged table's values, or of references to one. A page written over one of them can
     /// take over its block. A drawing's slots hold other rows, and references into a paged table
@@ -385,6 +539,9 @@ impl ColumnTable {
     /// window moves through a power-of-two ring; unused records are unreachable and pin no
     /// pages. Packing can then upload only changed texels instead of shifting the window.
     fn retain_trace(&mut self, before: &Self) {
+        if self.suffix.is_some() {
+            return;
+        }
         let (Some(plan), Some(old)) = (&self.plan, &before.plan) else { return };
         let (points, rows, capacity) = (self.words[0], self.words[1], self.words[2]);
         let kept = capacity.max(before.words[2]);
@@ -449,6 +606,64 @@ impl ColumnTable {
             None => true,
         });
         self.missing.is_empty()
+    }
+
+    /// Writes the page offsets its words wait for. A trace that grew in place takes the ring and
+    /// the pins of `before`, the table it replaces, and writes its new points into the ring. With
+    /// `freeze`, `before` keeps its own.
+    fn finish_trace(&mut self, before: Option<&mut Self>, freeze: bool, gpu: &mut Inner) {
+        if self.plan.is_none() {
+            return;
+        }
+        for (to, source, offset) in self.cursors.drain(..) {
+            self.words[to] = match self.words[source] {
+                wgsl::NONE => wgsl::NONE,
+                base => base + offset,
+            };
+        }
+        let [points, rows, capacity, head] = self.words[..4].try_into().expect("trace header");
+        if let Some(first) = self.suffix {
+            let old = before.expect("extension of the published table");
+            let mut ring = if freeze { old.words.clone() } else { std::mem::take(&mut old.words) };
+            let mask = capacity - 1;
+            let n = points - first;
+            for row in 0..rows {
+                for p in first..points {
+                    let to = 4 + 4 * (row * capacity + ((head + p) & mask)) as usize;
+                    let from = 4 + 4 * (row * n + p - first) as usize;
+                    ring[to..to + 4].copy_from_slice(&self.words[from..from + 4]);
+                }
+            }
+            ring[..4].copy_from_slice(&self.words[..4]);
+            self.words = ring;
+            let mut inherited = if freeze {
+                for &key in &old.pins {
+                    gpu.arena.pin(key);
+                }
+                old.pins.clone()
+            } else {
+                std::mem::take(&mut old.pins)
+            };
+            self.trace_pins = if freeze { old.trace_pins.clone() } else { std::mem::take(&mut old.trace_pins) };
+            for key in self.pins.drain(..) {
+                if self.trace_pins.insert(key) {
+                    inherited.push(key);
+                } else {
+                    gpu.arena.unpin(key);
+                }
+            }
+            self.pins = inherited;
+        } else {
+            self.pins.retain(|&key| {
+                if self.trace_pins.insert(key) {
+                    true
+                } else {
+                    gpu.arena.unpin(key);
+                    false
+                }
+            });
+        }
+        self.words.truncate(4 + 4 * (rows * capacity) as usize);
     }
 }
 
@@ -854,6 +1069,8 @@ impl Tables {
                     // been written over. A staged table's pages were never drawn.
                     let drawn = self.current.get(i).filter(|t| !reshape && !reshaped && paged == 0 && t.rewritable());
                     let mut builder = Builder::new(gpu, drawn.and_then(|t| t.pages.as_deref()));
+                    builder.previous =
+                        self.current.get(i).filter(|t| !reshape && !reshaped && t.held == paged && t.plan.is_some());
                     let mut descriptor = builder.column(column, source, rows, inputs);
                     descriptor[wgsl::COLUMN_JOIN as usize] = join;
                     builder.finish(stamp, paged, descriptor)
@@ -865,7 +1082,7 @@ impl Tables {
                     builder.finish(stamp, paged, descriptor)
                 }
             };
-            if let Some(before) = waiting.map(|(_, t)| t).or(self.current.get(i)) {
+            if let Some(before) = waiting.map(|(_, t)| t).filter(|t| t.suffix.is_none()).or(self.current.get(i)) {
                 table.retain_trace(before);
             }
             rebuilt.push((i, table));
@@ -892,9 +1109,10 @@ impl Tables {
     ) -> Published {
         let Rebuilt { tables: mut rebuilt, reshape } = rebuilt;
         self.generation += 1;
-        for (_, table) in &mut rebuilt {
+        for (i, table) in &mut rebuilt {
             table.generation = self.generation;
             table.rewrite(gpu, queue);
+            table.finish_trace(self.current.get_mut(*i), *i as u32 == geometry, gpu);
         }
         let joins = joins(program);
         let published = if reshape {
@@ -1066,6 +1284,45 @@ impl Tables {
     /// The pages the current and frozen tables pin.
     pub(crate) fn pins(&self) -> impl Iterator<Item = PageKey> + '_ {
         self.packed().flat_map(|t| t.pins.iter().copied())
+    }
+
+    /// Passes `write` the words the last publication changed, when it only grew traces in place:
+    /// their descriptors and new points, with `base` the program-buffer word of the first
+    /// descriptor. Returns false, writing nothing, when it changed more.
+    pub(crate) fn trace_changes(&self, previous: u64, base: u32, mut write: impl FnMut(usize, &[u32])) -> bool {
+        if self.generation != previous.wrapping_add(1)
+            || self.frozen.is_some()
+            || !self.current.iter().any(|t| t.generation == self.generation)
+            || self.current.iter().any(|t| t.generation == self.generation && t.suffix.is_none())
+        {
+            return false;
+        }
+        let mut at = (self.current.len() * WORDS).next_multiple_of(4);
+        for (i, table) in self.current.iter().enumerate() {
+            if table.generation == self.generation {
+                let mut descriptor = table.descriptor;
+                descriptor[wgsl::COLUMN_TABLE as usize] += base + at as u32;
+                if descriptor[wgsl::COLUMN_LOW as usize] != wgsl::NONE {
+                    descriptor[wgsl::COLUMN_LOW as usize] += base + at as u32;
+                }
+                write(i * WORDS, &descriptor);
+                let [points, rows, cap, head] = table.words[..4].try_into().expect("header");
+                let first = table.suffix.expect("trace extension");
+                write(at, &table.words[..4]);
+                for row in 0..rows {
+                    let mut logical = first;
+                    while logical < points {
+                        let slot = (head + logical) & (cap - 1);
+                        let n = (points - logical).min(cap - slot);
+                        let from = 4 + 4 * (row * cap + slot) as usize;
+                        write(at + from, &table.words[from..from + 4 * n as usize]);
+                        logical += n;
+                    }
+                }
+            }
+            at += table.words.len().next_multiple_of(4);
+        }
+        true
     }
 
     /// Appends every descriptor, then every table. `base` is the program-buffer word of the first
@@ -1263,6 +1520,12 @@ fn joined<'a>((data, table): &(Name, Name), all: &'a [Snapshot]) -> Option<&'a T
     all.iter().find(|d| d.name() == data)?.table(table)
 }
 
+/// The plan of a trace across `window`, built anew (see [`trace_plan`]).
+#[cfg(test)]
+fn plan(axis: &Samples, window: Window, blocks: &[(Samples, usize)]) -> Plan {
+    trace_plan(axis, &TraceWindow::new(axis, window), blocks, None)
+}
+
 /// What a trace across `window` draws: the runs covering its frames at the level of detail they
 /// need, with one point left out between runs that do not meet, which breaks the line.
 ///
@@ -1272,31 +1535,51 @@ fn joined<'a>((data, table): &(Name, Name), all: &'a [Snapshot]) -> Option<&'a T
 /// finer, draw as lines through their least and greatest values.
 ///
 /// A column's entries stop where a value page of any of `blocks` ends, so every row block reads
-/// them from one page. Without blocks, the plan is the same but for those stops.
-fn plan(axis: &Samples, window: Window, blocks: &[(Samples, usize)]) -> Plan {
-    let frames = window.across.map_or(axis.start()..axis.end(), |across| axis.across(across));
-    let count = frames.end - frames.start;
-    let columns = u64::from(window.columns.max(1));
-    let level = detail(count, window.columns, window.most);
-    // The width of a pixel column on the axis. Columns count from 0 on the axis, so panning keeps
-    // each entry in its column. The width is rounded to an `f32`, so rounding in the window's ends
-    // as it pans leaves the columns where they were.
-    let width =
-        window.across.or_else(|| axis.span()).map_or(0.0, |[a, b]| f64::from(((b - a) / columns as f64) as f32));
+/// them from one page. Without blocks, the plan is the same but for those stops. Given `before`,
+/// the plan of a window this one extends (see `TraceWindow::extends`), it keeps its points and
+/// works out only those past them.
+fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)], before: Option<&Plan>) -> Plan {
+    let width = window.width;
     let (mut runs, mut point, mut last) = (Vec::new(), 0, None);
-    for run in axis.cover(frames, level) {
+    let extended = before.and_then(|old| {
+        let [drawn] = old.runs.as_slice() else {
+            return None;
+        };
+        if window.level != 0
+            || drawn.run.level != 0
+            || drawn.run.entries.start != window.frames.start
+            || drawn.run.entries.end > window.frames.end
+        {
+            return None;
+        }
+        let suffix = Run { level: 0, entries: drawn.run.entries.end..window.frames.end };
+        (suffix.entries.is_empty() || axis.contains_run(&suffix))
+            .then(|| vec![Run { level: 0, entries: window.frames.clone() }])
+    });
+    for run in extended.unwrap_or_else(|| axis.cover(window.frames.clone(), window.level)) {
         let spanned = run.frames();
         if last.is_some_and(|end| end != spanned.start) {
             point += 1;
         }
-        let lines = match run.level {
-            0 => count <= 2 * columns,
-            level => bucket_frames(level).saturating_mul(columns) > count,
-        };
-        let shape = if lines || width.is_nan() || width <= 0.0 {
+        let shape = if window.lines & (1 << run.level) != 0 || width <= 0.0 {
             Shape::Lines
         } else {
-            Shape::Columns(columns_of(axis, &run, width, &page_ends(blocks, &run)))
+            let prior = before.and_then(|p| p.runs.get(runs.len())).filter(|d| {
+                d.run.level == run.level
+                    && d.run.entries.start == run.entries.start
+                    && d.run.entries.end <= run.entries.end
+            });
+            let columns = match prior.map(|d| &d.shape) {
+                Some(Shape::Columns(c)) => c.clone(),
+                _ => Log::default(),
+            };
+            let offset = columns.last().map_or(0, |(start, _)| start);
+            let suffix = Run { level: run.level, entries: run.entries.start + u64::from(offset)..run.entries.end };
+            let mut added = columns_of(axis, &suffix, width, &page_ends(blocks, &suffix));
+            for (i, _) in &mut added {
+                *i += offset;
+            }
+            Shape::Columns(columns.with_suffix(columns.len().saturating_sub(1), &added))
         };
         last = Some(spanned.end);
         let drawn = Drawn { run, first: point, shape };
@@ -1378,7 +1661,7 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
     match table.field_named(&column.name) {
         None => Stamp::Missing,
         Some(Field::Sampled(samples, version)) if column.trace => {
-            Stamp::Trace(*version, plan(samples, inputs.window, &[]))
+            Stamp::Trace(*version, TraceWindow::new(samples, inputs.window))
         }
         Some(Field::Sampled(samples, version)) => {
             let (frame, t) = shown_frame(samples, column, inputs.at);
@@ -1393,12 +1676,16 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
 
 /// Builds one column's table, requesting each page it reads.
 struct Builder<'g> {
+    /// The table this column had, which a trace grown in place builds on.
+    previous: Option<&'g ColumnTable>,
+    layout: u64,
+    suffix: Option<u32>,
     words: Vec<u32>,
     cursors: Vec<(usize, usize, u32)>,
     asks: Vec<(usize, Ask)>,
     rewrites: Vec<Rewrite>,
     plan: Option<Arc<Plan>>,
-    across: Arc<[f64]>,
+    across: Log<f64>,
     lineage: u64,
     values: [f32; 2],
     points: u32,
@@ -1417,12 +1704,15 @@ struct Builder<'g> {
 impl<'g> Builder<'g> {
     fn new(gpu: &'g mut Inner, drawn: Option<&'g [Option<PageId>]>) -> Builder<'g> {
         Builder {
+            previous: None,
+            layout: 0,
+            suffix: None,
             words: Vec::new(),
             cursors: Vec::new(),
             asks: Vec::new(),
             rewrites: Vec::new(),
             plan: None,
-            across: Arc::default(),
+            across: Log::default(),
             lineage: 0,
             values: crate::data::NO_EXTENT,
             points: 0,
@@ -1436,6 +1726,9 @@ impl<'g> Builder<'g> {
 
     fn finish(self, stamp: Stamp, held: u64, descriptor: [u32; WORDS]) -> ColumnTable {
         let Builder {
+            previous: _,
+            layout,
+            suffix,
             words,
             cursors,
             asks,
@@ -1452,6 +1745,8 @@ impl<'g> Builder<'g> {
             gpu: _,
         } = self;
         ColumnTable {
+            layout,
+            suffix,
             stamp,
             generation: 0,
             held,
@@ -1461,6 +1756,7 @@ impl<'g> Builder<'g> {
             asks,
             rewrites,
             pins: Vec::new(),
+            trace_pins: FxHashSet::default(),
             missing: Vec::new(),
             plan,
             across,
@@ -1672,12 +1968,12 @@ impl<'g> Builder<'g> {
                 });
             }
             Some(Field::Sampled(samples, version)) if column.trace => {
-                let packing = Packing { reads: stamp_of(version), ..packing };
+                let packing = Packing { reads: samples.lineage(), ..packing };
                 let blocks: Vec<(Samples, usize)> = (0..slots)
                     .map(|s| match slot_key(&packing, drawing, s) {
                         None => (Samples::default(), 0),
                         Some((packing, page)) => {
-                            (self.gpu.packed.samples(&packing, page, &drawing.rows(s), samples), 0)
+                            (self.gpu.packed.samples(&packing, page, &drawing.rows(s), samples, *version), 0)
                         }
                     })
                     .collect();
@@ -1904,19 +2200,46 @@ impl<'g> Builder<'g> {
     fn trace(&mut self, d: &mut [u32; WORDS], axis: &Samples, blocks: &[(Samples, usize)], window: Window) {
         self.pages = None;
         d[wgsl::COLUMN_FLAGS as usize] |= wgsl::SAMPLED;
-        let plan = plan(axis, window, blocks);
+        self.layout = stamp_of((axis.layout(), blocks.iter().map(|(s, b)| (s.layout(), *b)).collect::<Vec<_>>()));
+        let window = TraceWindow::new(axis, window);
+        let before = self
+            .previous
+            .filter(|old| old.layout == self.layout && matches!(&old.stamp, Stamp::Trace(_, w) if window.extends(w)));
+        let plan = trace_plan(axis, &window, blocks, before.and_then(|t| t.plan.as_deref()));
         let points = plan.points as usize;
-        let capacity = points.max(1).next_power_of_two();
-        self.words.extend([plan.points, blocks.len() as u32, capacity as u32, 0]);
-        self.words.resize(4 + 4 * capacity * blocks.len(), wgsl::NONE);
-        let mapped: Vec<_> = (0..plan.points).map(|p| plan.point(p)).collect();
-        let mut across = vec![f64::NAN; points];
+        let prior = before.and_then(|old| old.trace_prefix(&plan, blocks.len()).map(|kept| (old, kept)));
+        self.suffix = prior.map(|(_, k)| k);
+        let first = self.suffix.unwrap_or(0) as usize;
+        let capacity = prior.map_or_else(|| points.max(1).next_power_of_two(), |(old, _)| old.words[2] as usize);
+        let stride = if prior.is_some() { points - first } else { capacity };
+        self.words.extend([
+            plan.points,
+            blocks.len() as u32,
+            capacity as u32,
+            prior.map_or(0, |(old, _)| old.words[3]),
+        ]);
+        self.words.resize(4 + 4 * stride * blocks.len(), wgsl::NONE);
+        let mapped: Vec<_> = (first as u32..plan.points).map(|p| plan.point(p)).collect();
+        let mut across = vec![f64::NAN; points - first];
+        self.values = prior.map_or(crate::data::NO_EXTENT, |(old, _)| old.values);
         for (i, drawn) in plan.runs.iter().enumerate() {
-            let run = &drawn.run;
-            let middles = axis.drawn(run);
             let end = plan.runs.get(i + 1).map_or(points, |next| next.first as usize);
-            for (point, mapped) in mapped.iter().enumerate().take(end).skip(drawn.first as usize) {
-                across[point] = match mapped.as_ref().map(|p| p.at) {
+            let start = first.max(drawn.first as usize);
+            if start >= end {
+                continue;
+            }
+            let changed = &mapped[start - first..end - first];
+            let mut run = drawn.run.clone();
+            if first > drawn.first as usize {
+                let at = changed.iter().flatten().map(Point::first_entry).min();
+                if let Some(at) = at {
+                    run.entries.start = at;
+                }
+            }
+            let middles = axis.drawn(&run);
+            for (j, mapped) in changed.iter().enumerate() {
+                let point = start + j;
+                across[point - first] = match mapped.as_ref().map(|p| p.at) {
                     Some(At::Entry(entry)) => middles[(entry - run.entries.start) as usize],
                     Some(At::Coordinate(bits)) => f64::from_bits(bits),
                     None => f64::NAN,
@@ -1924,6 +2247,7 @@ impl<'g> Builder<'g> {
             }
             let stored = sides(run.level);
             for (b, (samples, block)) in blocks.iter().enumerate() {
+                self.values = crate::data::widen(self.values, samples.extent(*block, run.level, run.entries.clone()));
                 for side in 0..stored {
                     let pages = samples.pages(*block, run.level, side, run.entries.clone());
                     let sources: Vec<_> = pages
@@ -1937,31 +2261,29 @@ impl<'g> Builder<'g> {
                         })
                         .collect();
                     let mut page_index = 0;
-                    for (point, mapped) in mapped.iter().enumerate().take(end).skip(drawn.first as usize) {
+                    for (j, mapped) in changed.iter().enumerate() {
+                        let point = start + j;
                         // A frame stores one value, which is both its least and its greatest.
                         let Some(p) = mapped.as_ref().filter(|p| p.side.min(stored - 1) == side) else { continue };
-                        let first = p.entries.start;
-                        while pages.get(page_index).is_some_and(|(_, held)| held.end <= first) {
+                        let entry = p.entries.start;
+                        while pages.get(page_index).is_some_and(|(_, held)| held.end <= entry) {
                             page_index += 1;
                         }
-                        let Some((page, held)) = pages.get(page_index).filter(|(_, held)| held.contains(&first)) else {
+                        let Some((page, held)) = pages.get(page_index).filter(|(_, held)| held.contains(&entry)) else {
                             continue;
                         };
-                        let x = match p.at {
-                            At::Entry(entry) => middles[(entry - run.entries.start) as usize],
-                            At::Coordinate(bits) => f64::from_bits(bits),
-                        };
+                        let x = across[point - first];
                         let hi = x as f32;
-                        let count = (p.entries.end.min(held.end) - first) as u32;
+                        let count = (p.entries.end.min(held.end) - entry) as u32;
                         let greatest = if p.side == 1 { wgsl::TRACE_GREATEST } else { 0 };
-                        let at = 4 + 4 * (b * capacity + point);
+                        let at = 4 + 4 * (b * stride + point - first);
                         self.words[at..at + 4].copy_from_slice(&[
                             hi.to_bits(),
                             ((x - f64::from(hi)) as f32).to_bits(),
                             wgsl::NONE,
                             page.per | count << wgsl::TRACE_COUNT | greatest,
                         ]);
-                        let offset = ((first - page.first) * u64::from(page.per)) as u32;
+                        let offset = ((entry - page.first) * u64::from(page.per)) as u32;
                         self.cursors.push((at + 2, sources[page_index], offset));
                     }
                 }
@@ -1969,15 +2291,10 @@ impl<'g> Builder<'g> {
         }
         // The least and greatest value it draws, which a plot fits its value range to without
         // measuring on the GPU (see `View::measuring`).
-        self.values = plan.runs.iter().fold(crate::data::NO_EXTENT, |values, drawn| {
-            blocks.iter().fold(values, |values, (samples, block)| {
-                crate::data::widen(values, samples.extent(*block, drawn.run.level, drawn.run.entries.clone()))
-            })
-        });
         self.plan = Some(Arc::new(plan));
-        self.across = across.into();
+        self.across = prior.map_or_else(Log::default, |(old, _)| old.across.clone()).with_suffix(first, &across);
         let read: Vec<u64> = blocks.iter().map(|(samples, _)| samples.lineage()).collect();
-        self.lineage = crate::derive::stamp_of((axis.lineage(), read));
+        self.lineage = crate::stamp::stamp_of((axis.lineage(), read));
     }
 
     /// A cursor for each of `pages` pages of rows, at `frame` and the frame after it. A page that

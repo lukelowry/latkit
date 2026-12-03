@@ -1,12 +1,15 @@
 /** Datasets: `Data` changes in place, a `Snapshot` is one version, and `Tiles` load in pieces. */
 
 import type * as bindings from '../pkg/latkit.js';
+import type { LiveTiles, LiveTilesOptions } from './live.js';
 import type { EnvelopeRequest, Id, Query } from './inputs.js';
 import {
   bytesOf,
   due,
   Handle,
   inner,
+  thrown,
+  stopped,
   wasm,
   waited,
   type ByteSource,
@@ -330,68 +333,6 @@ export class Snapshot extends Dataset {
   }
 }
 
-/**
- * Writes a history as time tiles while it is recorded: the files `latkit tile` writes for the same
- * frames, which {@link Tiles} draw. It holds only what is still to be written, each level's span and
- * bucket in progress, so its memory stays the same however long the history grows. Levels of detail
- * are built as appends to a {@link Data} build them.
- *
- * ```ts
- * const writer = new TileWriter(new Data('grid').axis('time', 's').replace('Bus', ids));
- * const files = new Map<string, Uint8Array>();
- * const write = (path: string, bytes: Uint8Array) => void files.set(path, bytes);
- * writer.apply(new Patch().append('Bus', at, { vm }), write);
- * writer.flush(write); // then tiles.refresh()
- * ```
- */
-export class TileWriter extends Handle {
-  /**
-   * A writer of the frames appended to the tables of `base`, the dataset without its frames: at
-   * least its axis and the tables' rows, as it is now.
-   */
-  constructor(
-    base: Data | Snapshot,
-    options: {
-      /**
-       * The entries a span holds: frames, or buckets of frames at coarser levels. A multiple of 8
-       * from 8 to 2^20. Defaults to 256, as `latkit tile` writes them.
-       */
-      chunk?: number;
-    } = {},
-  ) {
-    const version = base instanceof Data ? base.snapshot() : base;
-    try {
-      super(
-        new (wasm().TileWriter)(inner<bindings.Snapshot>(version), options.chunk ?? 256),
-        'TileWriter',
-      );
-    } finally {
-      if (version !== base) version.destroy();
-    }
-  }
-
-  /**
-   * Appends the frames of `patch`, calling `write` with the path and bytes of each span they fill.
-   * Every change must append frames to every row of a table of the base, at coordinates that do not
-   * decrease, or it throws an `invalid` error and changes nothing.
-   */
-  apply(patch: Patch | Uint8Array, write: (path: string, bytes: Uint8Array) => void): this {
-    const bytes = patch instanceof Uint8Array ? patch : framed(patch);
-    inner<bindings.TileWriter>(this).apply(bytes, write);
-    return this;
-  }
-
-  /**
-   * Calls `write` with the spans in progress as they stand, then the base and the `frames.json`
-   * manifest, so `Tiles` drawing the manifest find every frame appended so far. A span written
-   * again as it grows replaces the one before. Flushed before the first frames, after appends of
-   * none, it lists their fields, so views find the manifest from the start.
-   */
-  flush(write: (path: string, bytes: Uint8Array) => void): void {
-    inner<bindings.TileWriter>(this).flush(write);
-  }
-}
-
 /** How {@link Tiles} fetch their files. */
 export interface TilesOptions {
   /**
@@ -421,8 +362,8 @@ const tiled = new WeakMap<Tiles, { fetch?: TilesOptions['fetch']; bound?: bindin
  *   {@link Patch.frames} patch of `chunk` entries of one level. `url` names `{level}` and
  *   `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A span
  *   holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot of a
- *   few rows of a large table its own manifest of those rows. While frames are recorded, a
- *   {@link TileWriter} writes the files as they arrive, then the app calls `refresh()`.
+ *   few rows of a large table its own manifest of those rows. {@link Tiles.live} draws a
+ *   recording as a {@link TileWriter} writes it.
  * - Vector tiles: a PMTiles archive, a TileJSON document, or a `{z}/{x}/{y}` URL template. Each
  *   layer becomes a table of the features its marks draw: polygons for areas, lines for lines,
  *   points for vertices. A table named `layer:polygons`, `layer:lines`, or `layer:points` holds
@@ -438,6 +379,14 @@ const tiled = new WeakMap<Tiles, { fetch?: TilesOptions['fetch']; bound?: bindin
  * when it fails and when it recovers.
  */
 export class Tiles {
+  /**
+   * Opens the recording whose `live.json` is at `url`, written by a {@link TileWriter}, drawn as
+   * the dataset named `name`. Give the batches of its feed after {@link LiveTiles.cursor} to
+   * {@link LiveTiles.apply}, in order.
+   */
+  static async live(name: string, url: string, options: LiveTilesOptions = {}): Promise<LiveTiles> {
+    return (await import('./live.js')).LiveTiles.open(name, url, options);
+  }
   /** The name of the dataset the tiles are drawn as. */
   readonly name: string;
   /** The tiles' URL. */
@@ -456,16 +405,16 @@ export class Tiles {
   }
 
   /**
-   * Fetches the index again, as when a running simulation records more frames, and redraws what
-   * changed in every view drawing the tiles. Time tiles keep the base dataset and the spans the
-   * earlier frames filled. They fetch the last span of each level again, which shows what it held
-   * until the new one arrives. Every file that failed is fetched again at once. A manifest that
-   * names another base, `chunk`, or `url` starts over, as vector tiles always do. Refresh as often
-   * as the data changes: a file being fetched lands first, then is fetched once more however often
-   * the tiles were refreshed meanwhile.
+   * Fetches the index again, and every file that failed, without waiting for its retry. An index
+   * that changed starts over, and views draw what they drew until it can draw. Vector tiles always
+   * start over. A refresh during the index fetch fetches it once more after it lands. A recording
+   * opened with {@link Tiles.live} fetches again only the archived spans that failed: its new
+   * frames arrive by its feed.
    */
   refresh(): void {
-    tiled.get(this)!.bound?.refresh();
+    const entry = tiled.get(this);
+    if (!entry) throw thrown({ code: 'destroyed', message: 'this recording has been destroyed' });
+    entry.bound?.refresh();
   }
 
   /**
@@ -491,9 +440,22 @@ export type Source = Data | Snapshot | Tiles;
 
 /** The bindings source `tiles`' views share, made the first time it is needed. */
 function bound(tiles: Tiles): bindings.Source {
-  const entry = tiled.get(tiles)!;
+  const entry = tiled.get(tiles);
+  if (!entry) throw thrown({ code: 'destroyed', message: 'this recording has been destroyed' });
   entry.bound ??= wasm().Source.tiles(tiles.name, tiles.url, entry.fetch && bytesFrom(entry.fetch));
   return entry.bound;
+}
+
+/** @internal Makes `source` the bindings source the views of `tiles` share. */
+export function attachLive(tiles: Tiles, source: bindings.Source) {
+  tiled.get(tiles)!.bound = source;
+}
+
+/** @internal Frees the bindings source of `tiles`. Views drawing it keep their own copies. */
+export function detachLive(tiles: Tiles) {
+  const bound = tiled.get(tiles)?.bound;
+  tiled.delete(tiles);
+  if (!stopped()) bound?.free();
 }
 
 /** @internal Converts `source` to a new bindings `Source` on every call. */
@@ -502,7 +464,7 @@ export function sourceOf(source: Source): bindings.Source {
 }
 
 /** `fetch`, resolving to the bytes the bindings take: none for a missing piece. */
-function bytesFrom(fetch: NonNullable<TilesOptions['fetch']>) {
+export function bytesFrom(fetch: NonNullable<TilesOptions['fetch']>) {
   return async (url: string, range?: [number, number]): Promise<Uint8Array> => {
     const got = await fetch(url, range);
     if (got instanceof Response && (got.status === 404 || got.status === 204))

@@ -17,10 +17,11 @@ use std::hash::Hash;
 use rustc_hash::FxHashMap;
 
 use super::graph::{EdgeMark, VertexMark, key_of, links, marks, position};
-use super::{Derive, Input, Jobs, Tables, Working, answers, beside, kept, stamp_with};
+use super::{Derive, Input, Jobs, Tables, Working, answers, beside, kept};
 use crate::data::{Field, Id, Name, Row, Runs, Value, Values, Version};
 use crate::expr::cpu::Rows;
 use crate::host::{Job, Key, Placement};
+use crate::stamp::stamp_with;
 use crate::{Arrange, Layout};
 
 #[derive(Default)]

@@ -19,7 +19,7 @@ use super::marks::{Holding, Shown};
 use super::passes::offset;
 use super::variants::MarkVariants;
 use crate::data::{Field, RowIds, Version};
-use crate::derive::{Derived, stamp_of};
+use crate::derive::Derived;
 use crate::expr::compile::{Deps, Program, Reads};
 use crate::gpu::Inner;
 use crate::gpu::listing::Background;
@@ -28,6 +28,7 @@ use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
 use crate::gpu::shaders::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::scene::mark::MarkKind;
+use crate::stamp::stamp_of;
 use crate::{Mark, Space};
 
 /// A listed mark's segment list (see `Shown::listed`), used when its rows have different numbers
@@ -456,6 +457,10 @@ impl View {
             else {
                 continue;
             };
+            // Resting comets draw nothing. Their slots are placed once they show again.
+            if shown.comets_rest {
+                continue;
+            }
             let ends: Vec<u64> = shown.ends.iter().filter_map(|end| end.mark).map(|m| draws[m]).collect();
             let seen = stamp_of(((list.header, list.items, list.kept), generation, first, view));
             let stamp = stamp_of((seen, draws[i], ends));
@@ -656,7 +661,8 @@ impl View {
         let resting = self.comets_shown == 0.0;
         let mut due = Vec::new();
         for (i, shown) in self.marks.iter_mut().enumerate() {
-            let read = shown.mark.dashes() || shown.mark.measures_markers() || shown.mark.blended() || !resting;
+            let comets = !resting && !shown.comets_rest;
+            let read = shown.mark.dashes() || shown.mark.measures_markers() || shown.mark.blended() || comets;
             if shown.segments.list.is_none()
                 || !shown.drawable()
                 || !shown.measures_paths()

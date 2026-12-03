@@ -30,7 +30,7 @@
         },
         "theme": {
           "$ref": "#/$defs/Theme",
-          "description": "Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`."
+          "description": "Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`.\nA mark's own `theme` changes it for that mark."
         },
         "controls": {
           "$ref": "#/$defs/Controls",
@@ -653,6 +653,17 @@
                 }
               ],
               "description": "A ring around each row's marker in this color. A missing or transparent color draws no ring."
+            },
+            "theme": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Theme"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the mark looks: the scene's theme with these options changed, for this mark\nalone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,\n`focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps\nthe mark at full opacity while rows of others are selected."
             }
           },
           "required": [
@@ -2345,6 +2356,367 @@
       ],
       "description": "A mark's shade: WGSL that colors each pixel of its rows before it blends. `source` defines\n`fn shade(f: ShadeFragment) -> vec4f`, which returns the pixel's straight color. It reads the\nmark's color at the pixel as `f.color`, the pixel in CSS pixels from the view's top left as\n`f.px`, the pixel within its row's shape as `f.local`, the pointer as `f.pointer` (its `z` is 1\nwhile it is over the view), seconds since the view was created as `f.elapsed`, and up to eight\n`inputs` as `f.input[i]`. A shade that reads `f.elapsed` draws every frame, and one that reads\n`f.pointer` draws as the pointer moves. It changes color only: hits and picks follow the rows'\nshapes. The source may declare its own functions, types, and constants. Of latkit's shader code,\nit sees only `ShadeFragment`. It compiles once, when a view first draws it.\n\n```\n# use latkit::{Edges, Shade, field};\n// Lines brighten near the pointer.\nlet spotlight = Shade::new(\n    \"fn shade(f: ShadeFragment) -> vec4f {\n        let near = (1.0 - smoothstep(0.0, 200.0, distance(f.px, f.pointer.xy))) * f.pointer.z;\n        return vec4f(mix(f.color.rgb, vec3f(1.0, 0.8, 0.4), 0.6 * near), f.color.a);\n    }\",\n);\nlet lines = Edges::of(\"grid\", \"Line\").ends(\"from\", \"to\").shade(spotlight);\n```"
     },
+    "Theme": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "dark",
+            "light"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "background": {
+              "description": "The background color.",
+              "type": "string",
+              "tsType": "Color"
+            },
+            "grid": {
+              "description": "How a plane's grid, the earth's grid, and a plot's grid lines look.",
+              "$ref": "#/$defs/GridTheme"
+            },
+            "missing": {
+              "description": "The color a colormap gives a missing value, such as a row with no value in the field.",
+              "type": "string",
+              "tsType": "Color"
+            },
+            "contrast": {
+              "description": "The least contrast ratio with the background, as WCAG measures it, that colormap colors\nkeep. A color with less is made lighter or darker, keeping its hue. Defaults to 1, which\nchanges no color. 3 is WCAG's minimum for graphics.",
+              "type": "number",
+              "format": "float"
+            },
+            "dash": {
+              "description": "The dash period, one dash and one gap of equal length: a number in CSS pixels, or\n`{ units }` in position units.",
+              "$ref": "#/$defs/Length"
+            },
+            "padding": {
+              "description": "The space between the view's edge, inside its insets, and the guides beside it: titles,\nlegends, and a plot's axes. Defaults to 1.5 times the text size.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "text": {
+              "description": "How labels, axis ticks, and titles look.",
+              "$ref": "#/$defs/TextTheme"
+            },
+            "vertex": {
+              "description": "Defaults for vertices.",
+              "$ref": "#/$defs/VertexTheme"
+            },
+            "edge": {
+              "description": "Defaults for edges, and how parallel edges look.",
+              "$ref": "#/$defs/EdgeTheme"
+            },
+            "line": {
+              "description": "Defaults for lines.",
+              "$ref": "#/$defs/LineTheme"
+            },
+            "area": {
+              "description": "Defaults for areas.",
+              "$ref": "#/$defs/AreaTheme"
+            },
+            "focus": {
+              "description": "How hovered and selected rows glow, and how rows outside a selection dim.",
+              "$ref": "#/$defs/FocusTheme"
+            },
+            "flow": {
+              "description": "How comets flowing along edges and lines look.",
+              "$ref": "#/$defs/FlowTheme"
+            },
+            "earth": {
+              "description": "How the earth looks.",
+              "$ref": "#/$defs/EarthTheme"
+            },
+            "plot": {
+              "description": "How a plot looks.",
+              "$ref": "#/$defs/PlotTheme"
+            },
+            "base": {
+              "description": "The theme these options change. Defaults to `dark`.",
+              "enum": [
+                "dark",
+                "light"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ],
+      "description": "Default colors and sizes for marks, and the look of text, focus, comets, and each space, grouped\nby subject: a base theme's name (`\"dark\"` or `\"light\"`), or options that change a base. `base`\nnames the base and defaults to `dark`. Each option replaces only the base value it sets. A\nmark's own `theme` changes the scene's for that mark, except for what applies to the whole\nview: `background`, `grid`, `padding`, `earth`, and `plot`.\n\nLengths are in CSS pixels, except comet lengths given in position units."
+    },
+    "GridTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The color of lines and dots.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "description": "The width of a line, in CSS pixels. A dot is twice as wide."
+        },
+        "spacing": {
+          "type": "number",
+          "format": "float",
+          "description": "The least distance between the lines (or dots) of a plane's or the earth's grid, in CSS\npixels. A finer step fades in as zooming in spreads its lines from this distance to twice\nit."
+        }
+      },
+      "description": "How a plane's grid, the earth's grid, and a plot's grid lines look."
+    },
+    "TextTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The text color.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "font": {
+          "type": "string",
+          "description": "The CSS font family list."
+        },
+        "size": {
+          "type": "number",
+          "format": "float",
+          "description": "The font size, in CSS pixels."
+        },
+        "halo": {
+          "$ref": "#/$defs/Length",
+          "description": "The width of the halo of the background's color around label text: a number in CSS pixels,\nor `{ units }` in position units."
+        }
+      },
+      "description": "How labels, axis ticks, and titles look."
+    },
+    "VertexTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The vertex color.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "radius": {
+          "type": "number",
+          "format": "float",
+          "description": "The vertex radius, in CSS pixels."
+        },
+        "corner": {
+          "$ref": "#/$defs/Length",
+          "description": "The corner radius of block markers: a number in CSS pixels, or `{ units }` in position\nunits. A block marker can set its own."
+        }
+      },
+      "description": "Defaults for vertices."
+    },
+    "EdgeTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The edge color. `None` blends the colors of each edge's two vertices, also for rows whose\nown color is missing. With `None`, edges without `ends` (nets and poles) use the text color.",
+          "tsType": "Color",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "description": "The edge width, in CSS pixels."
+        },
+        "halo": {
+          "$ref": "#/$defs/Length",
+          "description": "The width of a band of the background's color beside each edge: a number in CSS pixels, or\n`{ units }` in position units. It covers the strokes drawn under it, so an edge that\ncrosses another parts it, as one that ends on it does. Where depth decides what covers what\n(a tilted view, the globe, or raised rows), it covers only what lies farther. Defaults to\n0, which draws none."
+        },
+        "parallel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Parallel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How edges joining the same two vertices run side by side. `None` draws them over one\nanother."
+        }
+      },
+      "description": "Defaults for edges, and how parallel edges look."
+    },
+    "Parallel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gap": {
+          "$ref": "#/$defs/Length",
+          "description": "The space between neighboring edges: CSS pixels, the same at any zoom, or `{ units }` to\ngrow with the drawing. Defaults to 3 CSS pixels."
+        },
+        "converge": {
+          "$ref": "#/$defs/Converge",
+          "description": "How they come together at the vertices they join. Defaults to `squeeze`."
+        }
+      },
+      "description": "How edges joining the same two vertices run side by side: each moved sideways from the path\nbetween its vertices, a step apart. A step is an edge's width plus `gap`.\nMore than eight edges pack closer, within eight steps, and where neighbors would lie less than a\npixel apart, only every second edge draws, or every fourth, and so on."
+    },
+    "Converge": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "squeeze",
+          "description": "They draw closer together where needed, so the family fits within the smaller of its two\nvertices, and each edge stays one straight line."
+        },
+        {
+          "type": "string",
+          "const": "fan",
+          "description": "They keep their spacing and angle in to each vertex's center near their ends."
+        },
+        {
+          "type": "string",
+          "const": "straight",
+          "description": "They keep their spacing and run straight to each vertex, stopping at its outline, or beside\nit where they pass it."
+        }
+      ],
+      "description": "How parallel edges come together at the vertices they join."
+    },
+    "LineTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The line color.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "description": "The line width, in CSS pixels."
+        },
+        "halo": {
+          "$ref": "#/$defs/Length",
+          "description": "The width of a band of the background's color beside each line, as an edge's\n[`halo`](EdgeTheme::halo). Defaults to 0, which draws none."
+        },
+        "fill": {
+          "type": "number",
+          "format": "float",
+          "description": "The opacity of the area a line on a plot fills (see [`Lines::fill`](crate::Lines::fill)), of\nits row's color. Defaults to 0.25."
+        }
+      },
+      "description": "Defaults for lines."
+    },
+    "AreaTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The area color.",
+          "tsType": "Color",
+          "type": "string"
+        }
+      },
+      "description": "Defaults for areas."
+    },
+    "FocusTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hover": {
+          "description": "The glow color around hovered rows.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "selected": {
+          "description": "The glow color around selected rows. `None` uses each row's own color.",
+          "tsType": "Color",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "glow": {
+          "type": "number",
+          "format": "float",
+          "description": "How far the hover and selection glows reach, in CSS pixels."
+        },
+        "dim": {
+          "type": "number",
+          "format": "float",
+          "description": "The opacity of rows outside the selection while any row is selected, from 0 to 1. A mark's\ntheme with 1 keeps the mark, such as a map's land, at full opacity."
+        },
+        "grow": {
+          "type": "number",
+          "format": "float",
+          "description": "The scale factor for a hovered vertex sized in CSS pixels. Vertices sized in units only\nglow."
+        }
+      },
+      "description": "How hovered and selected rows glow, and how rows outside a selection dim."
+    },
+    "FlowTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "The comet color. Its alpha sets how strongly a comet covers its stroke. A fully transparent\ncolor turns comets off.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "spacing": {
+          "$ref": "#/$defs/Length",
+          "description": "The distance between consecutive comets."
+        },
+        "length": {
+          "$ref": "#/$defs/Length",
+          "description": "The length of a comet's tail behind its head."
+        },
+        "width": {
+          "$ref": "#/$defs/Length",
+          "description": "The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A\nhead is never narrower than its stroke."
+        }
+      },
+      "description": "How comets along edges and lines look. A comet has a round head, brightest at its middle, and a\ntail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a\nthin rim of the background color ahead of its head, which parts it from the line. Comets pass\nunder a stroke's markers. While the camera moves, comets fade out and hold still, and they come\nback once it rests.\n\n`spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.\nIn position units (degrees on the earth), comets scale with the zoom and stay in place along\ntheir lines. In CSS pixels, they keep their size and speed on screen."
+    },
+    "EarthTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ground": {
+          "description": "The ground color.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "atmosphere": {
+          "description": "The color of the air glowing around the globe, when the earth's `atmosphere` is on.",
+          "tsType": "Color",
+          "type": "string"
+        },
+        "night": {
+          "type": "number",
+          "format": "float",
+          "description": "The brightness of the night side when the earth has `daylight`, from 0 to 1."
+        }
+      },
+      "description": "How the earth looks."
+    },
+    "PlotTheme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "playhead": {
+          "description": "The color of the line at the view's current axis coordinate.",
+          "tsType": "Color",
+          "type": "string"
+        }
+      },
+      "description": "How a plot looks."
+    },
     "MarkOptions": {
       "type": "object",
       "description": "The options every mark has.",
@@ -2567,6 +2939,17 @@
               ],
               "tsType": "ExprInput | [from: ExprInput, to: ExprInput]",
               "description": "Where along each row's path its color goes from its first to its second: a\nfraction, from 0 at the path's start to 1 at its end, for a sharp change there, or\n`[from, to]` to blend between two places. A row with no color of its own takes the\ncolors of its two ends. Defaults to `[0, 1]`, which blends from end to end."
+            },
+            "theme": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Theme"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the mark looks: the scene's theme with these options changed, for this mark\nalone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,\n`focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps\nthe mark at full opacity while rows of others are selected."
             }
           },
           "required": [
@@ -2801,6 +3184,17 @@
               ],
               "tsType": "ExprInput | [from: ExprInput, to: ExprInput]",
               "description": "Where along each row's path its color goes from its first to its second: a\nfraction, from 0 at the path's start to 1 at its end, for a sharp change there, or\n`[from, to]` to blend between two places. A row with no color of its own takes the\ncolors of its two ends. Defaults to `[0, 1]`, which blends from end to end."
+            },
+            "theme": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Theme"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the mark looks: the scene's theme with these options changed, for this mark\nalone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,\n`focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps\nthe mark at full opacity while rows of others are selected."
             }
           },
           "required": [
@@ -2893,6 +3287,17 @@
                 "null"
               ],
               "description": "The polygon field each row fills. It holds one polygon's rings or several polygons. Defaults\nto the field named `geometry`."
+            },
+            "theme": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Theme"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the mark looks: the scene's theme with these options changed, for this mark\nalone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,\n`focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps\nthe mark at full opacity while rows of others are selected."
             }
           },
           "required": [
@@ -3004,367 +3409,6 @@
         }
       ],
       "description": "A direction on screen."
-    },
-    "Theme": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "dark",
-            "light"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "background": {
-              "description": "The background color.",
-              "type": "string",
-              "tsType": "Color"
-            },
-            "grid": {
-              "description": "How a plane's grid, the earth's grid, and a plot's grid lines look.",
-              "$ref": "#/$defs/GridTheme"
-            },
-            "missing": {
-              "description": "The color a colormap gives a missing value, such as a row with no value in the field.",
-              "type": "string",
-              "tsType": "Color"
-            },
-            "contrast": {
-              "description": "The least contrast ratio with the background, as WCAG measures it, that colormap colors\nkeep. A color with less is made lighter or darker, keeping its hue. Defaults to 1, which\nchanges no color. 3 is WCAG's minimum for graphics.",
-              "type": "number",
-              "format": "float"
-            },
-            "dash": {
-              "description": "The dash period, one dash and one gap of equal length: a number in CSS pixels, or\n`{ units }` in position units.",
-              "$ref": "#/$defs/Length"
-            },
-            "padding": {
-              "description": "The space between the view's edge, inside its insets, and the guides beside it: titles,\nlegends, and a plot's axes. Defaults to 1.5 times the text size.",
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "float"
-            },
-            "text": {
-              "description": "How labels, axis ticks, and titles look.",
-              "$ref": "#/$defs/TextTheme"
-            },
-            "vertex": {
-              "description": "Defaults for vertices.",
-              "$ref": "#/$defs/VertexTheme"
-            },
-            "edge": {
-              "description": "Defaults for edges, and how parallel edges look.",
-              "$ref": "#/$defs/EdgeTheme"
-            },
-            "line": {
-              "description": "Defaults for lines.",
-              "$ref": "#/$defs/LineTheme"
-            },
-            "area": {
-              "description": "Defaults for areas.",
-              "$ref": "#/$defs/AreaTheme"
-            },
-            "focus": {
-              "description": "How hovered and selected rows glow, and how rows outside a selection dim.",
-              "$ref": "#/$defs/FocusTheme"
-            },
-            "flow": {
-              "description": "How comets flowing along edges and lines look.",
-              "$ref": "#/$defs/FlowTheme"
-            },
-            "earth": {
-              "description": "How the earth looks.",
-              "$ref": "#/$defs/EarthTheme"
-            },
-            "plot": {
-              "description": "How a plot looks.",
-              "$ref": "#/$defs/PlotTheme"
-            },
-            "base": {
-              "description": "The theme these options change. Defaults to `dark`.",
-              "enum": [
-                "dark",
-                "light"
-              ]
-            }
-          },
-          "additionalProperties": false
-        }
-      ],
-      "description": "Default colors and sizes for marks, and the look of text, focus, comets, and each space, grouped\nby subject: a base theme's name (`\"dark\"` or `\"light\"`), or options that change a base. `base`\nnames the base and defaults to `dark`. Each option replaces only the base value it sets.\n\nLengths are in CSS pixels, except comet lengths given in position units."
-    },
-    "GridTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The color of lines and dots.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "width": {
-          "type": "number",
-          "format": "float",
-          "description": "The width of a line, in CSS pixels. A dot is twice as wide."
-        },
-        "spacing": {
-          "type": "number",
-          "format": "float",
-          "description": "The least distance between the lines (or dots) of a plane's or the earth's grid, in CSS\npixels. A finer step fades in as zooming in spreads its lines from this distance to twice\nit."
-        }
-      },
-      "description": "How a plane's grid, the earth's grid, and a plot's grid lines look."
-    },
-    "TextTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The text color.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "font": {
-          "type": "string",
-          "description": "The CSS font family list."
-        },
-        "size": {
-          "type": "number",
-          "format": "float",
-          "description": "The font size, in CSS pixels."
-        },
-        "halo": {
-          "$ref": "#/$defs/Length",
-          "description": "The width of the halo of the background's color around label text: a number in CSS pixels,\nor `{ units }` in position units."
-        }
-      },
-      "description": "How labels, axis ticks, and titles look."
-    },
-    "VertexTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The vertex color.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "radius": {
-          "type": "number",
-          "format": "float",
-          "description": "The vertex radius, in CSS pixels."
-        },
-        "corner": {
-          "$ref": "#/$defs/Length",
-          "description": "The corner radius of block markers: a number in CSS pixels, or `{ units }` in position\nunits. A block marker can set its own."
-        }
-      },
-      "description": "Defaults for vertices."
-    },
-    "EdgeTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The edge color. `None` blends the colors of each edge's two vertices, also for rows whose\nown color is missing. With `None`, edges without `ends` (nets and poles) use the text color.",
-          "tsType": "Color",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "width": {
-          "type": "number",
-          "format": "float",
-          "description": "The edge width, in CSS pixels."
-        },
-        "halo": {
-          "$ref": "#/$defs/Length",
-          "description": "The width of a band of the background's color beside each edge: a number in CSS pixels, or\n`{ units }` in position units. It covers the strokes drawn under it, so an edge that\ncrosses another parts it, as one that ends on it does. Where depth decides what covers what\n(a tilted view, the globe, or raised rows), it covers only what lies farther. Defaults to\n0, which draws none."
-        },
-        "parallel": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Parallel"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How edges joining the same two vertices run side by side. `None` draws them over one\nanother."
-        }
-      },
-      "description": "Defaults for edges, and how parallel edges look."
-    },
-    "Parallel": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "gap": {
-          "$ref": "#/$defs/Length",
-          "description": "The space between neighboring edges: CSS pixels, the same at any zoom, or `{ units }` to\ngrow with the drawing. Defaults to 3 CSS pixels."
-        },
-        "converge": {
-          "$ref": "#/$defs/Converge",
-          "description": "How they come together at the vertices they join. Defaults to `squeeze`."
-        }
-      },
-      "description": "How edges joining the same two vertices run side by side: each moved sideways from the path\nbetween its vertices, a step apart. A step is an edge's width plus `gap`.\nMore than eight edges pack closer, within eight steps, and where neighbors would lie less than a\npixel apart, only every second edge draws, or every fourth, and so on."
-    },
-    "Converge": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "squeeze",
-          "description": "They draw closer together where needed, so the family fits within the smaller of its two\nvertices, and each edge stays one straight line."
-        },
-        {
-          "type": "string",
-          "const": "fan",
-          "description": "They keep their spacing and angle in to each vertex's center near their ends."
-        },
-        {
-          "type": "string",
-          "const": "straight",
-          "description": "They keep their spacing and run straight to each vertex, stopping at its outline, or beside\nit where they pass it."
-        }
-      ],
-      "description": "How parallel edges come together at the vertices they join."
-    },
-    "LineTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The line color.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "width": {
-          "type": "number",
-          "format": "float",
-          "description": "The line width, in CSS pixels."
-        },
-        "halo": {
-          "$ref": "#/$defs/Length",
-          "description": "The width of a band of the background's color beside each line, as an edge's\n[`halo`](EdgeTheme::halo). Defaults to 0, which draws none."
-        },
-        "fill": {
-          "type": "number",
-          "format": "float",
-          "description": "The opacity of the area a line on a plot fills (see [`Lines::fill`](crate::Lines::fill)), of\nits row's color. Defaults to 0.25."
-        }
-      },
-      "description": "Defaults for lines."
-    },
-    "AreaTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The area color.",
-          "tsType": "Color",
-          "type": "string"
-        }
-      },
-      "description": "Defaults for areas."
-    },
-    "FocusTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "hover": {
-          "description": "The glow color around hovered rows.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "selected": {
-          "description": "The glow color around selected rows. `None` uses each row's own color.",
-          "tsType": "Color",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "glow": {
-          "type": "number",
-          "format": "float",
-          "description": "How far the hover and selection glows reach, in CSS pixels."
-        },
-        "dim": {
-          "type": "number",
-          "format": "float",
-          "description": "The opacity of rows outside the selection while any row is selected, from 0 to 1."
-        },
-        "grow": {
-          "type": "number",
-          "format": "float",
-          "description": "The scale factor for a hovered vertex sized in CSS pixels. Vertices sized in units only\nglow."
-        }
-      },
-      "description": "How hovered and selected rows glow, and how rows outside a selection dim."
-    },
-    "FlowTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "description": "The comet color. Its alpha sets how strongly a comet covers its stroke. A fully transparent\ncolor turns comets off.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "spacing": {
-          "$ref": "#/$defs/Length",
-          "description": "The distance between consecutive comets."
-        },
-        "length": {
-          "$ref": "#/$defs/Length",
-          "description": "The length of a comet's tail behind its head."
-        },
-        "width": {
-          "$ref": "#/$defs/Length",
-          "description": "The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A\nhead is never narrower than its stroke."
-        }
-      },
-      "description": "How comets along edges and lines look. A comet has a round head, brightest at its middle, and a\ntail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a\nthin rim of the background color ahead of its head, which parts it from the line. Comets pass\nunder a stroke's markers. While the camera moves, comets fade out and hold still, and they come\nback once it rests.\n\n`spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.\nIn position units (degrees on the earth), comets scale with the zoom and stay in place along\ntheir lines. In CSS pixels, they keep their size and speed on screen."
-    },
-    "EarthTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "ground": {
-          "description": "The ground color.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "atmosphere": {
-          "description": "The color of the air glowing around the globe, when the earth's `atmosphere` is on.",
-          "tsType": "Color",
-          "type": "string"
-        },
-        "night": {
-          "type": "number",
-          "format": "float",
-          "description": "The brightness of the night side when the earth has `daylight`, from 0 to 1."
-        }
-      },
-      "description": "How the earth looks."
-    },
-    "PlotTheme": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "playhead": {
-          "description": "The color of the line at the view's current axis coordinate.",
-          "tsType": "Color",
-          "type": "string"
-        }
-      },
-      "description": "How a plot looks."
     },
     "Controls": {
       "anyOf": [
@@ -4504,7 +4548,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further lowers the budget to the pool's size."
+          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further uses no more than it gave, and so does\nthe device views move to after it."
         },
         "uploadPerFrame": {
           "type": "integer",
@@ -4522,14 +4566,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A plot draws only the columns that changed,\nso this bounds the frames that draw every column again: after a zoom, a new value range, a\nresize, or a restyle. Past it, a plot shows the traces it has, stretched to the new range,\nand draws the newest columns first over the next frames. A frame drawn for a picture or a\nvideo always draws them whole. Defaults to 250,000."
         }
       },
-      "required": [
-        "bytes",
-        "uploadPerFrame"
-      ],
-      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
+      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched. Each option left out takes its default."
     },
     "Shot": {
       "type": "object",
@@ -5942,7 +5982,7 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further lowers the budget to the pool's size."
+          "description": "GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's\nper-row state. A table too large for a view's share draws as a paged table, with only the\npages the camera needs, so it always fits. Pages no view draws stay cached in the rest of\nthe budget, and the least recently drawn are evicted first. Frames a dataset forgot are\nfreed instead, so a recording that forgets its oldest frames keeps only what it holds.\nDefaults to half the device's addressable word-texture capacity, at most 1 GiB. The page\npool grows as data needs it and never shrinks, so set the budget before drawing data. A\ndevice without the memory to grow the pool further uses no more than it gave, and so does\nthe device views move to after it."
         },
         "uploadPerFrame": {
           "type": "integer",
@@ -5960,16 +6000,10 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
-          "description": "The most trace segments a frame draws on plots. A\nplot draws only the columns that changed, so this bounds the frames that draw every column\nagain: after a zoom, a new value range, a resize, or a restyle. Past it, a plot shows the\ntraces it has, stretched to the new range, and draws the newest columns first over the next\nframes. A frame drawn for a picture or a video always draws them whole. Defaults to 250,000."
+          "description": "The most trace segments a frame draws on plots. A plot draws only the columns that changed,\nso this bounds the frames that draw every column again: after a zoom, a new value range, a\nresize, or a restyle. Past it, a plot shows the traces it has, stretched to the new range,\nand draws the newest columns first over the next frames. A frame drawn for a picture or a\nvideo always draws them whole. Defaults to 250,000."
         }
       },
-      "required": [
-        "bytes",
-        "uploadPerFrame",
-        "tiles",
-        "drawPerFrame"
-      ],
-      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched."
+      "description": "How much memory latkit keeps for a `Gpu`'s views: on the GPU for the data they draw, and beside\nit for the tiles they fetched. Each option left out takes its default."
     },
     "Value": {
       "description": "A value read from a dataset: a number (`null` when not finite), boolean, or text; a geometry as nested `[x, y]` points; a reference as the id of the row it names.",

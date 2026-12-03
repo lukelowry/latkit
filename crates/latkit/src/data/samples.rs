@@ -114,6 +114,7 @@ fn join(runs: &mut Vec<Run>, run: Run) {
 ///
 /// The newest version appends to the shared list in place. Any other change (an older version
 /// appending, or an item inserted or removed) first copies the items the version reads.
+#[derive(Debug)]
 pub(crate) struct Log<T> {
     items: Arc<RwLock<Vec<T>>>,
     /// The absolute index of `items[0]`.
@@ -134,7 +135,52 @@ impl<T> Default for Log<T> {
     }
 }
 
+impl<T: Clone + PartialEq> Log<T> {
+    /// How many items both hold alike from their start: at once when they read one list.
+    pub(crate) fn common(&self, other: &Self) -> usize {
+        if Arc::ptr_eq(&self.items, &other.items) && self.start == other.start {
+            return self.len().min(other.len());
+        }
+        let other = other.read(<[T]>::to_vec);
+        self.read(|v| v.iter().zip(other.iter()).take_while(|(a, b)| a == b).count())
+    }
+
+    /// This log with its items from `at` on replaced by `items`. Those it holds alike stay, and the
+    /// rest are written after them: in place when this is the list's newest version, else in a
+    /// copy. Versions before keep their own items.
+    pub(crate) fn with_suffix(&self, at: usize, items: &[T]) -> Self {
+        let kept = self.read(|v| v[at..].iter().zip(items).take_while(|(a, b)| a == b).count());
+        let mut next = self.clone();
+        next.end = next.start + at + kept;
+        let suffix = &items[kept..];
+        if suffix.is_empty() {
+            return next;
+        }
+        {
+            let mut v = next.items.write().unwrap_or_else(PoisonError::into_inner);
+            if next.end == next.base + v.len() {
+                v.extend_from_slice(suffix);
+                next.end += suffix.len();
+                drop(v);
+                return next;
+            }
+        }
+        next.edit(|v| v.extend_from_slice(suffix));
+        next
+    }
+}
+impl<T: Clone + PartialEq> PartialEq for Log<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.common(other) == self.len()
+    }
+}
+impl<T: Clone + Eq> Eq for Log<T> {}
+
 impl<T: Clone> Log<T> {
+    pub(crate) fn len(&self) -> usize {
+        self.end - self.start
+    }
+
     pub(crate) fn push(&mut self, item: T) {
         {
             let mut items = self.items.write().unwrap_or_else(PoisonError::into_inner);
@@ -164,6 +210,12 @@ impl<T: Clone> Log<T> {
 
     pub(crate) fn last(&self) -> Option<T> {
         self.read(|items| items.last().cloned())
+    }
+
+    /// Whether the shared list holds items past those this version reads, as a newer version
+    /// appended.
+    fn outgrown(&self) -> bool {
+        self.base + self.items.read().unwrap_or_else(PoisonError::into_inner).len() > self.end
     }
 
     /// Stops reading items before absolute index `start`, and copies the items it keeps, so the
@@ -198,6 +250,9 @@ struct Store<T> {
 pub(crate) struct Page<T> {
     pub(crate) id: PageId,
     pub(crate) first: u64,
+    // Entries of the store before the first this page reads: part of a page a view borrows reads
+    // the same store, so it lies at the same place on the GPU.
+    skip: u32,
     pub(crate) per: u32,
     cap: u32,
     store: Arc<Store<T>>,
@@ -215,6 +270,7 @@ impl<T: Copy> Page<T> {
         Page {
             id: PageId::next(),
             first,
+            skip: 0,
             per: per as u32,
             cap: u32::MAX,
             store: Arc::new(Store { grows, items: RwLock::new(items), extents: Mutex::default() }),
@@ -239,6 +295,16 @@ impl<T: Copy> Page<T> {
 
     pub(crate) fn end(&self) -> u64 {
         self.first + u64::from(self.len())
+    }
+
+    /// The first entry it reads.
+    fn begin(&self) -> u64 {
+        self.first + u64::from(self.skip)
+    }
+
+    /// The same page, reading only `entries`, at the same place in its store.
+    fn slice(&self, entries: Range<u64>) -> Self {
+        Self { skip: (entries.start - self.first) as u32, cap: (entries.end - self.first) as u32, ..self.clone() }
     }
 
     /// Whether `entry`'s `len` items would fit in place (see [`Page::extend`]).
@@ -295,22 +361,38 @@ impl FramePage {
         if kept.len() < to {
             let known = kept.len();
             self.read(|items| {
-                kept.extend(
-                    items[known * per..to * per]
-                        .chunks(per)
-                        .map(|entry| entry.iter().fold(NO_EXTENT, |e, &v| widen(e, [v, v]))),
-                );
+                kept.extend(items[known * per..to * per].chunks(per).map(value_extent));
             });
         }
         kept[from..to].iter().fold(NO_EXTENT, |e, &entry| widen(e, entry))
     }
 }
 
+/// Independent lanes let the compiler reduce a block of rows with SIMD. Comparisons skip NaNs.
+fn value_extent(values: &[f32]) -> [f32; 2] {
+    let (groups, rest) = values.as_chunks::<4>();
+    let mut low = [f32::INFINITY; 4];
+    let mut high = [f32::NEG_INFINITY; 4];
+    for group in groups {
+        for i in 0..4 {
+            let v = group[i];
+            if v < low[i] {
+                low[i] = v;
+            }
+            if v > high[i] {
+                high[i] = v;
+            }
+        }
+    }
+    let covered = [low.into_iter().fold(f32::INFINITY, f32::min), high.into_iter().fold(f32::NEG_INFINITY, f32::max)];
+    rest.iter().fold(covered, |e, &v| widen(e, [v, v]))
+}
+
 impl AxisPage {
     /// Coordinate `which` of entry `index`: a frame's own, or a bucket's first (0) or last (1)
     /// frame's.
     fn coordinate(&self, index: u64, which: u32) -> Option<f64> {
-        if index < self.first || index >= self.end() {
+        if index < self.begin() || index >= self.end() {
             return None;
         }
         let i = (index - self.first) as usize * self.per as usize + which.min(self.per - 1) as usize;
@@ -326,7 +408,7 @@ impl AxisPage {
 /// The page of `log` containing entry `index`, if any.
 fn holding<T: Copy>(log: &Log<Page<T>>, index: u64) -> Option<Page<T>> {
     log.read(|pages| {
-        let i = pages.partition_point(|p| p.first <= index).checked_sub(1)?;
+        let i = pages.partition_point(|p| p.begin() <= index).checked_sub(1)?;
         (index < pages[i].end()).then(|| pages[i].clone())
     })
 }
@@ -339,14 +421,14 @@ fn held<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Vec<(Page<T>, Range
         return Vec::new();
     }
     log.read(|pages| {
-        let from = pages.partition_point(|p| p.first <= entries.start).saturating_sub(1);
+        let from = pages.partition_point(|p| p.begin() <= entries.start).saturating_sub(1);
         let mut out = Vec::new();
         for (i, page) in pages.iter().enumerate().skip(from) {
-            if page.first >= entries.end {
+            if page.begin() >= entries.end {
                 break;
             }
-            let end = pages.get(i + 1).map_or(page.end(), |next| next.first.min(page.end()));
-            let range = page.first.max(entries.start)..end.min(entries.end);
+            let end = pages.get(i + 1).map_or(page.end(), |next| next.begin().min(page.end()));
+            let range = page.begin().max(entries.start)..end.min(entries.end);
             if !range.is_empty() {
                 out.push((page.clone(), range));
             }
@@ -357,16 +439,24 @@ fn held<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Vec<(Page<T>, Range
 
 /// The first of `entries` that a page of `log` contains.
 fn first_held<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Option<u64> {
+    first_range(log, entries).map(|range| range.start)
+}
+
+/// The entries of `entries` that the first page of `log` holding any of them holds.
+fn first_range<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Option<Range<u64>> {
+    if entries.is_empty() {
+        return None;
+    }
     log.read(|pages| {
-        let from = pages.partition_point(|p| p.first <= entries.start).saturating_sub(1);
+        let from = pages.partition_point(|p| p.begin() <= entries.start).saturating_sub(1);
         for (i, page) in pages.iter().enumerate().skip(from) {
-            let start = page.first.max(entries.start);
+            let start = page.begin().max(entries.start);
             if start >= entries.end {
                 return None;
             }
-            let end = pages.get(i + 1).map_or(page.end(), |next| next.first.min(page.end()));
+            let end = pages.get(i + 1).map_or(page.end(), |next| next.begin().min(page.end()));
             if start < end {
-                return Some(start);
+                return Some(start..end.min(entries.end));
             }
         }
         None
@@ -376,7 +466,7 @@ fn first_held<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Option<u64> {
 /// Inserts `page` into `log` in entry order. No page of `log` may contain its entries.
 fn place<T: Copy>(log: &mut Log<Page<T>>, page: Page<T>) {
     let (at, tip) = log.read(|pages| {
-        let at = pages.partition_point(|p| p.first < page.first);
+        let at = pages.partition_point(|p| p.begin() < page.begin());
         (at, at == pages.len())
     });
     if tip { log.push(page) } else { log.edit(|pages| pages.insert(at, page)) }
@@ -396,7 +486,7 @@ fn cap<T: Copy>(log: &mut Log<Page<T>>, end: u64) {
 /// Removes the pages of `log` whose entries all lie within `entries`.
 fn take_out<T: Copy>(log: &mut Log<Page<T>>, entries: &Range<u64>) {
     let (from, to) = log.read(|pages| {
-        let from = pages.partition_point(|p| p.first < entries.start);
+        let from = pages.partition_point(|p| p.begin() < entries.start);
         (from, from + pages[from..].iter().take_while(|p| p.end() <= entries.end).count())
     });
     if to > from {
@@ -406,7 +496,7 @@ fn take_out<T: Copy>(log: &mut Log<Page<T>>, entries: &Range<u64>) {
 
 /// Drops the entries of `log` from entry `at` on.
 fn cut<T: Copy>(log: &mut Log<Page<T>>, at: u64) {
-    let (keep, len) = log.read(|pages| (pages.partition_point(|p| p.first < at), pages.len()));
+    let (keep, len) = log.read(|pages| (pages.partition_point(|p| p.begin() < at), pages.len()));
     if keep < len {
         log.edit(|pages| pages.truncate(keep));
     }
@@ -420,6 +510,23 @@ fn forget_before<T: Copy>(log: &mut Log<Page<T>>, index: u64) {
     log.forget(start + dropped);
 }
 
+/// Drops the entries of `log` before entry `index`, and the pages that held only them. The last
+/// page stays when it can still grow, `limit` items at most, so appends go on filling it.
+fn release_before<T: Copy>(log: &mut Log<Page<T>>, index: u64, limit: usize) {
+    let dropped = log.read(|pages| {
+        let count = pages.partition_point(|p| p.end() <= index);
+        let reusable = count == pages.len()
+            && pages.last().is_some_and(|p| p.end() == index && p.takes(index, p.per as usize, limit));
+        count - usize::from(reusable)
+    });
+    log.forget(log.start + dropped);
+    if log.read(|pages| pages.first().is_some_and(|p| p.begin() < index)) {
+        log.edit(|pages| {
+            pages[0].skip = (index - pages[0].first) as u32;
+        });
+    }
+}
+
 /// Writes `entry`'s `items` after the last entry of `log`. They go into the last page if it can
 /// grow and has room within `limit` items, else into a new growable page with room for `entries`
 /// entries, which it fills without moving.
@@ -428,6 +535,38 @@ fn grow<T: Copy>(log: &mut Log<Page<T>>, entry: u64, items: &[T], limit: usize, 
         let mut stored = Vec::with_capacity((items.len() * entries).clamp(items.len(), limit));
         stored.extend_from_slice(items);
         log.push(Page::new(entry, items.len(), stored, true));
+    }
+}
+
+/// Writes entries from `entry` on, `per` items each, after the last entry of `log`: into its last
+/// page while that can grow and has room within `limit` items, then into new pages.
+fn grow_many<T: Copy>(
+    log: &mut Log<Page<T>>,
+    mut entry: u64,
+    per: usize,
+    mut items: &[T],
+    limit: usize,
+    reserve: usize,
+) {
+    if items.is_empty() {
+        return;
+    }
+    if let Some(page) =
+        log.last().filter(|p| p.end() == entry && p.per as usize == per && p.store.grows && p.cap == u32::MAX)
+    {
+        let mut stored = page.store.items.write().unwrap_or_else(PoisonError::into_inner);
+        if stored.len() as u64 == (entry - page.first) * per as u64 {
+            let n = items.len().min((limit - stored.len()) / per * per);
+            stored.extend_from_slice(&items[..n]);
+            items = &items[n..];
+            entry += (n / per) as u64;
+        }
+    }
+    for part in items.chunks(limit / per * per) {
+        let mut stored = Vec::with_capacity(part.len().max((per * reserve).min(limit)));
+        stored.extend_from_slice(part);
+        log.push(Page::new(entry, per, stored, true));
+        entry += (part.len() / per) as u64;
     }
 }
 
@@ -463,11 +602,20 @@ pub(crate) struct Samples {
     blocks: Arc<[Vec<Log<FramePage>>]>,
     /// The buckets appends are filling, shared between versions.
     filling: Arc<Mutex<Filling>>,
-    /// Names the entries present: versions with the same lineage hold the same values at every
-    /// entry both hold. An append and a forget keep it. Anything else that writes or removes
-    /// entries takes a new one.
+    /// Names what entries hold: versions with the same lineage hold the same coordinates and
+    /// values at every entry both hold, so a view drawing one version and then another draws again
+    /// only where their entries differ. Appends, forgets, inserts of entries not present, and
+    /// removals keep it. The first write takes a new one, and so does whatever may write other
+    /// values where entries were: an append to a version a newer one appended past, cutting a
+    /// level short, or [`branch`](Samples::branch).
     lineage: u64,
+    /// Shared by versions whose pages hold every entry of the older one where it held them, so what
+    /// was built from the older one takes the newer one by adding its new entries.
+    layout: u64,
 }
+
+/// The lineage of samples nothing was written to yet.
+const UNWRITTEN: u64 = 0;
 
 /// A lineage no samples have had yet.
 fn new_lineage() -> u64 {
@@ -510,14 +658,15 @@ impl Filling {
                 filled.index = NOT_FILLED;
                 return;
             }
-            (filled.index, filled.folded) = (index, 0);
+            (filled.index, filled.folded) = (index, 1);
             filled.blocks.resize_with(blocks, Default::default);
             for (b, block) in filled.blocks.iter_mut().enumerate() {
-                for side in block {
-                    side.clear();
-                    side.resize(sides(b)[0].len(), f32::NAN);
+                for (out, values) in block.iter_mut().zip(sides(b)) {
+                    out.clear();
+                    out.extend_from_slice(values);
                 }
             }
+            return;
         }
         if filled.blocks.len() != blocks {
             filled.index = NOT_FILLED;
@@ -552,6 +701,289 @@ impl Filling {
 }
 
 impl Samples {
+    /// Writes `run`'s coordinates, then each row block's values and extents, side by side, for
+    /// [`install_level`](Samples::install_level) to read.
+    fn write_level(&self, run: &Run, out: &mut crate::wire::Out) {
+        fn write<T: bytemuck::Pod>(log: &Log<Page<T>>, entries: Range<u64>, out: &mut crate::wire::Out) {
+            for (page, range) in held(log, entries) {
+                let at = |e: u64| (e - page.first) as usize * page.per as usize;
+                page.read(|items| out.pod(&items[at(range.start)..at(range.end)]));
+            }
+        }
+        write(&self.axes[run.level as usize], run.entries.clone(), out);
+        for block in self.blocks.iter() {
+            for side in 0..sides(run.level) {
+                let log = &block[slot(run.level, side)];
+                write(log, run.entries.clone(), out);
+                for (page, r) in held(log, run.entries.clone()) {
+                    page.extent(r.clone());
+                    let extents = page.store.extents.lock().unwrap_or_else(PoisonError::into_inner);
+                    out.pod(&extents[(r.start - page.first) as usize..(r.end - page.first) as usize]);
+                }
+            }
+        }
+    }
+
+    /// Writes the entries of every level from frame `first` on.
+    pub(super) fn write_suffix(&self, first: u64, out: &mut crate::wire::Out) {
+        for level in 0..=LEVELS {
+            let entries = first / bucket_frames(level)..self.end / bucket_frames(level);
+            if !entries.is_empty() {
+                self.write_level(&Run { level, entries }, out);
+            }
+        }
+    }
+
+    /// Reads what [`write_level`](Samples::write_level) wrote of `run` for `rows` rows into `logs`:
+    /// after the entries they hold when `growing`, else in place.
+    fn install_level(
+        logs: &mut Logs,
+        run: &Run,
+        rows: usize,
+        input: &mut crate::wire::In<'_>,
+        growing: bool,
+    ) -> Option<()> {
+        fn install<T: bytemuck::Pod>(
+            input: &mut crate::wire::In<'_>,
+            log: &mut Log<Page<T>>,
+            entries: &Range<u64>,
+            per: usize,
+            limit: usize,
+            growing: bool,
+            reserve: usize,
+        ) -> Option<()> {
+            let n = usize::try_from(entries.end.checked_sub(entries.start)?).ok()?.checked_mul(per)?;
+            let raw = input.bytes(n.checked_mul(size_of::<T>())?)?;
+            let mut copy = Vec::new();
+            let items = bytemuck::try_cast_slice(raw).unwrap_or_else(|_| {
+                copy.resize(n, T::zeroed());
+                bytemuck::cast_slice_mut(&mut copy).copy_from_slice(raw);
+                &copy
+            });
+            if growing {
+                grow_many(log, entries.start, per, items, limit, reserve);
+            } else {
+                put(log, entries, items, per, limit);
+            }
+            Some(())
+        }
+        let level = run.level;
+        let reserve = if level == 0 { OPENED } else { 1 };
+        install(
+            input,
+            &mut logs.axes[level as usize],
+            &run.entries,
+            coordinates(level),
+            FRAME_PAGE_WORDS / 2,
+            growing,
+            reserve,
+        )?;
+        for (b, block) in logs.blocks.iter_mut().enumerate() {
+            let width = (rows - b * PAGE_ROWS).min(PAGE_ROWS);
+            for side in 0..sides(level) {
+                let log = &mut block[slot(level, side)];
+                install(input, log, &run.entries, width, FRAME_PAGE_WORDS, growing, reserve)?;
+                for (page, r) in held(log, run.entries.clone()) {
+                    let from = (r.start - page.first) as usize;
+                    let n = (r.end - r.start) as usize;
+                    let raw = input.bytes(n.checked_mul(8)?)?;
+                    // A page opened from a checkpoint may hold entries before these whose extents
+                    // were never worked out.
+                    if from > 0 && page.store.extents.lock().unwrap_or_else(PoisonError::into_inner).len() < from {
+                        page.extent(page.first..r.start);
+                    }
+                    let mut extents = page.store.extents.lock().unwrap_or_else(PoisonError::into_inner);
+                    let skip = extents.len().saturating_sub(from).min(n);
+                    extents.extend(
+                        raw[skip * 8..]
+                            .as_chunks::<8>()
+                            .0
+                            .iter()
+                            .map(|bytes| bytemuck::pod_read_unaligned::<[f32; 2]>(bytes)),
+                    );
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Reads what [`write_suffix`](Samples::write_suffix) wrote, up to frame `end`, onto these
+    /// samples. `None` when the bytes do not hold it.
+    pub(super) fn install_suffix(&mut self, end: u64, rows: usize, input: &mut crate::wire::In<'_>) -> Option<()> {
+        if self.lineage == UNWRITTEN || self.outgrown() {
+            self.branch();
+        }
+        let layout = self.layout;
+        let mut logs = self.logs(rows.div_ceil(PAGE_ROWS));
+        for level in 0..=LEVELS {
+            let entries = self.end / bucket_frames(level)..end / bucket_frames(level);
+            if !entries.is_empty() {
+                Self::install_level(&mut logs, &Run { level, entries }, rows, input, true)?;
+            }
+        }
+        self.end = end;
+        self.keep(logs);
+        self.layout = layout;
+        Some(())
+    }
+
+    /// Decodes span `run` of field `field` of `table`, with `rows` rows, from the patch in `bytes`,
+    /// and writes it for [`prepared_span`](Samples::prepared_span). A worker does this once for
+    /// every view. Fails unless the patch holds exactly the span.
+    pub(crate) fn prepare_span(table: &str, field: &str, run: &Run, rows: usize, bytes: &[u8]) -> Result<Vec<u8>> {
+        let mut samples = Self::over(run.frames());
+        let patch = super::patch::Patch::from_bytes(bytes)?;
+        for op in patch.ops {
+            let super::patch::Op::Frames { table: t, field: f, run: part, at, values } = op else {
+                return Err(Error::invalid("invalid archive operation"));
+            };
+            if t.as_ref() != table
+                || f.as_ref() != field
+                || part.level != run.level
+                || part.entries.start < run.entries.start
+                || part.entries.end > run.entries.end
+            {
+                return Err(Error::invalid("entries outside the requested archive span"));
+            }
+            samples.insert(&part, &at, &values, rows)?;
+        }
+        if !samples.contains_run(run) {
+            return Err(Error::invalid("incomplete archive span"));
+        }
+        let mut out = crate::wire::Out::default();
+        out.u32(run.level);
+        out.len(rows);
+        out.u64(run.entries.start);
+        out.u64(run.entries.end);
+        samples.write_level(run, &mut out);
+        Ok(out.0)
+    }
+
+    /// The samples of a span [`prepare_span`](Samples::prepare_span) wrote, `None` for bytes that
+    /// are not one.
+    pub(crate) fn prepared_span(bytes: &[u8]) -> Option<Self> {
+        let mut input = crate::wire::In::new(bytes);
+        let level = input.u32()?;
+        let rows = input.u32()? as usize;
+        let run = Run { level, entries: input.u64()?..input.u64()? };
+        if level > LEVELS || run.entries.is_empty() || run.entries.end.checked_mul(bucket_frames(level)).is_none() {
+            return None;
+        }
+        let (axis, values) = run.sizes(rows)?;
+        let extents = run.len().checked_mul(rows.div_ceil(PAGE_ROWS))?.checked_mul(sides(level))?.checked_mul(8)?;
+        if axis.checked_mul(8)?.checked_add(values.checked_mul(4)?)?.checked_add(extents)? != input.rest().len() {
+            return None;
+        }
+        let mut samples = Self::over(run.frames());
+        let mut logs = samples.logs_at(rows.div_ceil(PAGE_ROWS), level);
+        Self::install_level(&mut logs, &run, rows, &mut input, false)?;
+        samples.keep(logs);
+        samples.branch();
+        Some(samples)
+    }
+
+    /// The coordinates and values of every row over `run`, as [`read`](Samples::read) gives them.
+    pub(crate) fn read_all(&self, run: &Run, rows: usize) -> (Vec<f64>, Vec<f32>) {
+        let (at, _) = self.read(run, &[]);
+        let n = run.len();
+        let mut values = vec![f32::NAN; n * rows * sides(run.level)];
+        for b in 0..self.blocks.len().min(rows.div_ceil(PAGE_ROWS)) {
+            for side in 0..sides(run.level) {
+                for (page, range) in self.pages(b, run.level, side, run.entries.clone()) {
+                    let width = (rows - b * PAGE_ROWS).min(page.per as usize);
+                    page.read(|items| {
+                        for entry in range {
+                            let src = (entry - page.first) as usize * page.per as usize;
+                            let dst = (side * n + (entry - run.entries.start) as usize) * rows + b * PAGE_ROWS;
+                            values[dst..dst + width].copy_from_slice(&items[src..src + width]);
+                        }
+                    });
+                }
+            }
+        }
+        (at, values)
+    }
+
+    /// Adds the entries of `run` from `source`, sharing its pages, and takes its lineage.
+    pub(crate) fn borrow_run(&mut self, source: &Self, run: &Run) {
+        fn borrow<T: Copy>(to: &mut Log<Page<T>>, from: &Log<Page<T>>, entries: Range<u64>) {
+            for (page, part) in held(from, entries) {
+                if to.last().is_some_and(|last| last.id == page.id && last.end() == part.start) {
+                    to.edit(|pages| pages.last_mut().expect("adjoining page").cap = (part.end - page.first) as u32);
+                } else {
+                    place(to, page.slice(part));
+                }
+            }
+        }
+        let visible = source.visible(run.level);
+        let run =
+            Run { level: run.level, entries: run.entries.start.max(visible.start)..run.entries.end.min(visible.end) };
+        let Some(axis) = source.axes.get(run.level as usize) else { return };
+        let mut logs = self.logs_at(source.blocks.len(), run.level);
+        borrow(&mut logs.axes[run.level as usize], axis, run.entries.clone());
+        for (block, from) in logs.blocks.iter_mut().zip(source.blocks.iter()) {
+            for side in 0..sides(run.level) {
+                let i = slot(run.level, side);
+                borrow(&mut block[i], &from[i], run.entries.clone());
+            }
+        }
+        self.keep(logs);
+        self.lineage = source.lineage;
+    }
+
+    /// Whether it holds every entry of `run`, and `run` has any.
+    pub(crate) fn contains_run(&self, run: &Run) -> bool {
+        !run.entries.is_empty() && self.missing(run.level, run.entries.clone()).is_empty()
+    }
+
+    /// Takes the lineage of `source`, whose values these share.
+    pub(crate) fn same_lineage(&mut self, source: &Self) {
+        self.lineage = source.lineage;
+    }
+
+    /// What names how its entries lie in pages (see the field).
+    pub(crate) fn layout(&self) -> u64 {
+        self.layout
+    }
+
+    /// Takes the layout of `before`, whose entries these hold where it held them.
+    pub(crate) fn extends_layout(&mut self, before: &Self) {
+        self.layout = before.layout;
+    }
+
+    /// Drops the entries of `level` before entry `end`, as once they are archived. Frames keep their
+    /// numbers, so those entries can be fetched again.
+    pub(crate) fn release_level(&mut self, level: u32, end: u64) {
+        if end == 0 || self.axes.len() <= level as usize {
+            return;
+        }
+        let mut logs = self.logs_at(0, level);
+        release_before(&mut logs.axes[level as usize], end, FRAME_PAGE_WORDS / 2);
+        for block in &mut logs.blocks {
+            for side in 0..sides(level) {
+                release_before(&mut block[slot(level, side)], end, FRAME_PAGE_WORDS);
+            }
+        }
+        self.keep(logs);
+    }
+
+    /// Drops every entry of the levels whose bits `levels` sets. The other levels keep their pages.
+    pub(crate) fn clear_levels(&mut self, levels: u32) {
+        let mut logs = self.logs_at(0, 0);
+        for (level, axis) in logs.axes.iter_mut().enumerate() {
+            if levels & (1 << level) == 0 {
+                continue;
+            }
+            *axis = Log::default();
+            for block in &mut logs.blocks {
+                for side in 0..sides(level as u32) {
+                    block[slot(level as u32, side)] = Log::default();
+                }
+            }
+        }
+        self.keep(logs);
+    }
+
     /// Empty samples whose first frame will be numbered `first`. Samples decoded from bytes or
     /// gathered from others start here, so their frames keep their numbers.
     pub(crate) fn from_frame(first: u64) -> Samples {
@@ -568,9 +1000,16 @@ impl Samples {
         self.end
     }
 
-    /// What names the entries present (see the field).
+    /// What names the values its entries hold (see the field).
     pub(crate) fn lineage(&self) -> u64 {
         self.lineage
+    }
+
+    /// Takes a new lineage, before inserting entries it removed again with values that may differ
+    /// from those they held.
+    pub(crate) fn branch(&mut self) {
+        self.lineage = new_lineage();
+        self.layout = self.lineage;
     }
 
     /// Sets the frames this version reads to `frames`. Decoding calls it after inserting the runs,
@@ -620,6 +1059,7 @@ impl Samples {
     }
 
     fn keep(&mut self, logs: Logs) {
+        self.layout = new_lineage();
         self.axes = logs.axes.into();
         self.blocks = logs.blocks.into();
     }
@@ -736,6 +1176,15 @@ impl Samples {
         span.map(|[lo, hi]| [first.unwrap_or(lo), last.unwrap_or(hi)])
     }
 
+    /// Whether a newer version appended frames past this version's end, which an append here
+    /// numbers again with its own values.
+    fn outgrown(&self) -> bool {
+        self.axes.first().is_some_and(|log| {
+            let stored = |page: AxisPage| page.first + (page.read(<[f64]>::len) / page.per.max(1) as usize) as u64;
+            log.outgrown() || log.last().is_some_and(|page| stored(page) > self.end)
+        })
+    }
+
     /// The coordinate of the last frame, or if that frame is missing, the end of the span across
     /// all levels.
     fn last_coordinate(&self) -> Option<f64> {
@@ -759,9 +1208,10 @@ impl Samples {
             }
             last = Some(t);
         }
-        if self.start == self.end {
-            self.lineage = new_lineage();
+        if self.lineage == UNWRITTEN || self.outgrown() {
+            self.branch();
         }
+        let layout = self.layout;
         let blocks = rows.div_ceil(PAGE_ROWS);
         let mut logs = self.logs(blocks);
         let filling = self.filling.clone();
@@ -794,6 +1244,7 @@ impl Samples {
             seal(&mut logs, frame, &mut filling);
         }
         self.keep(logs);
+        self.layout = layout;
         Ok(())
     }
 
@@ -852,6 +1303,9 @@ impl Samples {
         if self.axes.get(level as usize).is_some_and(|log| first_held(log, within).is_some()) {
             return Err(Error::invalid(format!("entries {:?} of level {level} are already present", run.entries)));
         }
+        if self.lineage == UNWRITTEN {
+            self.lineage = new_lineage();
+        }
         let blocks = rows.div_ceil(PAGE_ROWS);
         let mut logs = self.logs_at(blocks, level);
         // Entries a newer version appended past this version's frames stay the newer version's.
@@ -872,7 +1326,6 @@ impl Samples {
             }
         }
         self.keep(logs);
-        self.lineage = new_lineage();
         if self.start == self.end {
             (self.start, self.end) = (frames.start, frames.end);
         } else {
@@ -883,7 +1336,8 @@ impl Samples {
     }
 
     /// Removes the pages whose entries all lie within `run`, as when a time tile span is no longer
-    /// needed.
+    /// needed. The entries left hold what they held, so the lineage stays: whoever inserts the
+    /// entries again with values that may differ takes a new one first (see [`branch`](Samples::branch)).
     pub(crate) fn remove(&mut self, run: &Run) {
         let mut logs = self.logs(0);
         take_out(&mut logs.axes[run.level as usize], &run.entries);
@@ -893,7 +1347,6 @@ impl Samples {
             }
         }
         self.keep(logs);
-        self.lineage = new_lineage();
     }
 
     /// Drops `run`'s level from its first entry on when `run` covers that level's last entry, so
@@ -1062,6 +1515,25 @@ impl Samples {
         let before = |t: f64| if past { t <= at } else { t < at };
         let visible = self.visible(level);
         let Some(log) = self.axes.get(level as usize) else { return Err(visible.start) };
+        // Where the entries are present, a binary search over their coordinates finds it. Across a
+        // gap, the search over pages below tells which coarser level holds it.
+        let coordinate = |i| holding(log, i).and_then(|p| p.coordinate(i, which));
+        let (mut lo, mut hi) = (visible.start, visible.end);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(t) = coordinate(mid) else { break };
+            if before(t) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == hi
+            && (lo == visible.start || coordinate(lo - 1).is_some_and(before))
+            && (lo == visible.end || coordinate(lo).is_some_and(|t| !before(t)))
+        {
+            return Ok(lo);
+        }
         let pages = held(log, visible.clone());
         // The first page whose last entry does not lie before `at`.
         let i = pages.partition_point(|(p, r)| p.coordinate(r.end - 1, which).is_some_and(before));
@@ -1108,25 +1580,29 @@ impl Samples {
     /// The fractional number of frames at or before `at`, as precise as the finest level that
     /// determines it. Exact where frames are present. Elsewhere it is the whole buckets at or
     /// before `at`, plus a fraction of the next bucket set by where `at` lies between that bucket's
-    /// first and last frame coordinates.
+    /// first and last frame coordinates. A level whose every bucket lies before `at` does not
+    /// determine it while frames follow its last whole bucket: their coordinates are unknown to it.
     fn position(&self, at: f64) -> Option<f64> {
         (0..self.axes.len() as u32).find_map(|level| {
             let n = self.locate(level, at, true, 1).ok()?;
+            let span = bucket_frames(level);
+            if n == self.visible(level).end && n.saturating_mul(span) < self.end {
+                return None;
+            }
             let into = match (self.coordinate(level, n, 0), self.coordinate(level, n, 1)) {
                 (Some(first), Some(last)) if level > 0 && first <= at && first < last => (at - first) / (last - first),
                 _ => 0.0,
             };
-            Some((n as f64 + into) * bucket_frames(level) as f64)
+            Some((n as f64 + into) * span as f64)
         })
     }
 
     /// The frames a trace over coordinates `across` draws. They run from the last frame at or
     /// before its start through the first frame after its end, as precisely as the present levels
-    /// allow. Returns all frames if either bound cannot be determined.
+    /// allow, and to the first or last frame where they cannot tell.
     pub(crate) fn across(&self, [x0, x1]: [f64; 2]) -> Range<u64> {
-        let (Some(a), Some(b)) = (self.position(x0), self.position(x1)) else { return self.start..self.end };
-        let first = (a.floor() as u64).saturating_sub(1).max(self.start);
-        let last = (b.ceil() as u64).saturating_add(1).min(self.end);
+        let first = self.position(x0).map_or(self.start, |a| (a.floor() as u64).saturating_sub(1).max(self.start));
+        let last = self.position(x1).map_or(self.end, |b| (b.ceil() as u64).saturating_add(1).min(self.end));
         first..last.max(first)
     }
 
@@ -1190,9 +1666,10 @@ impl Samples {
         let (mut e, last) = (frames.start / span, frames.end.div_ceil(span));
         let visible = self.visible(level);
         while e < last {
-            let here = self.axes.get(level as usize).and_then(|log| {
-                held(log, e.max(visible.start)..last.min(visible.end)).into_iter().next().map(|(_, r)| r)
-            });
+            let here = self
+                .axes
+                .get(level as usize)
+                .and_then(|log| first_range(log, e.max(visible.start)..last.min(visible.end)));
             if let Some(range) = here.filter(|r| r.start == e) {
                 e = range.end;
                 join(runs, Run { level, entries: range });
@@ -1389,6 +1866,42 @@ impl Samples {
         gathered.reads(frames);
         gathered
     }
+
+    /// Adds to `gathered` the entries of rows `rows`, one row block at most, past those it holds. It
+    /// must hold what these samples held where they held it (see the `layout` field).
+    pub(crate) fn gather_suffix(&self, rows: &[usize], gathered: &mut Samples) {
+        debug_assert!(rows.len() <= PAGE_ROWS);
+        let layout = if gathered.layout == 0 || gathered.outgrown() { new_lineage() } else { gathered.layout };
+        let mut logs = gathered.logs_at(1, self.levels());
+        for level in 0..=self.levels() {
+            let Some(axis) = self.axes.get(level as usize) else { continue };
+            let span = bucket_frames(level);
+            let entries = (gathered.end / span).max(self.visible(level).start)..self.visible(level).end;
+            for (_, part) in held(axis, entries) {
+                let run = Run { level, entries: part };
+                let (at, values) = self.read(&run, rows);
+                let start = run.entries.start;
+                grow_many(&mut logs.axes[level as usize], start, coordinates(level), &at, FRAME_PAGE_WORDS / 2, 1);
+                let n = run.len() * rows.len();
+                if n > 0 {
+                    for (side, values) in values.chunks_exact(n).enumerate() {
+                        grow_many(
+                            &mut logs.blocks[0][slot(level, side)],
+                            start,
+                            rows.len(),
+                            values,
+                            FRAME_PAGE_WORDS,
+                            1,
+                        );
+                    }
+                }
+            }
+        }
+        gathered.keep(logs);
+        gathered.reads(self.start..self.end);
+        gathered.layout = layout;
+        gathered.lineage = crate::stamp::stamp_of((self.lineage, rows));
+    }
 }
 
 /// After `frame` is appended to `logs`, writes each bucket it completes, level by level, while the
@@ -1524,14 +2037,32 @@ mod tests {
     fn an_older_version_writing_past_its_end_ignores_newer_frames() {
         let mut newest = Samples::default();
         newest.append(&[0.0, 1.0], &Values::from(vec![1.0_f64, 2.0]), 1).expect("frames");
-        let mut older = newest.clone();
+        let (mut older, lineage) = (newest.clone(), newest.lineage());
         newest.append(&[2.0, 3.0], &Values::from(vec![3.0_f64, 4.0]), 1).expect("frames");
+        assert_eq!(newest.lineage(), lineage, "appending leaves every entry held as it was");
+        let mut forked = older.clone();
         // The older version has frames 0 and 1. Inserting frames 4 and 5 extends it, leaving a gap
         // at 2 and 3.
-        older.insert(&Run { level: 0, entries: 4..6 }, &[4.0, 5.0], &[5.0, 6.0], 1).expect("a run");
+        let run = Run { level: 0, entries: 4..6 };
+        older.insert(&run, &[4.0, 5.0], &[5.0, 6.0], 1).expect("a run");
         assert_eq!(older.value(0, 2), None, "the newer version's frame 2 is not the older one's");
         assert_eq!(older.value(0, 4), Some(5.0));
         assert_eq!(newest.value(0, 2), Some(3.0));
+        older.remove(&run);
+        assert_eq!(older.lineage(), lineage, "inserting entries not held and removing them keep the lineage");
+        // Frame 2 again, with another value than the newer version's.
+        forked.append(&[2.0], &Values::from(vec![9.0_f64]), 1).expect("a frame");
+        assert_ne!(forked.lineage(), lineage, "appending where a newer version appended starts another");
+    }
+
+    #[test]
+    fn a_range_past_the_last_whole_bucket_runs_to_the_last_frame() {
+        // Buckets of frames 0..16 of 20, as time tiles hold them before the finer spans past them.
+        let mut samples = Samples::over(0..20);
+        let buckets = Run { level: 1, entries: 0..2 };
+        samples.insert(&buckets, &[0.0, 7.0, 8.0, 15.0], &[1.0, 2.0, 3.0, 4.0], 1).expect("buckets");
+        assert_eq!(samples.across([0.0, 100.0]), 0..20, "frames 16..20 may lie in view");
+        assert_eq!(samples.across([0.0, 7.5]), 0..9, "where the buckets tell, they do");
     }
 
     #[test]

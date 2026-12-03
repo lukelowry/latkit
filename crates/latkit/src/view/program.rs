@@ -55,16 +55,14 @@ fn pictures(gpu: &Gpu, inner: &mut Inner, markers: &Markers) -> Option<Result<Ve
 }
 
 impl View {
-    /// Writes every changed mark's words into its region of the program texture. When the texture
-    /// grows, `encoder` copies the old contents over, and later writes are ordered after the copy.
-    pub(super) fn pack(&mut self, encoder: &mut wgpu::CommandEncoder, inner: &mut Inner) {
-        let gpu = self.gpu.clone();
+    /// Resolves the marker and colormap layers that changed marks will reference.
+    fn prepare_palettes(&mut self, gpu: &Gpu, inner: &mut Inner) {
         let theme = &self.scene.theme;
-        let (background, contrast) = (theme.background, theme.contrast);
         for shown in self.marks.iter_mut().filter(|m| !m.packed) {
+            let (background, contrast) = (theme.background, shown.mark.theme_or(theme).contrast);
             let Some(compiled) = &mut shown.compiled else { continue };
             let drawing = &mut compiled.drawing;
-            match pictures(&gpu, inner, &drawing.markers) {
+            match pictures(gpu, inner, &drawing.markers) {
                 Some(Ok(palette)) => drawing.markers.palette = palette,
                 Some(Err(error)) => self.events.tell(Event::Error(error)),
                 None => {}
@@ -73,7 +71,7 @@ impl View {
             // marker's after another's.
             for marking in &mut drawing.stroke_markers {
                 marking.palette = drawing.markers.palette.len() as u32;
-                match pictures(&gpu, inner, &marking.markers) {
+                match pictures(gpu, inner, &marking.markers) {
                     Some(Ok(layers)) => drawing.markers.palette.extend(layers),
                     Some(Err(error)) => self.events.tell(Event::Error(error)),
                     None => {}
@@ -87,6 +85,13 @@ impl View {
                 }
             }
         }
+    }
+
+    /// Writes every changed mark's words into its region of the program texture. When the texture
+    /// grows, `encoder` copies the old contents over, and later writes are ordered after the copy.
+    pub(super) fn pack(&mut self, encoder: &mut wgpu::CommandEncoder, inner: &mut Inner) {
+        let gpu = self.gpu.clone();
+        self.prepare_palettes(&gpu, inner);
         let resources = self.resources.as_mut().expect("created before packing");
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         // Whether `encoder` copied words this frame. Writes after a copy must be ordered after it.
@@ -135,6 +140,11 @@ impl View {
                         start
                     }
                 };
+                if write_trace_suffix(shown, start, |at, words| {
+                    write(encoder, ordered, resources.program(), at, words);
+                }) {
+                    continue;
+                }
                 let mut words = Vec::with_capacity(len as usize);
                 shown.pack(start, &mut words);
                 words.resize(words.len().next_multiple_of(4), 0);
@@ -165,4 +175,32 @@ impl View {
             self.regions.end = start;
         }
     }
+}
+
+/// Rewrites the changed trace descriptors in an existing region and the words that follow them.
+fn write_trace_suffix(shown: &mut super::marks::Shown, start: u32, mut write: impl FnMut(u32, &[u32])) -> bool {
+    let tables = shown.tables.len();
+    if shown.offsets.columns != start || shown.offsets.ranges != start + tables as u32 || shown.written.len() < tables {
+        return false;
+    }
+    let written = &mut shown.written;
+    if !shown.tables.trace_changes(shown.packed_generation, start, |at, words| {
+        for [a, b] in changed(&written[at..at + words.len()], words) {
+            write(start + (at + a) as u32, &words[a..b]);
+        }
+        written[at..at + words.len()].copy_from_slice(words);
+    }) {
+        return false;
+    }
+    let mut tail = Vec::new();
+    shown.pack_tail(start, start + tables as u32, &mut tail);
+    tail.resize(tail.len().next_multiple_of(4), 0);
+    for [a, b] in changed(&shown.written[tables..], &tail) {
+        write(start + (tables + a) as u32, &tail[a..b]);
+    }
+    shown.written.truncate(tables);
+    shown.written.extend(tail);
+    shown.packed_generation = shown.tables.generation();
+    shown.packed = true;
+    true
 }

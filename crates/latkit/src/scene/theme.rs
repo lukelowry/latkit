@@ -10,7 +10,9 @@ use crate::{Color, Length};
 
 /// Default colors and sizes for marks, and the look of text, focus, comets, and each space, grouped
 /// by subject: a base theme's name (`"dark"` or `"light"`), or options that change a base. `base`
-/// names the base and defaults to `dark`. Each option replaces only the base value it sets.
+/// names the base and defaults to `dark`. Each option replaces only the base value it sets. A
+/// mark's own `theme` changes the scene's for that mark, except for what applies to the whole
+/// view: `background`, `grid`, `padding`, `earth`, and `plot`.
 ///
 /// Lengths are in CSS pixels, except comet lengths given in position units.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
@@ -198,7 +200,8 @@ pub struct FocusTheme {
     pub selected: Option<Color>,
     /// How far the hover and selection glows reach, in CSS pixels.
     pub glow: f32,
-    /// The opacity of rows outside the selection while any row is selected, from 0 to 1.
+    /// The opacity of rows outside the selection while any row is selected, from 0 to 1. A mark's
+    /// theme with 1 keeps the mark, such as a map's land, at full opacity.
     pub dim: f32,
     /// The scale factor for a hovered vertex sized in CSS pixels. Vertices sized in units only
     /// glow.
@@ -322,6 +325,9 @@ impl Default for Theme {
     }
 }
 
+/// The theme's groups that apply to the whole view, which only a scene's theme sets.
+pub(super) const VIEW: [&str; 5] = ["background", "grid", "padding", "earth", "plot"];
+
 presets!(Theme { "dark" => Theme::dark(), "light" => Theme::light() }; read by hand);
 
 /// Reads a base theme's name, or options merged group by group over the base's serialized form. An
@@ -355,7 +361,7 @@ impl Serialize for Theme {
 
 /// Merges `options` into `base` object by object. A length in units replaces the base's value
 /// outright.
-fn over(base: &mut Value, options: Value) {
+pub(super) fn over(base: &mut Value, options: Value) {
     match (base, options) {
         (Value::Object(base), Value::Object(options)) if !is_length(&options) => {
             for (key, value) in options {

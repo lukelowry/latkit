@@ -164,10 +164,6 @@ pub struct View {
     at: f64,
     clock: Clock,
     effect_time: f64,
-    /// Seconds comets have traveled, each frame's step at most [`frame::TRAVEL`], and that clock
-    /// when their rows' travel was last written. Comets move on from there at their flow.
-    comet_clock: f64,
-    travel_written: f64,
     /// How far comets show, from 0 while the camera moves to 1 once it rests (see
     /// `View::comets_travel`).
     comets_shown: f64,
@@ -325,8 +321,6 @@ impl View {
             at: f64::INFINITY,
             clock: Clock::default(),
             effect_time: f64::NAN,
-            comet_clock: 0.0,
-            travel_written: 0.0,
             comets_shown: 1.0,
             still: still::Still::default(),
             slate_turn: 0,
@@ -1401,19 +1395,25 @@ impl View {
         self.needs_render() || (self.can_use(Stage::Draw) && self.holding())
     }
 
-    /// Whether comets travel along some mark's rows: a flowing mark is drawable, the theme's flow
-    /// color is visible, and comets are large enough to see.
+    /// Whether comets travel along some mark's rows: a flowing mark is drawable and its comets show.
     fn flowing(&self) -> bool {
-        let visible = self.scene.theme.flow.color.a > 0.0 && !self.comets_tiny();
-        visible && self.marks.iter().any(|m| m.drawable() && m.mark.flows())
+        let projected = self.projected();
+        self.marks.iter().any(|m| {
+            m.drawable() && m.mark.flows() && !unseen(&m.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected)
+        })
     }
 
-    /// Whether comets are too small to see. Sized in position units, they shrink with the drawing
-    /// as the view zooms out. With tails under two CSS pixels they show nothing, so they rest, and
-    /// the view asks for no frames on their account.
-    pub(super) fn comets_tiny(&self) -> bool {
-        let length = self.scene.theme.flow.length;
-        matches!(length, crate::Length::Units(_)) && uniforms::px(length, &self.scene, &self.projected()) < 2.0
+    /// Rests the comets of each mark that shows none, and says whether every flowing mark's rest.
+    /// A mark's resting comets draw and cost nothing, and once every mark's rest, the view asks for
+    /// no frames on their account.
+    pub(super) fn rest_unseen_comets(&mut self) -> bool {
+        let projected = self.projected();
+        let mut all = true;
+        for shown in &mut self.marks {
+            shown.comets_rest = unseen(&shown.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected);
+            all &= !shown.drawable() || !shown.mark.flows() || shown.comets_rest;
+        }
+        all
     }
 
     /// Whether this frame left work for the next one (taking `input` or not): pages over the
@@ -1671,4 +1671,12 @@ fn absent(shown: &Shown, snapshots: &[Snapshot], tiles: &crate::tiles::TileSets)
     let style = shown.mark.style();
     let data = snapshots.iter().find(|d| *d.name() == style.data)?;
     (shown.compiled.is_none() && !tiles.owns(&style.data)).then(|| shown.mark.absent_from(data)).flatten()
+}
+
+/// Whether comets styled by `flow` show nothing at `projected`'s zoom in `scene`: they are
+/// transparent, or sized in position units, which shrink with the drawing as the view zooms out,
+/// with tails under two CSS pixels.
+fn unseen(flow: &crate::FlowTheme, scene: &Scene, projected: &camera::Projected) -> bool {
+    flow.color.a <= 0.0
+        || matches!(flow.length, crate::Length::Units(_)) && uniforms::px(flow.length, scene, projected) < 2.0
 }

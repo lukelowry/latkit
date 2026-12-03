@@ -72,11 +72,18 @@ impl Gpu {
         to_json(&self.0.budget())
     }
 
-    /// Sets the GPU's budget from JSON `{ bytes, uploadPerFrame, tiles, drawPerFrame }`.
+    /// Sets the GPU's budget from JSON `{ bytes, uploadPerFrame, tiles, drawPerFrame }`, each
+    /// option left out at its default.
     #[wasm_bindgen(js_name = setBudget)]
     pub fn set_budget(&self, budget: &str) -> Result<(), Error> {
         self.0.set_budget(json("budget", budget)?);
         Ok(())
+    }
+
+    /// Takes the budget `from` was set, and the memory its device could not give.
+    #[wasm_bindgen(js_name = adoptBudget)]
+    pub fn adopt_budget(&self, from: &Gpu) {
+        self.0.adopt_budget(&from.0);
     }
 
     /// Exact counts of the GPU's work since it was created, as JSON.

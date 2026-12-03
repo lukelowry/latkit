@@ -7,7 +7,7 @@ use super::marks::Shown;
 use super::words::Kept;
 use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
-use crate::{Color, Converge, Grid, Length, Scene, Space};
+use crate::{Color, Converge, Grid, Length, Scene, Space, Theme};
 
 fn matrix(m: DMat4) -> [[f32; 4]; 4] {
     m.to_cols_array_2d().map(|c| c.map(|v| v as f32))
@@ -25,8 +25,8 @@ const SUN_STEP: f64 = 4.0;
 
 /// The frame uniform for `scene` seen through `projected`, at axis coordinate `at` and `elapsed`
 /// seconds on the view's clock. `linear` says the target is sRGB and encodes color itself, so
-/// shaders write linear color. Pointer, probe, and focus words start empty. Theme lengths are in
-/// CSS pixels.
+/// shaders write linear color. Pointer, probe, and focus words start empty. It holds the theme's
+/// view-wide values. Each mark's uniform holds the values its theme gives it (see [`look`]).
 pub(crate) fn frame(scene: &Scene, projected: &Projected, linear: bool, elapsed: f64, at: f64) -> wgsl::Frame {
     let theme = &scene.theme;
     let (cx, cy) = (split(projected.center[0]), split(projected.center[1]));
@@ -42,8 +42,6 @@ pub(crate) fn frame(scene: &Scene, projected: &Projected, linear: bool, elapsed:
         ),
         _ => (None, None),
     };
-    // A negative red in the selected color means each row keeps its own color.
-    let selected = theme.focus.selected.map_or([-1.0, 0.0, 0.0, 0.9], Color::to_array);
     let mut frame: wgsl::Frame = bytemuck::Zeroable::zeroed();
     frame.center_hi = [cx.0, cy.0];
     frame.center_lo = [cx.1, cy.1];
@@ -61,34 +59,9 @@ pub(crate) fn frame(scene: &Scene, projected: &Projected, linear: bool, elapsed:
     frame.globe = projected.globe as f32;
     frame.mercator_y = projected.mercator_y as f32;
     frame.elapsed = elapsed as f32;
-    frame.glow = theme.focus.glow;
-    frame.dim = theme.focus.dim;
-    frame.dash = px(theme.dash, scene, projected);
-    // Comet spacing and length keep their own unit. A stroke converts them to pixels as it draws.
-    frame.flow_spacing = theme.flow.spacing.value();
-    frame.flow_length = theme.flow.length.value();
-    frame.flow_width = px(theme.flow.width, scene, projected).max(0.0);
-    frame.flow_unit = match theme.flow.spacing {
-        Length::Px(_) => wgsl::FLOW_PX,
-        Length::Units(_) => wgsl::FLOW_UNITS,
-    };
-    // Without parallel edges no lanes are derived, so nothing reads the gap or how they converge.
-    let parallel = theme.edge.parallel.unwrap_or_default();
-    frame.gap = px(parallel.gap, scene, projected);
-    frame.converge = match parallel.converge {
-        Converge::Squeeze => wgsl::CONVERGE_SQUEEZE,
-        Converge::Fan => wgsl::CONVERGE_FAN,
-        Converge::Straight => wgsl::CONVERGE_STRAIGHT,
-    };
-    // Hover is tracked either way. The controls only decide whether it glows.
-    let glows = scene.controls.hover;
-    frame.grow = if glows { theme.focus.grow } else { 1.0 };
-    frame.halo = px(theme.text.halo, scene, projected).max(0.0);
+    frame.flow_shown = 1.0;
     frame.zoom = projected.zoom as f32;
     frame.linear = u32::from(linear);
-    frame.hover = if glows { theme.focus.hover.to_array() } else { [0.0; 4] };
-    frame.selected = selected;
-    frame.flow = theme.flow.color.to_array();
     frame.background = theme.background.to_array();
     frame.ground = theme.earth.ground.to_array();
     frame.grid_color = theme.grid.color.to_array();
@@ -96,8 +69,40 @@ pub(crate) fn frame(scene: &Scene, projected: &Projected, linear: bool, elapsed:
     grid(&mut frame, scene, projected);
     frame.sun = sun.map_or([0.0; 4], |s| [s[0] as f32, s[1] as f32, s[2] as f32, theme.earth.night.clamp(0.0, 1.0)]);
     frame.atmosphere = atmosphere.unwrap_or([0.0; 4]);
-    frame.theme = theme_slots(scene, projected);
     frame
+}
+
+/// Sets how `mark` looks as `theme`, a mark's or the scene's, says: its focus, dashes, comets,
+/// parallel edges, label halo, and the theme's slots, lengths in CSS pixels at `projected`'s zoom.
+fn look(mark: &mut wgsl::Mark, theme: &Theme, scene: &Scene, projected: &Projected) {
+    // Hover is tracked either way. The controls only decide whether it glows.
+    let glows = scene.controls.hover;
+    mark.focus_glow = theme.focus.glow;
+    mark.dim = theme.focus.dim;
+    mark.grow = if glows { theme.focus.grow } else { 1.0 };
+    mark.dash = px(theme.dash, scene, projected);
+    // Comet spacing and length keep their own unit. A stroke converts them to pixels as it draws.
+    mark.flow_spacing = theme.flow.spacing.value();
+    mark.flow_length = theme.flow.length.value();
+    mark.flow_width = px(theme.flow.width, scene, projected).max(0.0);
+    mark.flow_unit = match theme.flow.spacing {
+        Length::Px(_) => wgsl::FLOW_PX,
+        Length::Units(_) => wgsl::FLOW_UNITS,
+    };
+    // Without parallel edges no lanes are derived, so nothing reads the gap or how they converge.
+    let parallel = theme.edge.parallel.unwrap_or_default();
+    mark.gap = px(parallel.gap, scene, projected);
+    mark.converge = match parallel.converge {
+        Converge::Squeeze => wgsl::CONVERGE_SQUEEZE,
+        Converge::Fan => wgsl::CONVERGE_FAN,
+        Converge::Straight => wgsl::CONVERGE_STRAIGHT,
+    };
+    mark.text_halo = px(theme.text.halo, scene, projected).max(0.0);
+    mark.hover = if glows { theme.focus.hover.to_array() } else { [0.0; 4] };
+    // A negative red in the selected color means each row keeps its own color.
+    mark.selected = theme.focus.selected.map_or([-1.0, 0.0, 0.0, 0.9], Color::to_array);
+    mark.flow = theme.flow.color.to_array();
+    mark.theme = theme_slots(theme, scene, projected);
 }
 
 /// `length` in CSS pixels at the camera's center, where a length in position units follows the zoom.
@@ -179,10 +184,9 @@ pub(crate) fn eye(projected: &Projected, size: [f64; 2], pixel_ratio: f32) -> wg
     eye
 }
 
-/// The values of `scene`'s theme in slot order: colors packed, sizes as `f32` bits, and lengths in
-/// CSS pixels at `projected`'s zoom.
-fn theme_slots(scene: &Scene, projected: &Projected) -> [[u32; 4]; 4] {
-    let theme = &scene.theme;
+/// The values of `theme` in slot order: colors packed, sizes as `f32` bits, and lengths in CSS
+/// pixels at `projected`'s zoom.
+fn theme_slots(theme: &Theme, scene: &Scene, projected: &Projected) -> [[u32; 4]; 4] {
     let mut slots = [0_u32; wgsl::THEME_SLOTS as usize];
     let edge = theme.edge.color.unwrap_or(theme.vertex.color);
     slots[wgsl::THEME_VERTEX as usize] = theme.vertex.color.packed();
@@ -277,7 +281,10 @@ pub(crate) fn mark(
     let mut mark: wgsl::Mark = bytemuck::Zeroable::zeroed();
     mark.index = index as u32;
     mark.kind = shown.kind().code();
+    look(&mut mark, shown.mark.theme_or(&scene.theme), scene, projected);
     mark.rows = shown.rows;
+    mark.flow_step = shown.flow_step;
+    mark.flow_time = shown.flow_time as f32;
     mark.exits = shown.exits;
     mark.held = shown.held();
     mark.row_runs = shown.offsets.runs;
@@ -330,12 +337,8 @@ pub(crate) fn mark(
             mark.glow_opacity = drawing.glow_opacity;
             mark.glow_color = glow.color.map_or(0, Color::packed);
         }
-        if let Some([records, points, rows, capacity, head]) = shown.tables.trace_layout(shown.offsets.columns) {
-            mark.trace = records;
-            mark.trace_points = points;
-            mark.trace_rows = rows;
-            mark.trace_capacity = capacity;
-            mark.trace_head = head;
+        if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns) {
+            [mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head] = layout;
         }
         fill(&mut mark, shown, drawing);
         mark.markers = described(&drawing.stroke_markers);

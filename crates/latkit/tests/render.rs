@@ -981,7 +981,7 @@ fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
 #[test]
 fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again() {
     let Some(gpu) = gpu() else { return };
-    gpu.set_budget(Budget { draw_per_frame: 64, ..gpu.budget() });
+    gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
     let rows = 4_u32;
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");
@@ -1657,6 +1657,45 @@ fn comets_carry_on_from_where_they_are_when_their_flow_changes() {
     let after = heads(&step(&gpu, &mut view), SIZE / 2 + 2);
     assert_eq!(before.len(), after.len(), "{before:?} then {after:?}");
     assert!(moved(&before, &after) <= 2, "a new speed moves comets one frame's travel: {before:?} then {after:?}");
+}
+
+#[test]
+fn one_marks_comets_can_rest_while_another_keeps_moving() {
+    let Some(gpu) = gpu() else { return };
+    let data = Data::new("d");
+    for (table, y) in [("Path", 0.), ("Other", 30.)] {
+        data.apply(Table::new(table, Ids::count(1)).field("geometry", vec![vec![[-50., y], [50., y]]])).unwrap();
+    }
+    let scene = |visible: bool, speed| {
+        let line = |name: &str, alpha, speed| {
+            let mut theme = plain_theme();
+            theme.flow = latkit::FlowTheme {
+                color: Color::rgba(1., 0., 0., alpha),
+                spacing: 30.0.into(),
+                length: 8.0.into(),
+                width: 8.0.into(),
+            };
+            Lines::of("d", name).width(1.).theme(theme).flow(speed)
+        };
+        Scene::new(plane())
+            .ease(std::time::Duration::ZERO)
+            .draw(line("Path", if visible { 1. } else { 0. }, speed))
+            .draw(line("Other", 1., 13.))
+    };
+    let mut view = View::new(&gpu, scene(true, 24.));
+    view.set_camera(camera());
+    view.set_sources([&data]).unwrap();
+    let y = SIZE / 2 + 2;
+    let before = heads(&common::rest(&gpu, &mut view), y);
+    assert_ne!(before, [] as [u32; 0]);
+    view.set_scene(scene(false, 24.));
+    assert_eq!(heads(&common::rest(&gpu, &mut view), y), [] as [u32; 0]);
+    view.set_scene(scene(false, 30.));
+    assert_eq!(heads(&common::rest(&gpu, &mut view), y), [] as [u32; 0]);
+    view.set_scene(scene(true, 30.));
+    let after = heads(&step(&gpu, &mut view), y);
+    assert_eq!(before.len(), after.len());
+    assert!(before.iter().zip(&after).all(|(a, b)| a.abs_diff(*b) <= 2), "{before:?} then {after:?}");
 }
 
 #[test]

@@ -24,7 +24,7 @@ mod view;
 use wasm_bindgen::prelude::*;
 
 pub use canvas::{Canvas, Handle};
-pub use data::{Data, Snapshot, Source, TableBatch, TileWriter, read_patch};
+pub use data::{Data, Snapshot, Source, TableBatch, read_patch};
 pub use error::Error;
 pub use gpu::{Gpu, Listener};
 pub use pending::Task;
@@ -85,10 +85,12 @@ pub fn set_translator(translate: js_sys::Function) {
 }
 
 /// A CSS `linear-gradient` toward `direction` through `map`, given as JSON (a catalog name or
-/// custom colors), in the colors the GPU draws. A categorical map gets one band per category.
+/// custom colors), in the colors the GPU draws on `background` (a JSON color) at `contrast`. A
+/// categorical map gets one band per category.
 #[wasm_bindgen(js_name = colormapCss)]
-pub fn colormap_css(map: &str, direction: &str) -> Result<String, Error> {
+pub fn colormap_css(map: &str, direction: &str, background: &str, contrast: f32) -> Result<String, Error> {
     let map: latkit::Colormap = json("colormap", map)?;
+    let map = map.legible(json("background", background)?, contrast);
     let css = |color: latkit::Color| {
         let [r, g, b, a] = color.to_rgba8();
         format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0)

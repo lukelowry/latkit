@@ -9,10 +9,11 @@
 use std::hash::Hash;
 
 use super::graph::{VertexMark, marks, position};
-use super::{Input, Tables, beside, kept, stamp_with};
+use super::{Input, Tables, beside, kept};
 use crate::Mark;
 use crate::data::{Field, Name, UNWIRED, Values};
 use crate::expr::cpu::Rows;
+use crate::stamp::stamp_with;
 
 #[derive(Default)]
 pub(crate) struct Stars {

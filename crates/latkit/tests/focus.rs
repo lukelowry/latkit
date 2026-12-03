@@ -1,6 +1,7 @@
 //! Focus shared between views. A view keeps selected and hovered rows that no mark of it draws, and
 //! the rows one reference from them, such as the machines of a selected bus, read as related. Every
-//! mark drawing a row shows its focus, whether or not it picks. A hover the application sets stays
+//! mark drawing a row shows its focus, whether or not it picks, and dims outside a selection as its
+//! theme says. A hover the application sets stays
 //! until what the pointer hovers changes, and the pointer moving along one traced line reports each
 //! sample it passes.
 
@@ -65,6 +66,13 @@ fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
     let (left, right) = (at(&pixels, C - 30, C), at(&pixels, C + 30, C));
     assert!(right[0] > 200 && right[1] < 60, "machine 20, at bus 2, is related: {right:?}");
     assert!((40..140).contains(&left[1]), "machine 10 dims: {left:?}");
+    // A mark whose theme does not dim keeps its opacity.
+    let mut bright = plain_theme();
+    bright.focus.dim = 1.0;
+    let mark = Vertices::of("grid", "Machine").position(field("x"), field("y")).radius(6.0).theme(bright);
+    view.set_scene(Scene::new(plane()).theme(plain_theme()).draw(mark.color(Color::WHITE)));
+    let left = at(&frame(&gpu, &mut view), C - 30, C);
+    assert!(left[1] > 200, "machine 10 keeps its opacity: {left:?}");
     // A row the data drops leaves the selection.
     data.apply(Patch::new().remove("Bus", [2_u64])).expect("valid");
     frame(&gpu, &mut view);

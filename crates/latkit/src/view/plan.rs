@@ -28,12 +28,13 @@ use rustc_hash::FxHashMap;
 use super::View;
 use super::marks::Shown;
 use crate::data::{Field, Keyed, Name, Table};
+use crate::derive::Derived;
 use crate::derive::tiled::{Draw, Place, Planned, Plans};
-use crate::derive::{Derived, stamp_of, stamp_with};
 use crate::expr::compile::Words;
 use crate::gpu::arena::{path_page_bytes, rounded};
 use crate::gpu::shaders as wgsl;
 use crate::gpu::{Ask, Ledger};
+use crate::stamp::{stamp_of, stamp_with};
 use crate::{Expr, Kind, Mark, Space};
 
 /// Rows past which a table a mark places is paged: more than a screen shows at one row per cell.

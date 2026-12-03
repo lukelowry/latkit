@@ -1,7 +1,7 @@
 /** Playheads, which move the axis coordinate that the views following them show. */
 
 import type * as bindings from '../pkg/latkit.js';
-import { Handle, inner, wasm } from './internal.js';
+import { emit, Handle, inner, wasm } from './internal.js';
 
 /**
  * A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
@@ -17,6 +17,9 @@ import { Handle, inner, wasm } from './internal.js';
  * ```
  */
 export class Playhead extends Handle {
+  #listeners = new Map<PlayheadEvent, Set<(value: never) => void>>();
+  #bound = new Map<PlayheadEvent, bindings.Listener>();
+
   /** A paused playhead, which plays forward at one axis unit per second once it plays. */
   constructor(
     options: {
@@ -53,7 +56,10 @@ export class Playhead extends Handle {
     return playhead(this).rate;
   }
 
-  /** Whether it is moving. A live playhead that reached the end of its span waits there. */
+  /**
+   * Whether it is moving. A live playhead that reached the end of its span waits there, not
+   * playing, until the span grows. `on('playing')` tells each change.
+   */
   get playing(): boolean {
     return playhead(this).playing;
   }
@@ -117,11 +123,42 @@ export class Playhead extends Handle {
    * Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
    * and whenever it is set or scrubbed. Returns a function that stops it.
    */
-  on(type: 'at', listener: (at: number) => void): () => void {
-    const listening = playhead(this).on((at: number) => listener(at));
-    return () => listening.free();
+  on(type: 'at', listener: (at: number) => void): () => void;
+  /**
+   * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
+   * a live playhead waits there for more. Returns a function that stops it.
+   */
+  on(type: 'playing', listener: (playing: boolean) => void): () => void;
+  on(type: PlayheadEvent, listener: (value: never) => void): () => void {
+    let set = this.#listeners.get(type);
+    if (!set) {
+      const listeners = new Set<(value: never) => void>();
+      // One bindings listener per type, held here: a page that drops the returned function keeps
+      // hearing it.
+      this.#bound.set(
+        type,
+        playhead(this).on(type, (value: never) => emit(listeners, value)),
+      );
+      this.#listeners.set(type, (set = listeners));
+    }
+    set.add(listener);
+    return () => {
+      if (!set.delete(listener) || set.size || this.#listeners.get(type) !== set) return;
+      this.#listeners.delete(type);
+      this.#bound.get(type)?.free();
+      this.#bound.delete(type);
+    };
+  }
+
+  /** @internal Stops its bindings listeners before its memory is freed. */
+  protected override freeing(): void {
+    for (const bound of this.#bound.values()) bound.free();
+    this.#bound.clear();
+    this.#listeners.clear();
   }
 }
+
+type PlayheadEvent = 'at' | 'playing';
 
 /** @internal Returns the bindings playhead of `owner`. */
 export function playhead(owner: Playhead): bindings.Playhead {

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, firefox, webkit, type Browser, type Page } from 'playwright-core';
-import { createServer } from 'vite';
+import { createServer, type ServerOptions } from 'vite';
 
 /** Milliseconds any one step may take before giving up on it. */
 export const STEP = 60_000;
@@ -30,13 +30,18 @@ export interface Served {
 
 /** Serves the Vite project in `root` with its `vite.config.ts`, at `port` or the next free port.
  * `what` names it in errors. */
-export async function serve(root: string, port: number, what: string): Promise<Served> {
+export async function serve(
+  root: string,
+  port: number,
+  what: string,
+  options: ServerOptions = {},
+): Promise<Served> {
   const server = await deadline(
     createServer({
       root,
       configFile: path.join(root, 'vite.config.ts'),
       logLevel: 'error',
-      server: { port, strictPort: false },
+      server: { ...options, port, strictPort: false },
     }),
     STEP,
     `configure ${what}`,

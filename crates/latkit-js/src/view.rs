@@ -109,6 +109,13 @@ impl View {
         Ok(task(async move { Ok(JsValue::from_str(&to_json(&framed.await?))) }))
     }
 
+    /// Resolves once the fit due applies, to the camera it framed as JSON, or to `null` when none is
+    /// due or a camera move or another fit replaced it.
+    pub fn framed(&self) -> Task {
+        let framed = self.view.with(latkit::View::framed);
+        task(async move { Ok(JsValue::from_str(&to_json(&framed.await?))) })
+    }
+
     /// Resolves once a frame draws the view complete.
     pub fn done(&self) -> Task {
         let done = self.view.with(latkit::View::done);

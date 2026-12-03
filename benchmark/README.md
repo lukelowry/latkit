@@ -68,3 +68,12 @@ settles once a frame after each action is complete.
 On a machine with two GPUs, the runner makes Chrome draw on the faster one. Reports and results go
 to `target/bench/`. Scenarios are in `page/scenarios.ts`, the data they draw in `page/data.ts`, and
 how a phase is measured in `page/stage.ts`.
+
+`node benchmark/live.ts rows chunk updates pace mode` records a live feed into a plot of a fixed 60
+seconds in Chrome, after a release wasm build: `rows` signals, `chunk` entries a span, and
+`updates` batches of ten frames at 100 Hz, `pace` milliseconds apart (0 for none). Mode `writer`,
+the default, records through a `TileWriter` to the page's files. `reader` follows the same feed
+with `Tiles.live`, and `data` appends to a `Data`. It writes `target/bench/live-*.json`: main-thread
+time, append time, GPU time, bytes sent, archive reads, uploads, and memory. For writers,
+`archiveMs` is the median time from an append to durable storage of all its raw frames,
+including the final partial span.

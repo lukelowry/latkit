@@ -14,9 +14,9 @@
 use std::sync::Arc;
 
 use super::pyramid::Pyramid;
-use super::stamp_of;
 use crate::data::{Runs, Version};
 use crate::gpu::shaders::PAGE_ROWS;
+use crate::stamp::stamp_of;
 
 /// The pages of an order holding rows written between two versions of its table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

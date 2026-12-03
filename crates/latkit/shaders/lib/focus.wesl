@@ -52,6 +52,6 @@ fn faded(row: u32, flags: u32) -> f32 {
         return presence(flags);
     }
     let bright = (focus_of(row) & (SELECTED | RELATED_SELECTED)) != 0u;
-    let dim = select(frame.dim, 1.0, bright);
+    let dim = select(mark.dim, 1.0, bright);
     return dim * presence(flags);
 }

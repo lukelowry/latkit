@@ -50,7 +50,7 @@ fn point(row: u32, lit: bool) -> Point {
     half = within(half, vec2f(mark.size_min, mark.size_max));
     let focus = focus_of(row);
     let grows = lit & ((mark.units & (1u << VERTEX_HALF)) == 0u) & ((focus & HOVERED) != 0u);
-    half *= select(1.0, frame.grow, grows) * growth(v.flags);
+    half *= select(1.0, mark.grow, grows) * growth(v.flags);
     let color = unpack4x8unorm(v.color);
     let front = toward_eye(p.clip, p.world, max(half.x, half.y));
     p.drawn_z = front.z / front.w;

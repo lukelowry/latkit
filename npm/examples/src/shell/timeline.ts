@@ -48,6 +48,12 @@ export class Timeline implements Shown {
       signal,
     });
     this.playhead.on('at', (at) => this.#show(at));
+    this.playhead.on('playing', (playing) => {
+      if (playing) return;
+      // A replay that reaches the end goes live, and scrubbing a view stops a live one.
+      if (this.mode === 'playing') this.play();
+      else if (this.mode === 'live' && !this.playhead.live) this.#set('paused');
+    });
     this.playhead.live = true;
     signal.addEventListener('abort', () => this.playhead.destroy());
     this.#label();
@@ -67,14 +73,14 @@ export class Timeline implements Shown {
   replay(): void {
     const { replay } = this.options;
     if (!replay) return;
-    this.#set('playing');
     this.playhead.at = Math.max(this.#span[0], this.#span[1] - replay.seconds);
     this.playhead.play(replay.rate);
+    this.#set('playing');
   }
 
   /**
    * Runs every animation frame: gives the playhead the data's newest span, forgetting what a live
-   * recording no longer keeps, and goes live once a replay reaches the end.
+   * recording no longer keeps.
    */
   tick(): void {
     const span = this.options.data.describe().span;
@@ -86,7 +92,6 @@ export class Timeline implements Shown {
       this.#slider.max = String(Math.max(this.#span[1], this.#span[0] + 1e-3));
       this.playhead.span = this.#span;
     }
-    if (this.mode === 'playing' && !this.playhead.playing) this.play();
   }
 
   #pause(): void {

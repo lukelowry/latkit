@@ -11,6 +11,7 @@ import { device, Gpu } from './gpu.js';
 import type { Arrange, Camera, Fit, Row, Rows, Scene } from './inputs.js';
 import {
   due,
+  emit,
   Handle,
   inner,
   onStop,
@@ -421,6 +422,16 @@ export class View extends Handle {
   }
 
   /**
+   * Resolves once the fit due applies, to the camera it framed: a view given no camera fits once
+   * on its own, and shows only its background until then. Resolves to `null` when no fit is due,
+   * or a camera move or another fit replaces it.
+   */
+  framed(wait: Wait = {}): Promise<Camera | null> {
+    const framed = waited<string>(view(this).framed(), due(wait), 'fitting');
+    return framed.then((json) => JSON.parse(json) as Camera | null);
+  }
+
+  /**
    * Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
    * replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
    * moves at once. The camera stays within its limits, as {@link View.camera} describes. A camera
@@ -543,7 +554,7 @@ export class View extends Handle {
   /** Calls the listeners of `type` with `event`. */
   #emit(type: keyof ViewEvents, event: unknown): void {
     const listeners = this.#listeners.get(type) as Set<(event: unknown) => void> | undefined;
-    for (const listener of listeners ?? []) listener(event);
+    if (listeners) emit(listeners, event);
   }
 
   /** @internal Drops the listeners, and takes the view off its canvas and its GPU. */

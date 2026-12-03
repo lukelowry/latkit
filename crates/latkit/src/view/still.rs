@@ -17,8 +17,8 @@ use super::View;
 use super::passes::Work;
 use super::resources::MARK_STRIDE;
 use super::variants::Stage;
-use crate::derive::stamp_of;
 use crate::gpu::shaders as wgsl;
+use crate::stamp::stamp_of;
 
 /// Where a frame starts from the still. The still holds the rows of the marks before `rows`. A frame
 /// draws the comets of mark `comets` first, whose rows the still holds, then the marks from `rows`
@@ -68,7 +68,7 @@ impl Still {
 }
 
 impl View {
-    /// Chooses the frame's work (`[measure, travel, input]`, see `View::work`), plans its slates,
+    /// Chooses the frame's work (`[measure, input]`, see `View::work`), plans its slates,
     /// lays out its marks' uniforms, and chooses whether it starts from the still, and at which cut, from those and the
     /// view's `uniform`, `eye`, and the overlay sprites drawn `under` the marks. First drops what the
     /// still holds once it no longer shows what this frame would draw. Returns the work and the
@@ -77,12 +77,12 @@ impl View {
         &mut self,
         inner: &mut crate::gpu::Inner,
         frame: &super::Frame<'_>,
-        [measure, travel, input]: [bool; 3],
+        [measure, input]: [bool; 2],
         uniform: &wgsl::Frame,
         eye: &wgsl::Eye,
         under: &[wgsl::Sprite],
     ) -> (Work, Vec<u8>) {
-        let work = self.work(measure, travel, input);
+        let work = self.work(measure, input);
         self.reveal();
         self.plan_slates(inner, frame, uniform, &work, input);
         let marks = self.mark_uniforms();
@@ -99,7 +99,7 @@ impl View {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        if travel || changed.iter().any(|&dirty| dirty) {
+        if !work.travelled.is_empty() || changed.iter().any(|&dirty| dirty) {
             self.still.placement_version = self.still.placement_version.wrapping_add(1);
         }
         self.still.view = view;
@@ -149,6 +149,7 @@ impl View {
                 // Rows read focus words only while a selection lights rows, and focus pages that
                 // move then mark the mark focused, so where they lie changes nothing drawn.
                 (uniform.mask, uniform.remap, uniform.focus, uniform.focused, uniform.pieces) = (0, 0, 0, 0, 0);
+                (uniform.flow_step, uniform.flow_time) = (0.0, 0.0);
                 let uniform = bytemuck::bytes_of(&uniform);
                 let drawn = stamp_of((uniform, &shown.written, shown.tables.generation(), shown.version));
                 let shading = shown.compiled.as_ref().and_then(|c| c.drawing.shade.as_ref());
@@ -188,7 +189,7 @@ impl View {
     /// The first mark whose comets travel.
     fn moving_comets(&self) -> Option<usize> {
         let comets = self.own_motion().0;
-        self.marks.iter().position(|m| comets && m.drawable() && m.instances() > 0 && m.mark.flows())
+        self.marks.iter().position(|m| comets && m.drawable() && m.instances() > 0 && m.mark.flows() && !m.comets_rest)
     }
 }
 
@@ -210,9 +211,7 @@ fn view_stamp(
     frame.probe_radius = 0.0;
     frame.elapsed = 0.0;
     frame.fitting = 0;
-    frame.flow_step = 0.0;
-    frame.flow_time = 0.0;
-    frame.flow = [0.0; 4];
+    frame.flow_shown = 0.0;
     frame.probe_area = [0.0; 4];
     frame.probe_cover = [[0.0; 4]; 4];
     frame.probe_way = [0.0; 2];

@@ -48,7 +48,8 @@ three more levels and pan one fitted width or height. Change these limits with
 and `{ reach: 'space' }` uses only the limits of the space.
 
 A fit waits until rows have positions. Until the first fit completes, the view shows its
-background. On earth, a fit zooms in at most to street scale.
+background. `await view.framed()` resolves once it completes, so a page can hide a spinner then.
+On earth, a fit zooms in at most to street scale.
 
 ## Events
 
@@ -104,7 +105,9 @@ for (const patch of await view.arrange()) if (patch.data === grid.name) grid.app
 
 `gpu.budget = { bytes, uploadPerFrame, drawPerFrame }` caps the GPU memory that data uses, the
 bytes uploaded per frame, and the trace segments a plot draws per frame (see
-[What a plot draws each frame](time-series.md#what-a-plot-draws-each-frame)). Set it before data draws, on a `Gpu` created before any view or on `view.gpu`. All views
+[What a plot draws each frame](time-series.md#what-a-plot-draws-each-frame)). Each option left out
+takes its default, and reading `gpu.budget` gives every option as the GPU uses it. Set it before
+data draws, with `Gpu.shared({ budget })` or `Gpu.create({ budget })` before any view. All views
 of one GPU share the budget. A view that needs less than an even split gets all it needs, and the
 other views divide the rest. A table too large for its view's share is split into pages, and the
 view draws only the pages on screen. A patch re-evaluates only the pages it wrote.
@@ -112,7 +115,8 @@ view draws only the pages on screen. A patch re-evaluates only the pages it wrot
 The budget defaults to half the device's addressable word-texture capacity, at most 1 GiB. GPU memory that
 latkit replaces, or that a closed view or a finished picture leaves behind, is freed by the next
 frame rather than whenever the browser collects it. A device without the memory to grow the data
-further is given up, and the views move to a new one with the budget lowered to what it gave.
+further is given up, and the views move to a new one with the same budget, its bytes lowered to
+what the old device gave.
 
 `budget.tiles` caps the memory for the tiles fetched from every `Tiles` source, 256 MiB unless set.
 Past it, the tiles no view draws are dropped, least recently drawn first.

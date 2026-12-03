@@ -101,12 +101,12 @@ fn glow_falloff(d: f32, radius: f32) -> f32 {
 // a glow, so many of them never merge into one.
 fn glow(m: MarkerColor, focus: u32) -> vec4f {
     let base = premultiplied(m);
-    if (focus & (SELECTED | HOVERED)) == 0u || frame.glow <= 0.0 {
+    if (focus & (SELECTED | HOVERED)) == 0u || mark.focus_glow <= 0.0 {
         return base;
     }
-    let own = vec4f(m.color.rgb, frame.selected.a);
-    let selected = select(frame.selected, own, frame.selected.r < 0.0);
-    let tint = select(frame.hover, selected, (focus & SELECTED) != 0u);
-    let halo = tint.a * glow_falloff(m.distance, frame.glow);
+    let own = vec4f(m.color.rgb, mark.selected.a);
+    let selected = select(mark.selected, own, mark.selected.r < 0.0);
+    let tint = select(mark.hover, selected, (focus & SELECTED) != 0u);
+    let halo = tint.a * glow_falloff(m.distance, mark.focus_glow);
     return base + vec4f(tint.rgb * halo, halo) * (1.0 - base.a);
 }

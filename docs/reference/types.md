@@ -41,7 +41,8 @@ options and lists them in `failures`.
 
 {#scene-theme .member}
 **`theme`**`?:` [`Theme`](#theme) [¶](#scene-theme){.headerlink}
-: Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`.
+: Default colors and sizes, and the look of text, focus, and each space. Defaults to `dark`. A
+  mark's own `theme` changes it for that mark.
 
 {#scene-controls .member}
 **`controls`**`?:` [`Controls`](#controls) [¶](#scene-controls){.headerlink}
@@ -676,10 +677,10 @@ Sort direction. Rows where the key has no value sort last in either direction.
 `interface Budget`
 
 How much memory latkit keeps for a [`Gpu`](#gpu)'s views: on the GPU for the data they draw, and beside
-it for the tiles they fetched.
+it for the tiles they fetched. Each option left out takes its default.
 
 {#budget-bytes .member}
-**`bytes`**`: number` [¶](#budget-bytes){.headerlink}
+**`bytes`**`?: number` [¶](#budget-bytes){.headerlink}
 : GPU memory in bytes for the data all views of the [`Gpu`](#gpu) draw: its pages and each view's per-row
   state. A table too large for a view's share draws as a paged table, with only the pages the
   camera needs, so it always fits. Pages no view draws stay cached in the rest of the budget, and
@@ -687,10 +688,10 @@ it for the tiles they fetched.
   recording that forgets its oldest frames keeps only what it holds. Defaults to half the device's
   addressable word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never
   shrinks, so set the budget before drawing data. A device without the memory to grow the pool
-  further lowers the budget to the pool's size.
+  further uses no more than it gave, and so does the device views move to after it.
 
 {#budget-uploadperframe .member}
-**`uploadPerFrame`**`: number` [¶](#budget-uploadperframe){.headerlink}
+**`uploadPerFrame`**`?: number` [¶](#budget-uploadperframe){.headerlink}
 : The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
   MiB.
 
@@ -721,7 +722,9 @@ How a scene looks: a group of options for each kind of thing it draws, and the l
 
 Default colors and sizes for marks, and the look of text, focus, comets, and each space, grouped
 by subject: a base theme's name (`"dark"` or `"light"`), or options that change a base. `base`
-names the base and defaults to `dark`. Each option replaces only the base value it sets.
+names the base and defaults to `dark`. Each option replaces only the base value it sets. A
+mark's own `theme` changes the scene's for that mark, except for what applies to the whole view:
+`background`, `grid`, `padding`, `earth`, and `plot`.
 
 Lengths are in CSS pixels, except comet lengths given in position units.
 
@@ -1035,7 +1038,8 @@ How hovered and selected rows glow, and how rows outside a selection dim.
 
 {#focustheme-dim .member}
 **`dim`**`?: number` [¶](#focustheme-dim){.headerlink}
-: The opacity of rows outside the selection while any row is selected, from 0 to 1.
+: The opacity of rows outside the selection while any row is selected, from 0 to 1. A mark's theme
+  with 1 keeps the mark, such as a map's land, at full opacity.
 
 {#focustheme-grow .member}
 **`grow`**`?: number` [¶](#focustheme-grow){.headerlink}
@@ -1280,6 +1284,13 @@ Rows drawn as markers: points of a map, nodes of a graph.
 **`ring`**`?:` [`ExprInput`](#exprinput) `| null` [¶](#vertices-ring){.headerlink}
 : A ring around each row's marker in this color. A missing or transparent color draws no ring.
 
+{#vertices-theme .member}
+**`theme`**`?:` [`Theme`](#theme) `| null` [¶](#vertices-theme){.headerlink}
+: How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+  the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+  `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+  others are selected.
+
 (edges)=
 
 ### `Edges`
@@ -1335,6 +1346,13 @@ row can instead stand as a pole on its own vertex, or join many vertices as a ne
   the path's start to 1 at its end, for a sharp change there, or `[from, to]` to blend between two
   places. A row with no color of its own takes the colors of its two ends. Defaults to `[0, 1]`,
   which blends from end to end.
+
+{#edges-theme .member}
+**`theme`**`?:` [`Theme`](#theme) `| null` [¶](#edges-theme){.headerlink}
+: How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+  the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+  `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+  others are selected.
 
 (meet)=
 
@@ -1411,6 +1429,13 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
   places. A row with no color of its own takes the colors of its two ends. Defaults to `[0, 1]`,
   which blends from end to end.
 
+{#lines-theme .member}
+**`theme`**`?:` [`Theme`](#theme) `| null` [¶](#lines-theme){.headerlink}
+: How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+  the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+  `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+  others are selected.
+
 (trace)=
 
 ### `Trace`
@@ -1450,6 +1475,13 @@ areas, add a [`Lines`](#lines) mark of the same table. It draws their rings.
 **`geometry`**`?: string | null` [¶](#areas-geometry){.headerlink}
 : The polygon field each row fills. It holds one polygon's rings or several polygons. Defaults to
   the field named `geometry`.
+
+{#areas-theme .member}
+**`theme`**`?:` [`Theme`](#theme) `| null` [¶](#areas-theme){.headerlink}
+: How the mark looks: the scene's theme with these options changed, for this mark alone. It takes
+  the groups marks read: `vertex`, `edge`, `line`, `area`, `text`, `focus`, `flow`, `dash`,
+  `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps the mark at full opacity while rows of
+  others are selected.
 
 (marker)=
 

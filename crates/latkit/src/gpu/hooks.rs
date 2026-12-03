@@ -56,7 +56,7 @@ impl Hooks {
 
     /// A stamp of their WGSL, which tells the pipelines they complete apart.
     pub(crate) fn stamp(&self) -> u64 {
-        crate::derive::stamp_of((&self.marker, &self.shade))
+        crate::stamp::stamp_of((&self.marker, &self.shade))
     }
 }
 

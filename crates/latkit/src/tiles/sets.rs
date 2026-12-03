@@ -17,7 +17,7 @@ use crate::{Error, Tiles};
 /// (`across`), its width in pixel columns, and the most entries a trace may hold (`most`), and the
 /// coordinate at which fields are shown (`at`). It also holds each field that marks read, by
 /// dataset, table, and name, with whether a line traces it.
-#[derive(Default)]
+#[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
     pub(crate) columns: u32,
@@ -144,6 +144,9 @@ impl TileSet {
     /// Stops drawing, so the source's pieces it claimed may be evicted.
     fn release(&self, cache: &mut Cache) {
         self.tiles.refreshes.views.unwatch(self.id);
+        if let Some(live) = &self.tiles.live {
+            live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).took(self.id, None);
+        }
         cache.release(&self.tiles, self.id);
     }
 

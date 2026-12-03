@@ -17,7 +17,8 @@
     "./wasm": "./pkg/latkit_bg.wasm",
     "./jobs": "./pkg/latkit_jobs_bg.wasm",
     "./wgsl": "./pkg/latkit_wgsl_bg.wasm",
-    "./worker": "./dist/worker.js"
+    "./worker": "./dist/worker.js",
+    "./schema.json": "./schema.json"
   },
   "files": [
     "dist",
@@ -33,6 +34,7 @@
     "pkg/latkit_wgsl.d.ts",
     "pkg/latkit_wgsl_bg.wasm",
     "pkg/latkit_wgsl_bg.wasm.d.ts",
+    "schema.json",
     "NOTICES.md",
     "THIRD_PARTY.md"
   ],

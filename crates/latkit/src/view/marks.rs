@@ -145,6 +145,7 @@ pub(crate) struct Shown {
     pub(crate) offsets: Offsets,
     pub(crate) packed: bool,
     pub(crate) written: Vec<u32>,
+    pub(crate) packed_generation: u64,
     /// A transition waiting to start. `transition` is the running one. `remap` is where its remap
     /// words start in the frame it starts, which a raster pass freezes it from (`NONE` in other
     /// frames). `carry` is whether this frame froze rows at new places, so their comets follow
@@ -172,6 +173,13 @@ pub(crate) struct Shown {
     /// Whether it measures distance along its paths in position units, for comets spaced in them or
     /// on a plane seen straight down, rather than in CSS pixels on screen.
     pub(crate) along_units: bool,
+    /// Whether its comets show nothing this frame, transparent or too small to see, so they rest
+    /// while other marks' travel: they draw nothing, and nothing places or measures them.
+    pub(crate) comets_rest: bool,
+    /// Seconds its comets have traveled since their rows' travel was written, and the seconds the
+    /// travel pass writes into it this frame (see `View::comets_travel`).
+    pub(super) flow_time: f64,
+    pub(super) flow_step: f32,
     /// What the lanes of an edge mark's table ask of its list, read when the lane column it draws
     /// was last replaced: `lanes_at` is that column's generation.
     pub(crate) lanes: crate::derive::Laned,
@@ -238,6 +246,7 @@ impl Shown {
             offsets: Offsets::default(),
             packed: false,
             written: Vec::new(),
+            packed_generation: 0,
             begin: None,
             transition: None,
             remap: wgsl::NONE,
@@ -250,6 +259,9 @@ impl Shown {
             geodesic: false,
             fans: false,
             along_units: false,
+            comets_rest: false,
+            flow_time: 0.0,
+            flow_step: 0.0,
             lanes: crate::derive::Laned::default(),
             lanes_at: 0,
             version: 0,
@@ -713,7 +725,9 @@ impl Shown {
     /// Appends the mark's words, which start at program-buffer word `base`, and records each part's
     /// offset.
     pub(crate) fn pack(&mut self, base: u32, out: &mut Vec<u32>) {
-        let Some(compiled) = &self.compiled else { return };
+        if self.compiled.is_none() {
+            return;
+        }
         let start = out.len();
         let at = |out: &Vec<u32>| base + (out.len() - start) as u32;
         // Column descriptors start at a whole texel, so a shader reads each in two fetches.
@@ -722,6 +736,16 @@ impl Shown {
         }
         let columns = at(out);
         self.tables.pack(columns, out);
+        self.pack_tail(columns, at(out), out);
+        self.packed_generation = self.tables.generation();
+    }
+
+    /// Appends to `out` the words that follow the column tables, from program-buffer word `base`,
+    /// and notes where each kind starts. `columns` is where the column descriptors start.
+    pub(crate) fn pack_tail(&mut self, columns: u32, base: u32, out: &mut Vec<u32>) {
+        let compiled = self.compiled.as_ref().expect("compiled mark");
+        let start = out.len();
+        let at = |out: &Vec<u32>| base + (out.len() - start) as u32;
         let ranges = at(out);
         out.extend(compiled.program.ranges.iter().flatten());
         let code = at(out);

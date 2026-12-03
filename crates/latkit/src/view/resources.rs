@@ -20,7 +20,7 @@ use crate::gpu::work::Queue;
 use crate::gpu::{Inner, Shared};
 
 /// One uniform per mark, shared by every pass at the supported dynamic-offset alignment.
-pub(crate) const MARK_STRIDE: u64 = 512;
+pub(crate) const MARK_STRIDE: u64 = 768;
 const _: () = assert!(size_of::<wgsl::Mark>() as u64 <= MARK_STRIDE, "a mark's uniform fits its stride");
 /// The depth format. Depth is reversed: nearer is greater.
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

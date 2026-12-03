@@ -161,6 +161,260 @@ Options that bound how long a promise waits.
 
 ## Data and patches
 
+(livetiles)=
+
+### `LiveTiles`
+
+{.signature}
+`class LiveTiles extends` [`Tiles`](#tiles)
+
+A recording's tiles, opened with [`Tiles.live()`](#tiles-live): its checkpoint, then the batches of its feed
+after the checkpoint, given to [`LiveTiles.apply()`](#livetiles-apply) in order. Views share its newest frames,
+and fetch the archived spans they need from the recording's directory.
+
+```{rubric} Properties
+```
+
+{#livetiles-cursor .member}
+`readonly` **`cursor`**`:` [`LiveCursor`](#livecursor) [¶](#livetiles-cursor){.headerlink}
+: The last batch taken. A feed resumes with the batch after it.
+
+```{rubric} Methods
+```
+
+{#livetiles-apply .member}
+**`apply`**`(update:` [`LiveUpdate`](#liveupdate)`): Promise<void>` [¶](#livetiles-apply){.headerlink}
+: Takes one update of the feed. Appends must come in order, each awaited before the next: one
+  already taken does nothing, and one past the next fails as `invalid`, to replay from
+  [`LiveTiles.cursor`](#livetiles-cursor). A publication may come at any time, and one older than the last does
+  nothing. An update of another recording fails as `invalid`: open its checkpoint instead.
+
+{#livetiles-destroy .member}
+**`destroy`**`(): void` [¶](#livetiles-destroy){.headerlink}
+: Stops taking updates and releases the ingest worker. Views keep drawing what they have.
+
+(tilewriter)=
+
+### `TileWriter`
+
+{.signature}
+`class TileWriter`
+
+Records a feed of numbered batches of appends to a dataset's sampled fields. Its
+[`TileWriter.source`](#tilewriter-source) draws every batch as it arrives. In the background, each span of
+`chunk` entries the batches complete is written to the store and published, which frees its
+memory: views fetch it again when they need it. Readers elsewhere follow the same feed with
+[`Tiles.live()`](#tiles-live). [`TileWriter.finish()`](#tilewriter-finish) leaves a time-tile archive that [`Tiles`](#tiles) read.
+
+```ts
+const writer = await TileWriter.create(grid, { fields: [['Bus', 'vm']], store });
+view.sources = [writer.source];
+for await (const patch of results) await writer.append(patch);
+await writer.finish();
+writer.destroy();
+```
+
+```{rubric} Properties
+```
+
+{#tilewriter-source .member}
+`readonly` **`source`**`:` [`Tiles`](#tiles) [¶](#tilewriter-source){.headerlink}
+: The recording's tiles, for views on this page.
+
+{#tilewriter-cursor .member}
+`readonly` **`cursor`**`:` [`LiveCursor`](#livecursor) [¶](#tilewriter-cursor){.headerlink}
+: The last batch appended.
+
+```{rubric} Methods
+```
+
+{#tilewriter-create .member}
+`static` **`create`**`(base:` [`Data`](#data) `|` [`Snapshot`](#snapshot)`, options:` [`TileWriterOptions`](#tilewriteroptions)`): Promise<TileWriter>` [¶](#tilewriter-create){.headerlink}
+: Starts recording `fields` of the tables of `base`, which holds at least the axis and the
+  tables' rows, and publishes the recording's `live.json` to the store.
+
+{#tilewriter-resume .member}
+`static` **`resume`**`(name: string, store:` [`TileStore`](#tilestore)`, wait?:` [`Wait`](#wait)`): Promise<TileWriter>` [¶](#tilewriter-resume){.headerlink}
+: Opens the recording in `store` again, as dataset `name`, from its last checkpoint, with the
+  options it was created with. Append the batches after [`TileWriter.cursor`](#tilewriter-cursor) again, in
+  order, before anything else. A recording whose finish began takes the batches up to where it
+  ended, then only [`TileWriter.finish()`](#tilewriter-finish).
+
+{#tilewriter-append .member}
+**`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveAppend`](#liveappend)`>` [¶](#tilewriter-append){.headerlink}
+: Appends the next batch: appends of every row of the recorded fields, at coordinates that do
+  not decrease. Await each before the next. Resolves once the writer's views can draw it, with
+  the numbered batch to give readers elsewhere, which holds its own copy of the batch, so the
+  page may reuse `patch`. Waits for the archive only when the entries not yet archived would
+  pass `maxPendingBytes`, and then fails as the archive failed.
+
+{#tilewriter-on .member}
+**`on`**`(type: 'published', listener: (published:` [`LivePublished`](#livepublished)`) => void): () => void` [¶](#tilewriter-on){.headerlink}
+: Calls `listener` with each publication, once its spans are readable: give it to the readers
+  elsewhere. Returns a function that removes the listener.
+
+{.member}
+**`on`**`(type: 'error', listener: (error: Error) => void): () => void`
+: Calls `listener` when archiving fails. The next append archives again, as do
+  [`TileWriter.checkpoint()`](#tilewriter-checkpoint) and [`TileWriter.finish()`](#tilewriter-finish), which fail as it fails. Returns a
+  function that removes the listener.
+
+{#tilewriter-checkpoint .member}
+**`checkpoint`**`(): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-checkpoint){.headerlink}
+: Archives what is complete, then writes a checkpoint and points `live.json` to it. Readers that
+  open the recording start there, and so does [`TileWriter.resume()`](#tilewriter-resume), so a feed may forget
+  the batches before the cursor it resolves with. A checkpoint of the batches and archive of the
+  last one writes nothing.
+
+{#tilewriter-finish .member}
+**`finish`**`(): Promise<`[`LivePublished`](#livepublished)`>` [¶](#tilewriter-finish){.headerlink}
+: Ends the recording at the last batch appended: archives every entry, the last spans partly
+  full, and writes the archive's `frames.json`. Resolves with the final publication. Calling it
+  again resolves with it again. `live.json` says where the recording ends before the partial
+  spans are written, so a writer that resumes after a finish that failed ends there too.
+
+{#tilewriter-destroy .member}
+**`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
+: Stops recording, once archiving under way ends, and releases both sources.
+
+(liveappend)=
+
+### `LiveAppend`
+
+{.signature}
+`interface LiveAppend extends` [`LiveCursor`](#livecursor)
+
+One batch of a recording's feed: appends of every row of its fields.
+
+{#liveappend-kind .member}
+**`kind`**`: 'append'` [¶](#liveappend-kind){.headerlink}
+: Says the update is a batch.
+
+{#liveappend-patch .member}
+**`patch`**`:` [`Patch`](#patch) `| Uint8Array` [¶](#liveappend-patch){.headerlink}
+: The appends, as a patch or its bytes.
+
+(livecursor)=
+
+### `LiveCursor`
+
+{.signature}
+`interface LiveCursor`
+
+Where a reader is in a recording's feed.
+
+{#livecursor-recording .member}
+**`recording`**`: string` [¶](#livecursor-recording){.headerlink}
+: The recording's name. Its rows and fields never change.
+
+{#livecursor-seq .member}
+**`seq`**`: bigint` [¶](#livecursor-seq){.headerlink}
+: The last batch taken, 0 before the first. A feed resumes with the batch after it.
+
+(livepublished)=
+
+### `LivePublished`
+
+{.signature}
+`interface LivePublished`
+
+Spans of a recording that its writer archived, readable from the recording's directory.
+
+{#livepublished-kind .member}
+**`kind`**`: 'published'` [¶](#livepublished-kind){.headerlink}
+: Says the update is a publication.
+
+{#livepublished-recording .member}
+**`recording`**`: string` [¶](#livepublished-recording){.headerlink}
+: The recording's name.
+
+{#livepublished-seq .member}
+**`seq`**`: bigint` [¶](#livepublished-seq){.headerlink}
+: The last batch taken when these spans were written. They hold only its whole spans, so the
+  entries after them stay in memory: a feed keeps the batches after a checkpoint's cursor, not
+  this, for the readers that open the recording (see [`TileWriter.checkpoint()`](#tilewriter-checkpoint)).
+
+{#livepublished-archived .member}
+**`archived`**`: readonly (readonly bigint[])[]` [¶](#livepublished-archived){.headerlink}
+: Per field, in the writer's order, the end of the entries archived at each level from 0. Level
+  0 counts frames, and level `k` buckets of `8^k` frames.
+
+{#livepublished-final .member}
+**`final`**`?: true` [¶](#livepublished-final){.headerlink}
+: Set once the recording ended, and the archive holds all of it.
+
+(livetilesoptions)=
+
+### `LiveTilesOptions`
+
+{.signature}
+`type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
+
+Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries not yet
+archived as its writer does, within the recording's `maxPendingBytes`.
+
+(liveupdate)=
+
+### `LiveUpdate`
+
+{.signature}
+`type LiveUpdate =` [`LiveAppend`](#liveappend) `|` [`LivePublished`](#livepublished)
+
+What a recording's feed delivers.
+
+(tilestore)=
+
+### `TileStore`
+
+{.signature}
+`interface TileStore`
+
+A recording's directory, which one writer owns. Paths are relative to it.
+
+{#tilestore-read .member}
+**`read`**`(path: string): Promise<`[`ByteSource`](#bytesource)`>` [¶](#tilestore-read){.headerlink}
+: Reads a file.
+
+{#tilestore-put .member}
+**`put`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-put){.headerlink}
+: Writes a file that never changes. Writing the same bytes again must succeed.
+
+{#tilestore-publish .member}
+**`publish`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-publish){.headerlink}
+: Replaces an index at once, after every file it names is readable.
+
+(tilewriteroptions)=
+
+### `TileWriterOptions`
+
+{.signature}
+`interface TileWriterOptions`
+
+Options for [`TileWriter.create()`](#tilewriter-create).
+
+{#tilewriteroptions-fields .member}
+**`fields`**`: readonly (readonly [string, string])[]` [¶](#tilewriteroptions-fields){.headerlink}
+: The sampled fields recorded, as table and field pairs. A field's place names its files.
+
+{#tilewriteroptions-store .member}
+**`store`**`:` [`TileStore`](#tilestore) [¶](#tilewriteroptions-store){.headerlink}
+: The recording's directory.
+
+{#tilewriteroptions-recording .member}
+**`recording`**`?: string` [¶](#tilewriteroptions-recording){.headerlink}
+: The recording's name, which its files sit under: 1 to 128 ASCII letters, digits, underscores,
+  or hyphens. Defaults to a random one.
+
+{#tilewriteroptions-chunk .member}
+**`chunk`**`?: number` [¶](#tilewriteroptions-chunk){.headerlink}
+: Entries per span, a multiple of 8 up to 2^20. Defaults to the most, up to 256, that a span of
+  every level fits `maxPendingBytes`.
+
+{#tilewriteroptions-maxpendingbytes .member}
+**`maxPendingBytes`**`?: number` [¶](#tilewriteroptions-maxpendingbytes){.headerlink}
+: The most bytes of entries not yet archived, for the writer and every reader. An append past it
+  waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
+
 (data)=
 
 ### `Data`
@@ -361,55 +615,6 @@ expression. It serializes as `[data, table]`.
 **`toJSON`**`(): [data: string, table: string]` [¶](#table-tojson){.headerlink}
 : Returns the JSON form, `[data, table]`. `JSON.stringify` calls it.
 
-(tilewriter)=
-
-### `TileWriter`
-
-{.signature}
-`class TileWriter extends` [`Handle`](#handle)
-
-Writes a history as time tiles while it is recorded: the files `latkit tile` writes for the same
-frames, which [`Tiles`](#tiles) draw. It holds only what is still to be written, each level's span and
-bucket in progress, so its memory stays the same however long the history grows. Levels of detail
-are built as appends to a [`Data`](#data) build them.
-
-```ts
-const writer = new TileWriter(new Data('grid').axis('time', 's').replace('Bus', ids));
-const files = new Map<string, Uint8Array>();
-const write = (path: string, bytes: Uint8Array) => void files.set(path, bytes);
-writer.apply(new Patch().append('Bus', at, { vm }), write);
-writer.flush(write); // then tiles.refresh()
-```
-
-```{rubric} Constructor
-```
-
-{#tilewriter-new .member}
-**`new TileWriter`**`(base:` [`Data`](#data) `|` [`Snapshot`](#snapshot)`, options?: { chunk?: number })` [¶](#tilewriter-new){.headerlink}
-: A writer of the frames appended to the tables of `base`, the dataset without its frames: at
-  least its axis and the tables' rows, as it is now.
-
-  {#tilewriter-new-chunk .member}
-  **`chunk`**`?: number` [¶](#tilewriter-new-chunk){.headerlink}
-  : The entries a span holds: frames, or buckets of frames at coarser levels. A multiple of 8
-    from 8 to 2^20. Defaults to 256, as `latkit tile` writes them.
-
-```{rubric} Methods
-```
-
-{#tilewriter-apply .member}
-**`apply`**`(patch:` [`Patch`](#patch) `| Uint8Array, write: (path: string, bytes: Uint8Array) => void): this` [¶](#tilewriter-apply){.headerlink}
-: Appends the frames of `patch`, calling `write` with the path and bytes of each span they fill.
-  Every change must append frames to every row of a table of the base, at coordinates that do not
-  decrease, or it throws an `invalid` error and changes nothing.
-
-{#tilewriter-flush .member}
-**`flush`**`(write: (path: string, bytes: Uint8Array) => void): void` [¶](#tilewriter-flush){.headerlink}
-: Calls `write` with the spans in progress as they stand, then the base and the `frames.json`
-  manifest, so [`Tiles`](#tiles) drawing the manifest find every frame appended so far. A span written
-  again as it grows replaces the one before. Flushed before the first frames, after appends of
-  none, it lists their fields, so views find the manifest from the start.
-
 (tiles)=
 
 ### `Tiles`
@@ -429,8 +634,8 @@ window need, and views on one GPU share them. The first bytes at `url` decide th
   [`Patch.frames()`](#patch-frames) patch of `chunk` entries of one level. `url` names `{level}` and
   `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A span
   holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot of a
-  few rows of a large table its own manifest of those rows. While frames are recorded, a
-  [`TileWriter`](#tilewriter) writes the files as they arrive, then the app calls `refresh()`.
+  few rows of a large table its own manifest of those rows. [`Tiles.live()`](#tiles-live) draws a
+  recording as a [`TileWriter`](#tilewriter) writes it.
 - Vector tiles: a PMTiles archive, a TileJSON document, or a `{z}/{x}/{y}` URL template. Each
   layer becomes a table of the features its marks draw: polygons for areas, lines for lines,
   points for vertices. A table named `layer:polygons`, `layer:lines`, or `layer:points` holds
@@ -466,19 +671,23 @@ when it fails and when it recovers.
 ```{rubric} Methods
 ```
 
+{#tiles-live .member}
+`static` **`live`**`(name: string, url: string, options?:` [`LiveTilesOptions`](#livetilesoptions)`): Promise<`[`LiveTiles`](#livetiles)`>` [¶](#tiles-live){.headerlink}
+: Opens the recording whose `live.json` is at `url`, written by a [`TileWriter`](#tilewriter), drawn as
+  the dataset named `name`. Give the batches of its feed after [`LiveTiles.cursor`](#livetiles-cursor) to
+  [`LiveTiles.apply()`](#livetiles-apply), in order.
+
 {#tiles-table .member}
 **`table`**`(name: string):` [`Table`](#table) [¶](#tiles-table){.headerlink}
 : Returns table `name`, such as a vector tile layer, for a mark to draw.
 
 {#tiles-refresh .member}
 **`refresh`**`(): void` [¶](#tiles-refresh){.headerlink}
-: Fetches the index again, as when a running simulation records more frames, and redraws what
-  changed in every view drawing the tiles. Time tiles keep the base dataset and the spans the
-  earlier frames filled. They fetch the last span of each level again, which shows what it held
-  until the new one arrives. Every file that failed is fetched again at once. A manifest that
-  names another base, `chunk`, or `url` starts over, as vector tiles always do. Refresh as often
-  as the data changes: a file being fetched lands first, then is fetched once more however often
-  the tiles were refreshed meanwhile.
+: Fetches the index again, and every file that failed, without waiting for its retry. An index
+  that changed starts over, and views draw what they drew until it can draw. Vector tiles always
+  start over. A refresh during the index fetch fetches it once more after it lands. A recording
+  opened with [`Tiles.live()`](#tiles-live) fetches again only the archived spans that failed: its new
+  frames arrive by its feed.
 
 {#tiles-describe .member}
 **`describe`**`(wait?:` [`Wait`](#wait)`): Promise<`[`TilesDescription`](#tilesdescription)`>` [¶](#tiles-describe){.headerlink}
@@ -812,11 +1021,11 @@ away.
 ### `colormapCss()`
 
 {.signature}
-`function colormapCss(map:` [`Colormap`](#colormap)`, direction?: string): string`
+`function colormapCss(map:` [`Colormap`](#colormap)`, { direction, background, contrast }?:` [`ColormapCssOptions`](#colormapcssoptions)`): string`
 
-Returns a CSS `linear-gradient(...)` with the colors the GPU draws for `map`, a catalog name or a
-custom colormap. `direction` is the CSS gradient direction and defaults to `'to right'`. A
-categorical map gives one solid band per category.
+Returns a CSS `linear-gradient(...)` with the colors a view draws for `map`, a catalog name or a
+custom colormap. Give the view's `background` and the `contrast` of the mark's theme, and the
+gradient shows the colors the mark draws. A categorical map gives one solid band per category.
 
 (colormaps)=
 
@@ -827,6 +1036,28 @@ categorical map gives one solid band per category.
 
 Returns the catalog's colormaps in order, each with its name, its label such as `'Red / Blue'`,
 its kind, and its colors as a custom colormap takes them. Needs no WebAssembly.
+
+(colormapcssoptions)=
+
+### `ColormapCssOptions`
+
+{.signature}
+`interface ColormapCssOptions`
+
+Options for [`colormapCss()`](#colormapcss).
+
+{#colormapcssoptions-direction .member}
+**`direction`**`?: string` [¶](#colormapcssoptions-direction){.headerlink}
+: The CSS gradient direction. Defaults to `'to right'`.
+
+{#colormapcssoptions-background .member}
+**`background`**`?:` [`Color`](#color) [¶](#colormapcssoptions-background){.headerlink}
+: The background the colors keep their contrast with. Defaults to the dark theme's.
+
+{#colormapcssoptions-contrast .member}
+**`contrast`**`?: number` [¶](#colormapcssoptions-contrast){.headerlink}
+: The least contrast ratio with `background` the colors keep, as a theme's `contrast` sets it.
+  Defaults to 1, which changes no color.
 
 (units-function)=
 
@@ -1288,9 +1519,12 @@ its views and frame listeners. Other GPUs and datasets stay usable.
   to what the old one gave.
 
 {#gpu-budget .member}
-**`budget`**`:` [`Budget`](#budget) [¶](#gpu-budget){.headerlink}
-: The GPU memory budget for data, shared by every view on this GPU. See [`Budget`](#budget). Defaults
-  to half the device's addressable word-texture capacity, at most 1 GiB, with 32 MiB uploaded per frame.
+**`budget`**`: Required<`[`Budget`](#budget)`>` [¶](#gpu-budget){.headerlink}
+: How much memory this GPU's views use, every option set: the budget set, each option it left out
+  at its default, and its bytes within what the device binds, lowered to what a device gave if it
+  had no memory for more. Set
+  it to ask for another: each option left out takes its default. A device views move to after
+  this one is lost takes the same. See [`Budget`](#budget).
 
 {#gpu-work .member}
 `readonly` **`work`**`:` [`Work`](#work) [¶](#gpu-work){.headerlink}
@@ -1310,18 +1544,20 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 ```
 
 {#gpu-create .member}
-`static` **`create`**`(wait?:` [`Wait`](#wait)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
-: Requests a WebGL2 device. The first call takes the device [`load()`](#load) requested. Create one before
-  any view to set its `budget` first, or create another for views that should not share memory
-  with the rest. Loading and the request wait within `wait`. Rejects with an `unsupported` error
-  when the browser has no WebGL2 device.
+`static` **`create`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
+: Requests a WebGL2 device, with `budget` set before any view draws. The first call takes the
+  device [`load()`](#load) requested. Create another for views that should not share memory with the
+  rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
+  the browser has no WebGL2 device.
 
 {#gpu-shared .member}
-`static` **`shared`**`(wait?:` [`Wait`](#wait)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
-: Resolves to the GPU that views draw with unless given another, requesting it if there is none
-  or it is lost for good. Concurrent calls share one request, and an app that asks here for the
-  GPU its views use needs no copy of its own to keep. Waits within `wait`, and rejects as
-  [`Gpu.create()`](#gpu-create) does.
+`static` **`shared`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
+: Resolves to the GPU that views draw with unless given another, requesting it if there is none.
+  One whose device was lost resolves once it moved to a new device with its views, as they move
+  on their own. Concurrent calls share one request, and an app that asks here for the
+  GPU its views use needs no copy of its own to keep. Given a `budget`, sets it: ask with it
+  before any view draws, since the memory for data never shrinks. Waits within `signal`, and
+  rejects as [`Gpu.create()`](#gpu-create) does.
 
   ```ts
   const gpu = await Gpu.shared();
@@ -1358,6 +1594,19 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 : Resolves when work a view waits on arrives after this call (a readback, a pipeline compile, a
   job, a label text, or a fetch), or when a view requests a frame. A harness that steps frames
   awaits it to know when to step again.
+
+(gpuoptions)=
+
+### `GpuOptions`
+
+{.signature}
+`interface GpuOptions extends` [`Wait`](#wait)
+
+Options for [`Gpu.create()`](#gpu-create) and [`Gpu.shared()`](#gpu-shared).
+
+{#gpuoptions-budget .member}
+**`budget`**`?:` [`Budget`](#budget) [¶](#gpuoptions-budget){.headerlink}
+: The budget the GPU's views use, set before any of them draws. See [`Gpu.budget`](#gpu-budget).
 
 (playhead)=
 
@@ -1412,7 +1661,8 @@ playhead.play(); // one axis unit per second
 
 {#playhead-playing .member}
 `readonly` **`playing`**`: boolean` [¶](#playhead-playing){.headerlink}
-: Whether it is moving. A live playhead that reached the end of its span waits there.
+: Whether it is moving. A live playhead that reached the end of its span waits there, not
+  playing, until the span grows. `on('playing')` tells each change.
 
 {#playhead-live .member}
 **`live`**`: boolean` [¶](#playhead-live){.headerlink}
@@ -1454,6 +1704,11 @@ playhead.play(); // one axis unit per second
 **`on`**`(type: 'at', listener: (at: number) => void): () => void` [¶](#playhead-on){.headerlink}
 : Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
   and whenever it is set or scrubbed. Returns a function that stops it.
+
+{.member}
+**`on`**`(type: 'playing', listener: (playing: boolean) => void): () => void`
+: Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
+  a live playhead waits there for more. Returns a function that stops it.
 
 (view)=
 
@@ -1639,6 +1894,12 @@ const view = await View.create(canvas, {
   its background. A fit frames the earth at most at zoom 16, which is also where it frames a
   single point. Resolves to the camera it framed, or to
   `null` when a camera move or another fit replaces it.
+
+{#view-framed .member}
+**`framed`**`(wait?:` [`Wait`](#wait)`): Promise<`[`Camera`](#camera) `| null>` [¶](#view-framed){.headerlink}
+: Resolves once the fit due applies, to the camera it framed: a view given no camera fits once
+  on its own, and shows only its background until then. Resolves to `null` when no fit is due,
+  or a camera move or another fit replaces it.
 
 {#view-fly .member}
 **`fly`**`(camera: Partial<`[`Camera`](#camera)`>, seconds?: number): void` [¶](#view-fly){.headerlink}

@@ -852,6 +852,7 @@ dependencies = [
 name = "latkit-jobs"
 version = "0.14.0"
 dependencies = [
+ "js-sys",
  "latkit",
  "wasm-bindgen",
 ]

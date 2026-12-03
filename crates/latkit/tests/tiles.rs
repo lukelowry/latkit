@@ -19,6 +19,132 @@ use latkit::{
 
 const C: u32 = SIZE / 2;
 
+#[test]
+fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let data = Data::new("signals");
+    data.apply(Patch::new().axis("time", "s").replace(Table::new("Signal", Ids::count(2)))).unwrap();
+    let state = latkit::Recording::new(data.snapshot(), vec![("Signal".into(), "v".into())], 8, 1 << 20).unwrap();
+    let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let miss = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tiles = Tiles::live("signals", "live.json", state, "{field}/{level}/{index}.latk".into()).fetch({
+        let (files, reads) = (files.clone(), reads.clone());
+        let miss = miss.clone();
+        move |request| {
+            reads.lock().unwrap().push(request.url.to_string());
+            if request.url.ends_with("0/0/0.latk") && miss.load(std::sync::atomic::Ordering::Relaxed) {
+                return Pending::ready(Ok(Vec::new()));
+            }
+            Pending::ready(
+                files
+                    .lock()
+                    .unwrap()
+                    .get(&*request.url)
+                    .cloned()
+                    .ok_or_else(|| latkit::Error::Io(request.url.to_string().into())),
+            )
+        }
+    });
+    let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(Lines::of("signals", "Signal").trace("v"));
+    let open = |source: Source, x| {
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_sources([source]).unwrap();
+        view.set_camera(Camera::Plot { x, y: Some([-2., 2.]), follow: None });
+        view
+    };
+    let mut view = open(tiles.clone().into(), [0., 80.]);
+    let mut peer = open(tiles.clone().into(), [0., 80.]);
+    let mut reference = open((&data).into(), [0., 80.]);
+    for (i, (start, end)) in
+        [(0, 7), (7, 12), (12, 17), (17, 21), (21, 25), (25, 37), (37, 64), (64, 70)].into_iter().enumerate()
+    {
+        let seq = i as u64 + 1;
+        let at: Vec<_> = (start..end).map(f64::from).collect();
+        let values: Vec<_> = at.iter().flat_map(|x| [x.sin(), x.cos()]).collect();
+        let patch = Patch::new().append("Signal", at, [("v", values)]);
+        data.apply(patch.clone()).unwrap();
+        tiles.append(seq, patch).unwrap();
+        let state = tiles.recording().unwrap();
+        state
+            .write_spans(false, |path, bytes| {
+                assert!(files.lock().unwrap().insert(path.to_owned(), bytes.to_vec()).is_none());
+                Ok(())
+            })
+            .unwrap();
+        let expected = common::settle(&gpu, &mut reference);
+        let drawn = common::settle(&gpu, &mut view);
+        assert!(drawn == expected, "live pixels before publication at {end}");
+        if matches!(end, 21 | 64 | 70) {
+            let mut fresh = open(data.snapshot().into(), [0., 80.]);
+            assert!(common::settle(&gpu, &mut fresh) == drawn, "full and incremental plans agree at {end}");
+        }
+        tiles.publish(seq, state.publishable(false), false).unwrap();
+        let uploaded = gpu.work().uploaded;
+        assert!(common::settle(&gpu, &mut peer) == expected, "a second view draws the published tail at {end}");
+        assert_eq!(gpu.work().uploaded, uploaded, "a peer borrows the already uploaded pages");
+        assert!(common::settle(&gpu, &mut view) == drawn, "publishing leaves visible pixels in place");
+    }
+    assert!(reads.lock().unwrap().is_empty(), "an attached view fetched its own recording");
+    miss.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut history = open(tiles.clone().into(), [2., 12.]);
+    let mut reported = false;
+    for _ in 0..SETTLE {
+        step(&gpu, &mut history);
+        if failures(&mut history).is_some_and(|errors| !errors.is_empty()) {
+            reported = true;
+            break;
+        }
+    }
+    assert!(reported, "a missing durable span is a retryable failure");
+    miss.store(false, std::sync::atomic::Ordering::Relaxed);
+    tiles.refresh();
+    reference.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
+    assert_eq!(common::settle(&gpu, &mut history), common::settle(&gpu, &mut reference));
+    assert!(!reads.lock().unwrap().is_empty(), "a late view reads archived spans");
+    reads.lock().unwrap().clear();
+    check_live_detail(&gpu, &mut view, &tiles, &data, &files, open);
+    assert!(reads.lock().unwrap().is_empty(), "automatic detail changes reuse the locally archived summaries");
+}
+
+fn check_live_detail(
+    gpu: &latkit::Gpu,
+    view: &mut View,
+    tiles: &Tiles,
+    data: &Data,
+    files: &Mutex<BTreeMap<String, Vec<u8>>>,
+    open: impl Fn(Source, [f64; 2]) -> View,
+) {
+    // A continuously attached plot crosses the pixel threshold from raw frames to min/max
+    // buckets. These summaries passed through the same live source and can be reused locally.
+    let camera = Camera::Plot { x: [0., 1500.], y: Some([-2., 2.]), follow: None };
+    view.set_camera(camera);
+    common::settle(gpu, view);
+    for i in 0..25 {
+        let at = (70 + i * 48..118 + i * 48).map(f64::from).collect::<Vec<_>>();
+        let values: Vec<_> = at.iter().flat_map(|x| [x.sin(), x.cos()]).collect();
+        let patch = Patch::new().append("Signal", at, [("v", values)]);
+        data.apply(patch.clone()).unwrap();
+        let seq = 9 + i as u64;
+        tiles.append(seq, patch).unwrap();
+        let state = tiles.recording().unwrap();
+        state
+            .write_spans(false, |p, b| {
+                files.lock().unwrap().insert(p.to_owned(), b.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        tiles.publish(seq, state.publishable(false), false).unwrap();
+        let actual = common::settle(gpu, view);
+        if i >= 17 {
+            let mut fresh = open(data.snapshot().into(), [0., 1500.]);
+            assert!(actual == common::settle(gpu, &mut fresh), "coarse trace at batch {i}");
+        }
+    }
+}
+
 /// Writes protocol buffer fields.
 #[derive(Default)]
 struct Writer(Vec<u8>);
@@ -213,7 +339,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     assert!(view.stats().tiles > 0 && fetches() == asked, "drawn again without a fetch");
     // Tiles no view draws go once they are over the budget, and are fetched when next shown.
     view.set_sources::<Source>([]).expect("no sources");
-    gpu.set_budget(latkit::Budget { tiles: 0, ..gpu.budget() });
+    gpu.set_budget(latkit::Budget { tiles: Some(0), ..gpu.budget() });
     frame(&gpu, &mut view);
     view.set_sources([&tiles]).expect("a source");
     frame(&gpu, &mut view);
@@ -321,52 +447,100 @@ fn time_tiles_draw_the_spans_a_plot_window_needs() {
 }
 
 #[test]
-fn time_tiles_the_app_fetches_refresh_as_frames_are_recorded() {
+fn time_tiles_draw_the_columns_a_span_reaches_as_it_lands_and_start_over_on_a_new_index() {
     let Some(gpu) = gpu() else { return };
+    let rows = 8_u32;
     let data = Data::new("signals");
-    data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)))).expect("valid");
+    data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(rows)))).expect("valid");
     let record = |frames: std::ops::Range<u32>| {
-        let times: Vec<f64> = frames.map(f64::from).collect();
-        data.apply(Patch::new().append("Signal", &times, [("v", vec![0.5; times.len()])])).expect("frames");
+        let times: Vec<f64> = frames.clone().map(f64::from).collect();
+        let wave = |t: u32, row: u32| 0.5 + 0.4 * (f64::from(t * (row + 1)) * 0.013).sin();
+        let values: Vec<f64> = frames.flat_map(|t| (0..rows).map(move |row| wave(t, row))).collect();
+        data.apply(Patch::new().append("Signal", &times, [("v", values)])).expect("frames");
     };
     let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let write = || {
         let mut files = files.lock().expect("unpoisoned");
         data.snapshot()
-            .to_tiles(64, |path, bytes| {
+            .to_tiles(16, |path, bytes| {
                 files.insert(path.to_owned(), bytes.to_vec());
                 Ok(())
             })
             .expect("tiles");
     };
-    record(0..100);
+    record(0..1600);
     write();
-    let served = files.clone();
-    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-    let asking = asked.clone();
+    // Every fetch answers at once but the first of a span in the middle of the range, held back.
+    let middle = "0/1/6.latk";
+    let (served, asked, held) = (files.clone(), Arc::new(Mutex::new(Vec::<String>::new())), Held::default());
+    let (asking, holding) = (asked.clone(), held.clone());
     let tiles = Tiles::new("signals", "frames.json").fetch(move |request: &Request| {
-        asking.lock().expect("unpoisoned").push(request.url.to_string());
+        let mut asked = asking.lock().expect("unpoisoned");
+        let again = asked.iter().any(|url| *url == middle);
+        asked.push(request.url.to_string());
         let file = served.lock().expect("unpoisoned").get(&*request.url).cloned();
-        Pending::ready(file.ok_or_else(|| latkit::Error::Io("no such file".into())))
+        if &*request.url != middle || again {
+            return Pending::ready(file.ok_or_else(|| latkit::Error::Io("no such file".into())));
+        }
+        let (pending, resolver) = Pending::new();
+        holding.lock().expect("unpoisoned").push((resolver, file));
+        pending
     });
-    let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(Lines::of("signals", "Signal").trace("v"));
-    let mut view = View::new(&gpu, scene);
-    view.set_sources([tiles.clone()]).expect("a source");
-    view.set_camera(Camera::Plot { x: [0.0, 300.0], y: Some([0.0, 1.0]), follow: None });
-    let mut last = || {
-        frame(&gpu, &mut view);
-        view.snapshot("signals").and_then(|data| data.describe().span).map_or(0.0, |[_, last]| last)
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Lines::of("signals", "Signal").trace("v"));
+    // The range a run's whole duration takes, as the frames fill it.
+    let camera = Camera::Plot { x: [0.0, 3000.0], y: Some([0.0, 1.0]), follow: None };
+    let open = || {
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_sources([tiles.clone()]).expect("a source");
+        view.set_camera(camera);
+        view
     };
-    let before = last();
-    assert!((90.0..100.0).contains(&before), "fetched without a host, up to frame {before}");
-    record(100..250);
+    // Renders until settled with `waiting` fetches held back, returning the pixels and the
+    // instances every frame drew.
+    let settle = |view: &mut View, waiting: u64| {
+        let mut drawn = 0;
+        for _ in 0..SETTLE {
+            let pixels = step(&gpu, view);
+            drawn += view.stats().instances;
+            if !view.needs_render() && view.stats().tiles_loading == waiting {
+                return (pixels, drawn);
+            }
+        }
+        panic!("the view settles within {SETTLE} frames");
+    };
+    let last = |view: &View| view.snapshot("signals").and_then(|data| data.describe().span).map_or(0.0, |[_, l]| l);
+    let mut live = open();
+    settle(&mut live, 1);
+    assert!((1590.0..1600.0).contains(&last(&live)), "fetched without a host, up to frame {}", last(&live));
+    let release: Vec<_> = held.lock().expect("unpoisoned").drain(..).collect();
+    assert_eq!(release.len(), 1, "the middle span waits");
+    for (resolver, file) in release {
+        resolver.resolve(file.ok_or_else(|| latkit::Error::Io("no such file".into())));
+    }
+    let (_, landed) = settle(&mut live, 0);
+    // A span landing within the range draws its own columns, where another value range draws
+    // every column.
+    live.set_camera(Camera::Plot { x: [0.0, 3000.0], y: Some([0.0, 1.01]), follow: None });
+    let (_, whole) = settle(&mut live, 0);
+    assert!(landed * 2 < whole, "landed {landed} of {whole}");
+    live.set_camera(camera);
+    settle(&mut live, 0);
+    // An index written again over more frames starts over.
+    record(1600..1800);
     write();
     tiles.refresh();
-    let after = last();
-    assert!((240.0..250.0).contains(&after), "the frames the refreshed index lists, up to {after}");
+    let (pixels, _) = settle(&mut live, 0);
+    assert!((1790.0..1800.0).contains(&last(&live)), "the frames the new index lists, up to {}", last(&live));
     let asked = asked.lock().expect("unpoisoned").clone();
     let count = |path: &str| asked.iter().filter(|url| *url == path).count();
-    assert_eq!((count("frames.json"), count("base.latk")), (2, 1), "a refresh keeps the base: {asked:?}");
+    assert_eq!((count("frames.json"), count("base.latk")), (2, 2), "the new index opens anew: {asked:?}");
+    let (drawn_whole, _) = settle(&mut open(), 0);
+    let differ = pixels.iter().zip(&drawn_whole).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "the plot equals one drawn whole");
+    assert!(pixels.iter().any(|&p| p != pixels[0]), "the traces draw");
 }
 
 /// Fetches held back until released, each with the file it answers.

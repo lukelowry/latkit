@@ -5,7 +5,7 @@
 // colors. The shaded variants call an application's `shade` for each pixel.
 
 import package::lib::types::{SELECTED, HOVERED};
-import package::lib::bind::frame;
+import package::lib::bind::{frame, mark};
 import package::lib::project::culled;
 import package::lib::triangles::{triangle_vertex, triangle_instances, corner_clip};
 import package::lib::focus::focus_of;
@@ -66,10 +66,10 @@ fn fragment(v: Varyings) -> @location(0) vec4f {
     let focus = v.focus;
     if (focus & SELECTED) != 0u {
         // A selected color with a negative red means each row's own color, brightened.
-        let tint = select(frame.selected.rgb, min(rgb * 1.6 + 0.08, vec3f(1.0)), frame.selected.r < 0.0);
+        let tint = select(mark.selected.rgb, min(rgb * 1.6 + 0.08, vec3f(1.0)), mark.selected.r < 0.0);
         rgb = mix(rgb, tint, 0.5);
     } else if (focus & HOVERED) != 0u {
-        rgb = mix(rgb, frame.hover.rgb, 0.6 * frame.hover.a);
+        rgb = mix(rgb, mark.hover.rgb, 0.6 * mark.hover.a);
     }
     return output(vec4f(rgb * color.a, color.a));
 }

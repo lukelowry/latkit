@@ -107,8 +107,8 @@ fn travel_row() {
     let words = travel_words();
     if words.x == NONE { return; }
     let flow = number(row_words[words.y]);
-    let spacing = max(frame.flow_spacing, 1e-6);
-    var moved = number(row_words[words.x]) + select(flow, 0.0, missing(flow)) * frame.flow_step;
+    let spacing = max(mark.flow_spacing, 1e-6);
+    var moved = number(row_words[words.x]) + select(flow, 0.0, missing(flow)) * mark.flow_step;
     moved -= spacing * floor(moved / spacing);
     row_words[words.x] = bits(select(0.0, moved, moved >= 0.0 && moved <= spacing));
 }

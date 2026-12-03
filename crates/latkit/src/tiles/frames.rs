@@ -5,12 +5,14 @@
 //! showing a field at the view's coordinate needs the frames around that coordinate. A drawn span
 //! adds its entries to the set's dataset, and a span no longer drawn removes them. A span the
 //! trace drew stays until the spans that replace it land, so a trace turning coarser draws the
-//! finer spans meanwhile. A refresh keeps the base and every span the earlier frames filled, and
-//! fetches the last span of each level again, which draws what it held until the new one lands.
-//! The view takes the refreshed spans together, once they all landed.
+//! finer spans meanwhile. The files of one manifest never change: a refresh that finds a new
+//! manifest starts over, and one that finds the same fetches again only what failed. A live
+//! recording (see `live.rs`) grows by appends instead.
+
+mod live;
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -27,8 +29,12 @@ use crate::{Error, Pending};
 
 /// The spans of one manifest's sampled fields, shared by every set drawing them. Holds the base
 /// dataset without their entries, each field's fetched and decoded spans, and how many times a
-/// base was opened.
+/// base was opened. For a live recording, its tiles.
 pub(crate) struct Fetched {
+    live: Option<Arc<Mutex<super::Live>>>,
+    /// Per field, the recording version before the publication whose archived summaries were last
+    /// kept as spans, so a view that turns coarser fetches none of them.
+    promoted: Vec<Option<crate::data::Version>>,
     manifest: Manifest,
     /// The spans' URL template, and the base's URL, resolved against the manifest's URL.
     url: String,
@@ -50,11 +56,31 @@ enum Base {
 }
 
 impl Fetched {
+    /// The spans of a live recording, `live`, whose span template resolves against `url`.
+    pub(super) fn live(url: &str, live: Arc<Mutex<super::Live>>) -> Self {
+        let state = live.lock().unwrap_or_else(PoisonError::into_inner);
+        let manifest = state.recording.listing("", &state.template);
+        let base = Base::Landed(Snapshot::new(state.recording.snapshot().name().clone()));
+        let url = crate::url::resolve(url, &state.template);
+        drop(state);
+        Self {
+            promoted: vec![None; manifest.fields.len()],
+            fields: manifest.fields.iter().map(|_| Tiling::default()).collect(),
+            manifest,
+            base,
+            live: Some(live),
+            url,
+            base_url: String::new(),
+            opened: 0,
+        }
+    }
     /// Opens the fields that `manifest`, fetched from `url`, lists. Their base dataset is fetched
     /// immediately.
     pub(crate) fn open(url: &str, manifest: Manifest, jobs: &Jobs<'_>) -> Fetched {
         let base_url = crate::url::resolve(url, &manifest.data);
         Fetched {
+            live: None,
+            promoted: Vec::new(),
             url: crate::url::resolve(url, &manifest.url),
             base: Base::Fetching(jobs.fetch(&Request::new(base_url.clone())), None),
             base_url,
@@ -64,14 +90,10 @@ impl Fetched {
         }
     }
 
-    /// Takes `manifest`, a newer version of this one, fetched again from `url`. A manifest that
-    /// names another base, span size, or span template starts over. Otherwise each field keeps the
-    /// spans the frames it listed filled, and fetches the rest again, such as the last span of each
-    /// level, which the new manifest may extend. A base or span that failed is fetched again too,
-    /// without waiting for its retry.
+    /// Takes `manifest`, fetched again from `url`. One that differs starts over. The same one
+    /// fetches the base and the spans that failed again, without waiting for their retry.
     pub(crate) fn refresh(&mut self, url: &str, manifest: Manifest, jobs: &Jobs<'_>) {
-        let old = &self.manifest;
-        if manifest.data != old.data || manifest.chunk != old.chunk || manifest.url != old.url {
+        if manifest != self.manifest {
             let opened = self.opened + 1;
             *self = Fetched::open(url, manifest, jobs);
             self.opened = opened;
@@ -80,20 +102,9 @@ impl Fetched {
         if let Base::Failed(_, retry) = self.base {
             self.base = Base::Fetching(jobs.fetch(&Request::new(self.base_url.clone())), retry);
         }
-        let chunk = u64::from(manifest.chunk);
-        let mut fields = Vec::with_capacity(manifest.fields.len());
-        for listed in &manifest.fields {
-            let held = self.manifest.fields.iter().position(|o| o.table == listed.table && o.field == listed.field);
-            fields.push(held.map_or_else(Tiling::default, |old| {
-                let end = self.manifest.fields[old].frames.end;
-                let mut tiling = std::mem::take(&mut self.fields[old]);
-                tiling.renew(|span| {
-                    (span.index + 1).saturating_mul(chunk).saturating_mul(bucket_frames(u32::from(span.level))) > end
-                });
-                tiling
-            }));
+        for tiling in &mut self.fields {
+            tiling.renew(|_| false);
         }
-        (self.fields, self.manifest) = (fields, manifest);
     }
 
     /// Fetches and decodes in progress.
@@ -131,25 +142,34 @@ impl Fetched {
     }
 }
 
-/// The spans a set draws of one field, with the tick each landed at and the runs it added.
-type DrawnSpans = FxHashMap<Span, (u64, Vec<Run>)>;
+/// What a set draws of one field: each span drawn, with the tick it landed at and the runs it
+/// added.
+type FieldSpans = FxHashMap<Span, (u64, Vec<Run>)>;
 
 /// What one set draws of time tiles: the base it draws, whether its dataset holds that base yet,
 /// and for each field by table and name, the spans it draws.
 pub(crate) struct Drawing {
+    settled: Option<(crate::data::Version, Reading)>,
+    selected: Vec<Vec<(Span, Range<u64>)>>,
     opened: u64,
     based: bool,
-    fields: FxHashMap<(Name, Name), DrawnSpans>,
+    fields: FxHashMap<(Name, Name), FieldSpans>,
 }
 
 impl Drawing {
     pub(crate) fn new(fetched: &Fetched) -> Drawing {
-        Drawing { opened: fetched.opened, based: false, fields: FxHashMap::default() }
+        Drawing {
+            settled: None,
+            selected: Vec::new(),
+            opened: fetched.opened,
+            based: false,
+            fields: FxHashMap::default(),
+        }
     }
 
     /// Spans drawn.
     pub(crate) fn drawn(&self) -> usize {
-        self.fields.values().map(FxHashMap::len).sum()
+        self.fields.values().map(FieldSpans::len).sum::<usize>() + self.selected.iter().map(Vec::len).sum::<usize>()
     }
 
     /// Updates `data`, set `set`'s dataset `name`, to what `reading` reads of it, from what
@@ -164,6 +184,9 @@ impl Drawing {
         jobs: &Jobs<'_>,
     ) -> Updated {
         fetched.settle(jobs);
+        if let Some(live) = fetched.live.clone() {
+            return self.update_live(set, name, data, reading, fetched, jobs, &live);
+        }
         // Once a new base arrives, the set draws it from scratch. Until then it keeps drawing what
         // it drew, and the view keeps the version before until each wanted span draws something.
         let mut updated = Updated::default();
@@ -186,18 +209,6 @@ impl Drawing {
             }
         }
         let Fetched { manifest, url, fields, .. } = fetched;
-        // A field the refreshed manifest no longer lists keeps no entries.
-        let unlisted: Vec<(Name, Name)> = (self.fields.keys())
-            .filter(|(table, field)| !manifest.fields.iter().any(|l| l.table == *table && l.field == *field))
-            .cloned()
-            .collect();
-        for (table, field) in unlisted {
-            let spans = self.fields.remove(&(table.clone(), field.clone())).unwrap_or_default();
-            updated.changed |= data.sampled(&table, &field, |samples| {
-                spans.values().flat_map(|(_, runs)| runs).for_each(|run| samples.remove(run));
-                true
-            });
-        }
         for (k, listed) in manifest.fields.iter().enumerate() {
             let reads = reading.reads(name, &listed.table, &listed.field);
             let tiling = &mut fields[k];
@@ -211,7 +222,8 @@ impl Drawing {
                 if wanted == asked {
                     break;
                 }
-                let drawn = tiling.update(set, &wanted, 0, &mut At { url: url.as_str(), field: k }, jobs);
+                let drawn =
+                    tiling.update(set, &wanted, 0, &mut At { url: url.as_str(), field: k, archive: None }, jobs);
                 updated.changed |= draw(drawn_spans, tiling, &drawn.keys, &listed.table, &listed.field, data);
                 last = Some(drawn);
                 asked = wanted;
@@ -226,9 +238,12 @@ impl Drawing {
 
 /// Makes field `field` of `table` in `data` hold exactly the entries of spans `drawn`, from those
 /// `tiling` decoded. `spans` records when each span landed and the runs it added. A span fetched
-/// again leaves and arrives in one change, so it never blinks. Returns whether it changed.
+/// again leaves and arrives in one change, so it never blinks. A manifest's spans never change, so
+/// the samples keep their lineage (see `Samples::lineage`) through every change, and a plot draws
+/// again only the columns a span's entries reach (see `view/slate.rs`). Returns whether it
+/// changed.
 fn draw(
-    spans: &mut DrawnSpans,
+    spans: &mut FieldSpans,
     tiling: &Tiling<Span>,
     drawn: &[Span],
     table: &Name,
@@ -262,22 +277,26 @@ fn draw(
     changed
 }
 
+/// The runs of field `field` of `table` that `tile` holds, each with its coordinates, its values,
+/// and the rows they are for.
+fn runs<'a>(
+    tile: &'a Patch,
+    table: &'a Name,
+    field: &'a Name,
+) -> impl Iterator<Item = (&'a Run, &'a [f64], &'a [f32], usize)> + 'a {
+    tile.ops.iter().filter_map(move |op| {
+        let Op::Frames { table: t, field: f, run, at, values } = op else { return None };
+        let per_row = run.len() * sides(run.level);
+        (t == table && f == field).then(|| (run, &at[..], &values[..], values.len().checked_div(per_row).unwrap_or(0)))
+    })
+}
+
 /// Inserts the runs of field `field` of `table` from `tile` into `samples`, returning the runs
 /// inserted.
 fn held(tile: &Patch, table: &Name, field: &Name, samples: &mut Samples) -> Vec<Run> {
-    let mut runs = Vec::new();
-    for op in &tile.ops {
-        let Op::Frames { table: t, field: f, run, at, values } = op else { continue };
-        if t != table || f != field {
-            continue;
-        }
-        let per_row = run.len() * sides(run.level);
-        let rows = values.len().checked_div(per_row).unwrap_or(0);
-        if samples.insert(run, at, values, rows).is_ok() {
-            runs.push(run.clone());
-        }
-    }
-    runs
+    let inserted =
+        runs(tile, table, field).filter(|(run, at, values, rows)| samples.insert(run, at, values, *rows).is_ok());
+    inserted.map(|(run, ..)| run.clone()).collect()
 }
 
 /// The samples `data` holds for the field `listed` names.
@@ -393,16 +412,35 @@ fn covering(frames: &Range<u64>, window: Range<u64>, level: u32, runs: &mut Vec<
 
 /// Locates a field's spans: the spans' URL template and the field's index in the manifest.
 struct At<'a> {
+    archive: Option<(&'a Listed, usize, u32)>,
     url: &'a str,
     field: usize,
 }
 
 impl Pieces<Span> for At<'_> {
+    fn required(&self) -> bool {
+        self.archive.is_some()
+    }
     fn request(&mut self, span: Span, _: &Jobs<'_>) -> Requested {
         Requested::Fetch(Request::new(Manifest::span(self.url, self.field, u32::from(span.level), span.index)))
     }
 
-    fn decode(&self, _: Span, bytes: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
+    fn decode(&self, key: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
+        if let Some((listed, rows, chunk)) = self.archive {
+            let level = u32::from(key.level);
+            let first = key.index * u64::from(chunk);
+            let run = Run {
+                level,
+                entries: first..first.saturating_add(u64::from(chunk)).min(listed.frames.end / bucket_frames(level)),
+            };
+            return Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
+                &listed.table,
+                &listed.field,
+                &run,
+                rows,
+                bytes,
+            )));
+        }
         Decoding::Now(Patch::from_bytes(bytes).unwrap_or_default())
     }
 }

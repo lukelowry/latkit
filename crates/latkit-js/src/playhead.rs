@@ -81,10 +81,22 @@ impl Playhead {
         self.0.set_looping(looping);
     }
 
-    /// Calls `listener` with the coordinate whenever it moves. Freeing the listener stops it.
-    pub fn on(&self, listener: js_sys::Function) -> Listener {
-        Listener(self.0.on(move |at| {
-            let _ = listener.call1(&JsValue::NULL, &at.into());
-        }))
+    /// Calls `listener` with the coordinate whenever it moves, for `at`, or with whether it plays
+    /// whenever that changes, for `playing`. Freeing the listener stops it.
+    pub fn on(&self, kind: &str, listener: js_sys::Function) -> Result<Listener, Error> {
+        use latkit::web::PlayheadEvent;
+        let at = match kind {
+            "at" => true,
+            "playing" => false,
+            _ => return Err(latkit::Error::invalid("expected `at` or `playing`").at("type").into()),
+        };
+        Ok(Listener(self.0.on(move |event| {
+            let value = match event {
+                PlayheadEvent::At(coordinate) if at => JsValue::from(coordinate),
+                PlayheadEvent::Playing(playing) if !at => JsValue::from(playing),
+                _ => return,
+            };
+            let _ = listener.call1(&JsValue::NULL, &value);
+        })))
     }
 }

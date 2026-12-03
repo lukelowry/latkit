@@ -137,6 +137,7 @@ fn rust() -> Result {
     let gpu = [("LATKIT_REQUIRE_GPU", "1"), ("RUST_TEST_THREADS", "1")];
     cargo(&["fmt", "--all", "--check"])?;
     cargo(&["clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"])?;
+    cargo(&["check", "--locked", "-p", "latkit", "--no-default-features"])?;
     // The npm package's browser build, which the native lint does not compile.
     let browser = ["-p", "latkit-js", "-p", "latkit-jobs", "-p", "latkit-wgsl", "--target", "wasm32-unknown-unknown"];
     cargo(&[&["clippy", "--locked"][..], &browser, &["--", "-D", "warnings"]].concat())?;

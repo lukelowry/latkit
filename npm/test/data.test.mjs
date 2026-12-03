@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const directory = process.env.LATKIT_TEST_PACKAGE ?? path.resolve(import.meta.dirname, '..');
-const { load, Data, Handle, Patch, TileWriter, reference, field } = await import(
+const { load, Data, Handle, Patch, Tiles, TileWriter, reference, field } = await import(
   pathToFileURL(path.join(directory, 'dist/index.js')).href
 );
 // Node has no workers to start, so the jobs module, which reads GeoJSON, runs on this thread.
@@ -24,6 +24,233 @@ function* pieces(bytes, size) {
 
 /** The ids of `table` in `data`, in row order. */
 const ids = (data, table) => data.query({ of: table }).ids;
+
+/** Resolves with the next `type` event of `writer`, or rejects after 5 seconds. */
+const next = (writer, type) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no ${type} event`)), 5000);
+    const off = writer.on(type, (value) => {
+      clearTimeout(timer);
+      off();
+      resolve(value);
+    });
+  });
+
+test('a recording archives behind its appends, retries what failed, and resumes from its checkpoint', async () => {
+  const files = new Map();
+  const writes = [];
+  // Publishing the path it accepts fails once.
+  let fail = () => false;
+  let held;
+  const store = {
+    async read(path) {
+      assert(files.has(path), path);
+      return files.get(path);
+    },
+    async put(path, bytes) {
+      await held;
+      if (files.has(path)) assert.deepEqual(files.get(path), bytes);
+      files.set(path, bytes);
+      writes.push(path);
+    },
+    async publish(path, bytes) {
+      if (fail(path)) {
+        fail = () => false;
+        throw new Error('interrupted');
+      }
+      files.set(path, bytes);
+      writes.push(path);
+    },
+  };
+  const base = new Data('grid').axis('time', 's').replace('Bus', { count: 2 });
+  let writer = await TileWriter.create(base, {
+    recording: 'run',
+    fields: [['Bus', 'v']],
+    chunk: 8,
+    store,
+  });
+  const reader = await Tiles.live('alias', 'live.json', { fetch: store.read });
+  const frames = (start, n) =>
+    new Patch('grid').append(
+      'Bus',
+      Array.from({ length: n }, (_, i) => start + i),
+      { v: new Float32Array(n * 2).fill(start) },
+    );
+  writes.length = 0;
+  const first = await writer.append(frames(0, 7));
+  assert.deepEqual([first.recording, first.seq], ['run', 1n]);
+  await reader.apply(first);
+  assert.deepEqual(writes, [], 'no span is complete');
+  // The batch that completes a span returns before the span is written, and archiving that
+  // fails is reported, then tried again with the next batch.
+  let release;
+  held = new Promise((resolve) => (release = resolve));
+  fail = () => true;
+  const failed = next(writer, 'error');
+  const second = await writer.append(frames(7, 3));
+  assert.deepEqual(writes, [], 'the append did not wait for the store');
+  release();
+  held = undefined;
+  assert.match((await failed).message, /interrupted/);
+  const published = next(writer, 'published');
+  // The batch it resolves with keeps its bytes, however the page reuses its own.
+  const original = frames(10, 2).toBytes();
+  const reused = Buffer.allocUnsafeSlow(original.length + 7).subarray(7);
+  reused.set(original);
+  const third = await writer.append(reused);
+  reused.fill(0);
+  assert.deepEqual(third.patch, original);
+  const ack = await published;
+  assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
+  await reader.apply(ack);
+  for (const update of [second, third, first]) await reader.apply(update);
+  assert.deepEqual(reader.cursor, { recording: 'run', seq: 3n });
+  writer.destroy();
+  writer = await TileWriter.resume('grid', store);
+  assert.equal(writer.cursor.seq, 0n);
+  await assert.rejects(writer.finish(), { code: 'invalid' }, 'the batches are replayed first');
+  const before = writes.length;
+  const again = next(writer, 'published');
+  for (const update of [first, second, third]) await writer.append(update.patch);
+  assert.deepEqual(await again, ack, 'the last publication is announced again');
+  assert.equal(writes.length, before, 'replaying reuses the archive');
+  fail = (path) => path === 'live.json';
+  await assert.rejects(writer.checkpoint(), /interrupted/);
+  const retryPath = writes.at(-1);
+  await writer.checkpoint();
+  assert.equal(writes.at(-2), retryPath, 'retry writes the same immutable checkpoint');
+  const checkpointed = writes.length;
+  await writer.checkpoint();
+  assert.equal(writes.length, checkpointed, 'a checkpoint of nothing new writes nothing');
+  const indexUrl = '/runs/42/live.json?token=a/b#cursor/c';
+  const reads = [];
+  const late = await Tiles.live('grid', indexUrl, {
+    fetch(path) {
+      reads.push(path);
+      return store.read(path === indexUrl ? 'live.json' : path.slice('/runs/42/'.length));
+    },
+  });
+  assert.equal(reads[0], indexUrl);
+  assert.match(reads[1], /^\/runs\/42\/run\/checkpoints\/3-8\.latk$/, 'a name of its own');
+  assert.deepEqual(late.cursor, reader.cursor);
+  const batch = (seq) => ({ kind: 'append', recording: 'run', seq, patch: frames(12, 1) });
+  await assert.rejects(late.apply(batch(5n)), { code: 'invalid' }, 'a gap');
+  // A finish cut short after its last spans are written ends the recording there, resumed or not,
+  // so no span is written again with other bytes.
+  fail = (path) => path === 'frames.json';
+  await assert.rejects(writer.finish(), /interrupted/);
+  writer.destroy();
+  const ending = await Tiles.live('grid', 'live.json', { fetch: store.read });
+  await assert.rejects(
+    ending.apply(batch(4n)),
+    { code: 'invalid' },
+    'a reader honors the recorded finish intent',
+  );
+  ending.destroy();
+  writer = await TileWriter.resume('grid', store);
+  await assert.rejects(writer.append(frames(12, 1)), { code: 'invalid' }, 'past its end');
+  const final = await writer.finish();
+  assert.equal(final.final, true);
+  await assert.rejects(writer.append(frames(12, 1)), { code: 'invalid' }, 'finished');
+  const done = writes.length;
+  await writer.checkpoint();
+  assert.equal(writes.length, done, 'the final archive already has its checkpoint');
+  await late.apply(final);
+  await assert.rejects(late.apply(batch(4n)), { code: 'invalid' });
+  const archive = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
+  assert.deepEqual(archive.frames[0].frames, [0, 12]);
+  assert.deepEqual(await reader.describe(), {
+    attribution: null,
+    zooms: null,
+    bounds: null,
+    layers: [],
+  });
+  const recovered = await TileWriter.resume('grid', store);
+  assert.deepEqual(recovered.cursor, reader.cursor);
+  assert.deepEqual(await recovered.finish(), final);
+  recovered.destroy();
+  recovered.destroy();
+  await assert.rejects(recovered.append(frames(12, 1)), { code: 'destroyed' });
+  writer.destroy();
+  late.destroy();
+  reader.destroy();
+  base.destroy();
+});
+
+test('live readers recover at a bad publication', async () => {
+  const files = new Map();
+  const store = {
+    async read(path) {
+      return files.get(path);
+    },
+    async put(path, bytes) {
+      files.set(path, bytes);
+    },
+    async publish(path, bytes) {
+      files.set(path, bytes);
+    },
+  };
+  const base = new Data('grid').axis('time', 's').replace('Bus', { count: 100 });
+  const writer = await TileWriter.create(base, {
+    store,
+    recording: 'run',
+    fields: [['Bus', 'v']],
+    chunk: 8,
+    maxPendingBytes: 42_432,
+  });
+  // The index as created: readers below open before any publication the writer makes.
+  const created = files.get('live.json');
+  const at = Array.from({ length: 70 }, (_, i) => i);
+  const patch = new Patch('grid').append('Bus', at, { v: new Float64Array(7000) });
+  assert(patch.byteLength > 42_432);
+  const tooLong = Uint8Array.from([0x4c, 0x41, 0x54, 0x4b, 0, 0, 0, 0, 0, 0, 0, 0]);
+  new DataView(tooLong.buffer).setBigUint64(4, 1n << 29n, true);
+  await assert.rejects(
+    writer.append(tooLong),
+    { code: 'limit' },
+    'an oversized LATK frame fails from the header',
+  );
+  const batch = await writer.append(patch);
+  const zero = [0n, 0n, 0n, 0n, 0n, 0n, 0n];
+  const control = (seq, row) => ({
+    kind: 'published',
+    recording: 'run',
+    seq,
+    archived: [row],
+    final: true,
+  });
+  const fetch = async (p) => (p === 'live.json' ? created : store.read(p));
+  const reader = await Tiles.live('grid', 'live.json', { fetch });
+  await reader.apply(control(1n, zero));
+  await assert.rejects(
+    reader.apply(control(2n, zero)),
+    { code: 'invalid' },
+    'a conflicting final cannot extend the fence',
+  );
+  await assert.rejects(
+    reader.apply(batch),
+    { code: 'invalid' },
+    'an ahead final disagreed with this batch',
+  );
+  assert.equal(reader.cursor.seq, 0n);
+  await reader.apply(batch);
+  await assert.rejects(
+    reader.apply(control(1n, zero)),
+    { code: 'invalid' },
+    'invalid final at the head',
+  );
+  const another = await writer.append(new Patch().append('Bus', 70, { v: new Float32Array(100) }));
+  await reader.apply(another);
+  const final = await writer.finish();
+  await reader.apply(final);
+  const reopened = await Tiles.live('grid', 'live.json', { fetch: store.read });
+  assert.deepEqual(reopened.cursor, reader.cursor);
+  await assert.rejects(reopened.apply({ ...another, seq: 3n }), { code: 'invalid' });
+  reopened.destroy();
+  reader.destroy();
+  writer.destroy();
+  base.destroy();
+});
 
 test('patches carry every kind of value through the bytes', async () => {
   const grid = new Data('grid').apply(
@@ -297,28 +524,6 @@ test('time tiles store runs of a sampled field with gaps between them', async ()
   assert.deepEqual(back.describe(), data.describe());
   assert.equal(back.get('Bus', 1, 'v', { at: 100.5 }), 1);
   data.destroy();
-  back.destroy();
-});
-
-test('a tile writer writes each span its appends fill, then the rest, which read back', async () => {
-  const base = new Data('grid').axis('time', 's').replace('Bus', [1, 2]);
-  const writer = new TileWriter(base, { chunk: 8 });
-  base.destroy();
-  const files = new Map();
-  const write = (path, bytes) => void files.set(path, bytes);
-  const at = Array.from({ length: 20 }, (_, i) => i);
-  writer.apply(new Patch().append('Bus', at, { vm: at.flatMap((t) => [t, -t]) }), write);
-  assert.deepEqual([...files.keys()].sort(), ['0/0/0.latk', '0/0/1.latk'], 'two full spans');
-  writer.flush(write);
-  const manifest = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
-  assert.deepEqual(manifest.frames, [{ table: 'Bus', field: 'vm', levels: 1, frames: [0, 20] }]);
-  const back = new Data('grid').apply(await Patch.read(files.get('base.latk')));
-  for (const [path, bytes] of files)
-    if (path !== 'base.latk' && path.endsWith('.latk')) back.apply(await Patch.read(bytes));
-  assert.equal(back.get('Bus', 2, 'vm', { at: 13 }), -13);
-  const behind = new Patch().append('Bus', [3], { vm: [0, 0] });
-  assert.throws(() => writer.apply(behind, write), { code: 'invalid' }, 'a frame before the last');
-  writer.destroy();
   back.destroy();
 });
 

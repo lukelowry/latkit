@@ -11,7 +11,7 @@
 use web_time::Instant;
 
 use super::drawing::Drawn;
-use super::marks::{Holding, Shown};
+use super::marks::Holding;
 use super::resources::{MARK_STRIDE, Resources};
 use super::sync::{Inputs, Rebuilt, Rows, Source, Window};
 use super::transition::{bound, holds_alike, in_place, moved};
@@ -150,7 +150,7 @@ impl View {
         let query = self.lay_out_lists(answers, self.sorted());
         let projected = self.projected();
         let mut uniform = uniforms::frame(&self.scene, &projected, frame.format.is_srgb(), elapsed, self.at);
-        let catch_up = self.comets_travel(&mut uniform, step, input);
+        self.comets_travel(&mut uniform, step, input);
         if self.signal.transparent() {
             uniform.background[3] = 0.0;
         }
@@ -166,7 +166,7 @@ impl View {
         let eye = uniforms::eye(&projected, self.size, self.pixel_ratio);
         let (sprites, under) = self.overlay(&mut inner);
         self.lay_out_blocks();
-        let (asks, below) = ([measure.is_some(), catch_up, input], &sprites[..under as usize]);
+        let (asks, below) = ([measure.is_some(), input], &sprites[..under as usize]);
         let (work, mut marks) = self.choose_still(&mut inner, frame, asks, &uniform, &eye, below);
         if let Some(readback) = self.prepare_rows(encoder, &mut inner, work) {
             self.measuring_started(readback, measure.and_then(|m| m.fit));
@@ -235,32 +235,37 @@ impl View {
         landed
     }
 
-    /// Moves comets on by `step` seconds, and gives shaders in `uniform` how long they have traveled
-    /// since their rows' travel was written: comets stand at that travel plus their flow times that
-    /// time, so frames move them with no pass over their rows. Returns whether this frame writes the
-    /// travel first, which the travel pass does at the flows the rows still hold: before anything
-    /// rewrites the rows comets ride, and every [`REWRITE`] seconds.
+    /// Moves each mark's comets on by `step` seconds, and gives shaders in `uniform` how far comets
+    /// show. A mark's comets stand at their rows' travel plus their flow times its `flow_time`, the
+    /// seconds since that travel was written, so frames move them with no pass over their rows. The
+    /// travel pass writes that time into the rows, as the mark's `flow_step`, at the flows they
+    /// still hold: before anything rewrites the rows comets ride, and every [`REWRITE`] seconds.
     ///
     /// In a frame the user steers (`input`), comets rest while the camera moves by anything but an
     /// orbit: they fade out over [`FADE`] seconds as they slow to a stop, and once the camera has
-    /// held still for [`REST`] seconds, they fade back in and travel on. Comets too small to see
-    /// rest as well (see [`View::comets_tiny`]). Hidden, they cost a frame nothing. Pictures and
-    /// videos, and reduced motion, keep them.
-    fn comets_travel(&mut self, uniform: &mut wgsl::Frame, step: f64, input: bool) -> bool {
+    /// held still for [`REST`] seconds, they fade back in and travel on. A mark whose comets show
+    /// nothing, transparent or too small to see, rests on its own and keeps its place while other
+    /// marks' comets travel (see [`View::rest_unseen_comets`]). Hidden, comets cost a frame
+    /// nothing. Pictures and videos, and reduced motion, keep them.
+    fn comets_travel(&mut self, uniform: &mut wgsl::Frame, step: f64, input: bool) {
         let fades = input && self.moves();
         let resting = fades && self.rig.moved_at.is_some_and(|at| self.clock.now() - at < REST);
         let most = if fades { step / FADE } else { 1.0 };
-        let toward = if resting || self.comets_tiny() { 0.0 } else { 1.0 };
+        let unseen = self.rest_unseen_comets();
+        let toward = if resting || unseen { 0.0 } else { 1.0 };
         self.comets_shown += (toward - self.comets_shown).clamp(-most, most);
-        uniform.flow[3] *= self.comets_shown as f32;
-        self.comet_clock += step * self.comets_shown;
-        let since = self.comet_clock - self.travel_written;
-        let catch_up = since > 0.0 && (since >= REWRITE || self.marks.iter().any(Shown::rewrites_comets));
-        if catch_up {
-            self.travel_written = self.comet_clock;
+        uniform.flow_shown = self.comets_shown as f32;
+        for mark in &mut self.marks {
+            mark.flow_step = 0.0;
+            if mark.drawable() && mark.mark.flows() {
+                if !mark.comets_rest {
+                    mark.flow_time += step * self.comets_shown;
+                }
+                if mark.flow_time > 0.0 && (mark.flow_time >= REWRITE || mark.rewrites_comets()) {
+                    mark.flow_step = std::mem::take(&mut mark.flow_time) as f32;
+                }
+            }
         }
-        (uniform.flow_step, uniform.flow_time) = if catch_up { (since as f32, 0.0) } else { (0.0, since as f32) };
-        catch_up
     }
 
     /// The effect time for this frame, and the seconds comets travel to reach it. Channels reading
@@ -316,15 +321,15 @@ impl View {
     fn lay_out(&mut self, encoder: &mut wgpu::CommandEncoder, inner: &mut Inner) -> bool {
         let gpu = self.gpu.clone();
         let device = &gpu.0.device;
-        let fans = self.scene.theme.edge.fans();
         // Comets in position units place themselves along a path in those units. On a plane seen
         // straight down, the screen only scales and turns positions, so every distance along is
         // measured in units too, once, and the draw scales it: a zoom or pan measures nothing.
         // Everything else measures along a path in CSS pixels on screen.
-        let units = matches!(self.scene.theme.flow.spacing, crate::Length::Units(_));
         let flat = matches!(self.scene.space, crate::Space::Plane(_)) && !self.deep();
         for i in 0..self.marks.len() {
             let geodesic = self.geodesic(&self.marks[i]);
+            let theme = self.marks[i].mark.theme_or(&self.scene.theme);
+            let (fans, units) = (theme.edge.fans(), matches!(theme.flow.spacing, crate::Length::Units(_)));
             let shown = &mut self.marks[i];
             (shown.geodesic, shown.fans) = (geodesic, fans);
             shown.along_units = (units && shown.mark.flows()) || (flat && shown.measures_paths());

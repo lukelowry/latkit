@@ -16,8 +16,8 @@ mod vector;
 
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(crate) use cache::Cache;
 pub use index::{LayerDescription, TilesDescription};
@@ -44,6 +44,7 @@ use crate::pending::Watchers;
 /// at. A mark showing a field fetches the frames around the view's coordinate. While a span loads,
 /// the finer spans drawn before within it are drawn, or else the coarser span above it. The base
 /// dataset needs at least the axis and the tables' rows. A span holds every row of its table.
+/// [`Tiles::live`] draws a [`Recording`](crate::Recording) as it grows.
 ///
 /// **Vector tiles**: a PMTiles archive, a TileJSON document, or a URL template with `{z}`, `{x}`,
 /// and `{y}`. Tiles are fetched as the camera needs them. Each layer becomes a table of the
@@ -74,13 +75,46 @@ pub struct Tiles {
     pub(crate) url: Arc<str>,
     pub(crate) fetch: Option<Fetch>,
     pub(crate) refreshes: Arc<Refreshes>,
+    pub(crate) live: Option<Arc<Mutex<Live>>>,
+}
+
+/// A live recording's tiles: the recording, its head before the last publication released
+/// entries, so a view drawing them finds them even when the publication came before its frame,
+/// the sets yet to take that head, and its span template.
+pub(crate) struct Live {
+    pub(crate) recording: crate::Recording,
+    pub(crate) previous: Option<Arc<Handoff>>,
+    waiting: Vec<u64>,
+    pub(crate) template: String,
+}
+
+impl Live {
+    /// Notes that set `set` took `handoff`, once it drew what the publication released, or with
+    /// `None`, stopped drawing. Once every set that drew the recording when it was published has,
+    /// the head before it is dropped, freeing the entries the publication released.
+    pub(crate) fn took(&mut self, set: u64, handoff: Option<&Arc<Handoff>>) {
+        if handoff.is_some_and(|handoff| !self.previous.as_ref().is_some_and(|p| Arc::ptr_eq(p, handoff))) {
+            return;
+        }
+        self.waiting.retain(|&id| id != set);
+        if self.waiting.is_empty() {
+            self.previous = None;
+        }
+    }
+}
+
+/// A recording's head before a publication, and what was archived then.
+pub(crate) struct Handoff {
+    head: crate::Snapshot,
+    archived: Vec<Vec<u64>>,
 }
 
 /// Fetches a tile source's files in place of the host.
 pub(crate) type Fetch = Arc<dyn Fn(&Request) -> Pending<Vec<u8>> + Send + Sync>;
 
-/// A tile source's URL and the address of its fetch (0 for the host's): what a GPU's views share.
-pub(crate) type Shared = (Arc<str>, usize);
+/// What tiles views share a source by: the URL, the fetch (0 for the host's), and the recording
+/// (0 for tiles of files).
+pub(crate) type Shared = (Arc<str>, usize, usize);
 
 /// What a `Tiles` and its clones share: how many times they were refreshed, and the views drawing
 /// them, which each refresh wakes. A GPU's cache keeps their source while this lives.
@@ -93,7 +127,92 @@ pub(crate) struct Refreshes {
 impl Tiles {
     /// The tiles at `url`, drawn as dataset `name`.
     pub fn new(name: impl Into<Name>, url: impl Into<Arc<str>>) -> Tiles {
-        Tiles { name: name.into(), url: url.into(), fetch: None, refreshes: Arc::default() }
+        Tiles { name: name.into(), url: url.into(), fetch: None, refreshes: Arc::default(), live: None }
+    }
+
+    /// The tiles of `recording`, drawn as dataset `name`. Every view shares its pages, and fetches
+    /// the archived spans it needs at `template`, resolved against `url`, which names `{field}`,
+    /// `{level}`, and `{index}` as a manifest's does.
+    pub fn live(
+        name: impl Into<Name>,
+        url: impl Into<Arc<str>>,
+        recording: crate::Recording,
+        template: String,
+    ) -> Self {
+        let mut tiles = Self::new(name, url);
+        tiles.live = Some(Arc::new(Mutex::new(Live { recording, previous: None, waiting: Vec::new(), template })));
+        tiles
+    }
+
+    /// The live recording these tiles draw, locked, or an error for tiles of files.
+    fn recording_state(&self) -> crate::Result<MutexGuard<'_, Live>> {
+        self.live
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner))
+            .ok_or_else(|| crate::Error::invalid("expected a live recording"))
+    }
+
+    /// The recording as it stands, or an error for tiles of files.
+    pub fn recording(&self) -> crate::Result<crate::Recording> {
+        Ok(self.recording_state()?.recording.clone())
+    }
+
+    /// Appends batch `seq` to the recording (see [`Recording::append`](crate::Recording::append)),
+    /// and wakes every view drawing it.
+    pub fn append(&self, seq: u64, patch: crate::Patch) -> crate::Result<()> {
+        self.recording_state()?.recording.append(seq, patch)?;
+        self.refreshes.views.wake_all();
+        Ok(())
+    }
+
+    /// Takes a batch an ingest worker appended to its copy of the recording, as
+    /// [`Recording::install`](crate::Recording::install) does, and wakes every view drawing it.
+    pub fn install(&self, bytes: &[u8]) -> crate::Result<()> {
+        self.recording_state()?.recording.install(bytes)?;
+        self.refreshes.views.wake_all();
+        Ok(())
+    }
+
+    /// Appends a batch whose publication arrived first. Returns false and changes nothing if the
+    /// batch disagrees with its archived ends. Once it agrees, [`Self::publish`] releases the entries.
+    pub fn append_published(
+        &self,
+        seq: u64,
+        patch: crate::Patch,
+        ends: &[Vec<u64>],
+        terminal: bool,
+    ) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.append_if(seq, patch, Some((ends, terminal)))?;
+        if taken {
+            self.refreshes.views.wake_all();
+        }
+        Ok(taken)
+    }
+
+    /// Like [`Self::append_published`], for a batch prepared by the recording's worker.
+    pub fn install_published(&self, bytes: &[u8], ends: &[Vec<u64>], terminal: bool) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.install_if(bytes, Some((ends, terminal)))?;
+        if taken {
+            self.refreshes.views.wake_all();
+        }
+        Ok(taken)
+    }
+
+    /// Releases the entries a publication archived (see [`Recording::publish`](crate::Recording::publish)),
+    /// and wakes every view drawing it. A view showing them keeps drawing them.
+    pub fn publish(&self, seq: u64, ends: Vec<Vec<u64>>, terminal: bool) -> crate::Result<()> {
+        let mut state = self.recording_state()?;
+        let before = state.recording.snapshot();
+        let archived = state.recording.archived().to_vec();
+        state.recording.publish(seq, ends, terminal)?;
+        if before != state.recording.snapshot() {
+            // Only the sets drawing the recording now may hold none of what it released.
+            state.waiting = self.refreshes.views.ids();
+            state.previous = (!state.waiting.is_empty()).then(|| Arc::new(Handoff { head: before, archived }));
+        }
+        drop(state);
+        self.refreshes.views.wake_all();
+        Ok(())
     }
 
     /// The same tiles, with their files fetched by `fetch` instead of the host: the index at
@@ -105,14 +224,10 @@ impl Tiles {
         self
     }
 
-    /// Fetches the index again, as when a running simulation records more frames, and redraws what
-    /// changed in every view drawing the tiles. Time tiles keep the base dataset and the spans the
-    /// earlier frames filled. They fetch the last span of each level again, and each view draws
-    /// what it drew until all the spans it fetched again land, then takes them in one change.
-    /// Every file that failed is fetched again at once. A manifest that names another base, span
-    /// size, or span template starts over, as vector tiles always do. Views draw what they drew
-    /// until what starts over can draw. Refresh as often as the data changes: a file being fetched
-    /// lands first, then is fetched once more however often the tiles were refreshed meanwhile.
+    /// Fetches the index again, and every file that failed, without waiting for its retry. An index
+    /// that changed starts over, and views draw what they drew until it can draw. Vector tiles
+    /// always start over. A refresh during the index fetch fetches it once more after it lands.
+    /// Live tiles fetch again only the archived spans that failed: new frames arrive by appends.
     pub fn refresh(&self) {
         self.refreshes.count.fetch_add(1, Ordering::Relaxed);
         self.refreshes.views.wake_all();
@@ -127,7 +242,7 @@ impl Tiles {
     /// either may fetch different bytes, so they share nothing.
     pub(crate) fn shared(&self) -> Shared {
         let fetch = self.fetch.as_ref().map_or(0, |fetch| Arc::as_ptr(fetch).cast::<()>().addr());
-        (self.url.clone(), fetch)
+        (self.url.clone(), fetch, self.live.as_ref().map_or(0, |state| Arc::as_ptr(state).addr()))
     }
 
     /// The dataset the tiles are drawn as.

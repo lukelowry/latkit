@@ -50,7 +50,7 @@ pub(crate) enum Laid<'a> {
 struct Pages {
     source: Option<Column>,
     ids: Vec<Option<PageId>>,
-    samples: Vec<Option<Samples>>,
+    samples: Vec<Option<(Version, u64, Samples)>>,
     used: u64,
 }
 
@@ -157,20 +157,36 @@ impl Packed {
     }
 
     /// The samples of `samples`' rows `rows`, for page `page` of `packing`, gathered once.
-    pub(crate) fn samples(&mut self, packing: &Packing, page: u32, rows: &[u32], samples: &Samples) -> Samples {
+    pub(crate) fn samples(
+        &mut self,
+        packing: &Packing,
+        page: u32,
+        rows: &[u32],
+        samples: &Samples,
+        version: Version,
+    ) -> Samples {
         let counters = self.counters.clone();
         let pages = self.pages(packing, None, Laid::Rows(&Vec::new));
         let k = page as usize;
         if pages.samples.len() <= k {
             pages.samples.resize(k + 1, None);
         }
-        pages.samples[k]
-            .get_or_insert_with(|| {
-                let rows: Vec<usize> = rows.iter().map(|&r| r as usize).collect();
-                counters.add(Count::Packed, rows.len() as u64);
-                samples.gather(&rows)
+        if let Some((held, _, gathered)) = &pages.samples[k]
+            && *held == version
+        {
+            return gathered.clone();
+        }
+        let rows: Vec<_> = rows.iter().map(|&r| r as usize).collect();
+        let mut gathered = pages.samples[k]
+            .take()
+            .filter(|(_, layout, g)| {
+                *layout == samples.layout() && g.start() == samples.start() && g.end() <= samples.end()
             })
-            .clone()
+            .map_or_else(|| Samples::from_frame(samples.start()), |(_, _, g)| g);
+        samples.gather_suffix(&rows, &mut gathered);
+        counters.add(Count::Packed, rows.len() as u64);
+        pages.samples[k] = Some((version, samples.layout(), gathered.clone()));
+        gathered
     }
 
     /// The id of reference page `page` of a table drawn in its own order, packed through the ranks

@@ -22,12 +22,13 @@ use std::sync::Arc;
 use super::order::{Lifted, Order};
 use super::pyramid::{Leveling, Places, Placing, Pyramid};
 use super::sight::{Domain, Sight};
-use super::{Jobs, Working, stamp_of};
+use super::{Jobs, Working};
 use crate::data::{Column, Field, Keyed, Name, Named, Reference, Snapshot, Table, UNWIRED, Version};
 use crate::expr::Expr;
 use crate::expr::cpu::Rows;
 use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::Job;
+use crate::stamp::stamp_of;
 use crate::tiles::TileSets;
 
 /// The most rows a table samples before its pyramid arrives: enough for a first look at all of it.

@@ -20,10 +20,10 @@ use std::sync::Arc;
 use super::View;
 use super::axes::{GAP as LABEL_GAP, Gutters, TICK, Writer, gutters, label, line, step, ticks};
 use super::camera::Area;
-use crate::derive::stamp_of;
 use crate::expr::Domain;
 use crate::gpu::Inner;
 use crate::gpu::shaders as wgsl;
+use crate::stamp::stamp_of;
 use crate::{Axis, Category, Color, ColormapKind, Expr, Mark, Marker, Place, Shape, Space, Theme};
 
 /// Ems between the view's edge, inside its insets, and the guides beside it, unless the theme sets
@@ -136,6 +136,7 @@ impl Sample {
     /// round markers, a square for other markers and for areas, and for a stroke its width, where
     /// the width is a number of pixels that the category decides.
     fn of(mark: &Mark, theme: &Theme, input: &Expr, value: &Category) -> Sample {
+        let theme = mark.theme_or(theme);
         let (stroke, width) = match mark {
             Mark::Edges(edges) => (&edges.stroke, theme.edge.width),
             Mark::Lines(lines) => (&lines.stroke, theme.line.width),
@@ -450,7 +451,8 @@ impl View {
         let legend = style.legend.as_ref()?;
         let upright = matches!(place, Place::Left | Place::Right);
         let (colormap, input, _) = style.color.as_ref()?.colormap_of()?;
-        let colormap = colormap.legible(theme.background, theme.contrast);
+        // The colors the mark draws with: the view's background, at the mark's contrast.
+        let colormap = colormap.legible(theme.background, mark.theme_or(theme).contrast);
         let em = f64::from(theme.text.size);
         let title = legend.title.as_ref().filter(|title| !title.is_empty()).map(|title| m.text(title, 1.0));
         let color = |t: usize| Color::from_bytes(colormap.texels()[t.min(255)]);

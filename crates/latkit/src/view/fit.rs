@@ -429,7 +429,7 @@ impl View {
     /// halo and its along-path markers. Measured point sizes can increase this margin.
     fn visual_reach(&self, mark: &crate::Mark) -> f64 {
         use crate::Length::Px;
-        let theme = &self.scene.theme;
+        let theme = mark.theme_or(&self.scene.theme);
         let glow = mark.active_glow().map_or(0.0, |g| g.radius);
         let (width, halo) = match mark {
             crate::Mark::Edges(_) => (theme.edge.width, theme.edge.halo),

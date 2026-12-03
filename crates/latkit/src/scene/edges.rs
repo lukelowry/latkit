@@ -182,7 +182,11 @@ impl Edges {
             drawing.geometry = c.derived_path("star");
         } else if !self.poles {
             drawing.geometry = self.bends.as_ref().map_or(wgsl::NONE, |bends| c.path(bends));
-            drawing.lane = c.derived_bits("lane");
+            // Lanes derive for a table when any of its marks has parallel edges. Only a mark
+            // whose own theme has them draws in them.
+            if context.theme.edge.parallel.is_some() {
+                drawing.lane = c.derived_bits("lane");
+            }
         }
         Ok(drawing)
     }

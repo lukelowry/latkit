@@ -29,13 +29,14 @@ use crate::derive::order::Order;
 use crate::derive::shapes::shapings;
 use crate::derive::sight::{Domain, SPLIT_PX, Sight, meets};
 use crate::derive::tiled::Chosen;
-use crate::derive::{Input, Jobs, stamp_of};
+use crate::derive::{Input, Jobs};
 use crate::expr::cpu::Rows;
 use crate::geo::mvt::Kind as Geometry;
 use crate::geo::pmtiles::{self, Directory, Entry, Header};
 use crate::geo::tiles::{Decoded, Template, shapes_field};
 use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::{Job, Request};
+use crate::stamp::stamp_of;
 use crate::{Error, Expr, Kind, Mark, Pending, Scene};
 
 /// The most tiles drawn at once. Past this, tiles stop splitting. A view 4K CSS pixels wide, seen
@@ -111,7 +112,7 @@ pub(crate) struct Fetched {
     /// Leaf directories, those being fetched, and when those that failed are fetched again.
     leaves: FxHashMap<(u64, u64), Directory>,
     leaf_fetches: FxHashMap<(u64, u64), Pending<Vec<u8>>>,
-    leaf_retries: FxHashMap<(u64, u64), Retry>,
+    leaf_retries: FxHashMap<(u64, u64), (Retry, Error)>,
     pub(super) tiling: Tiling<TileKey>,
 }
 
@@ -192,13 +193,11 @@ impl Fetched {
                 Ok(leaf) => {
                     self.leaves.insert(at, leaf);
                     self.leaf_retries.remove(&at);
-                    self.tiling.recovered();
                 }
                 Err(Error::Cancelled) => {}
                 Err(error) => {
-                    let retry = Retry::after(self.leaf_retries.get(&at).copied(), jobs.waker());
-                    self.leaf_retries.insert(at, retry);
-                    self.tiling.fail(error);
+                    let retry = Retry::after(self.leaf_retries.get(&at).map(|(r, _)| *r), jobs.waker());
+                    self.leaf_retries.insert(at, (retry, error));
                 }
             }
         }
@@ -455,7 +454,7 @@ struct Find<'a> {
     opened: &'a Opened,
     leaves: &'a FxHashMap<(u64, u64), Directory>,
     leaf_fetches: &'a mut FxHashMap<(u64, u64), Pending<Vec<u8>>>,
-    leaf_retries: &'a FxHashMap<(u64, u64), Retry>,
+    leaf_retries: &'a FxHashMap<(u64, u64), (Retry, Error)>,
     tables: &'a [Decoded],
 }
 
@@ -472,10 +471,10 @@ impl Pieces<TileKey> for Find<'_> {
                             let at = (header.leaves + offset, length);
                             let Some(leaf) = self.leaves.get(&at) else {
                                 // Under a leaf that failed, the tile fails with it until the leaf's retry.
-                                if let Some(&retry) = self.leaf_retries.get(&at)
+                                if let Some((retry, error)) = self.leaf_retries.get(&at)
                                     && !retry.due()
                                 {
-                                    return Requested::Failed(retry);
+                                    return Requested::Failed(*retry, error.clone());
                                 }
                                 let url = self.url.clone();
                                 self.leaf_fetches

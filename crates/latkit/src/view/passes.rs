@@ -15,7 +15,6 @@ use super::sync::Source;
 use super::variants::{Draw, MarkVariants, Stage};
 use super::{Frame, View};
 use crate::data::Field;
-use crate::derive::stamp_of;
 use crate::expr::compile::{Deps, Reads};
 use crate::expr::cpu::Rows;
 use crate::gpu::Inner;
@@ -24,6 +23,7 @@ use crate::gpu::readback::Readback;
 use crate::gpu::screen::StrokeRead;
 use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::{MarkKind, Primitive};
+use crate::stamp::stamp_of;
 
 #[derive(Clone, Copy)]
 pub(super) enum StrokeDemand {
@@ -324,7 +324,7 @@ impl Marks<'_> {
             if !(self.layered && shown.kind().opaque_whole()) {
                 self.draw(pass, drawn, inner, i, shown, Draw::Rows);
             }
-            if comets && shown.mark.flows() {
+            if comets && shown.mark.flows() && !shown.comets_rest {
                 self.draw(pass, drawn, inner, i, shown, Draw::Comets);
             }
             self.stroke_markers(pass, drawn, inner, i, shown, Draw::Rows);
@@ -516,7 +516,7 @@ pub(super) struct Work {
     /// Marks whose comets carry their travel over to rows a transition moved. `travelled` lists
     /// marks whose rows' travel catches up this frame.
     carried: Vec<usize>,
-    travelled: Vec<usize>,
+    pub(super) travelled: Vec<usize>,
     /// Marks whose drawn rows' words are rebuilt from their runs.
     expanded: Vec<usize>,
     /// Marks whose height orders sort at once, and this frame's part of the background sort.
@@ -802,9 +802,9 @@ impl View {
 
     /// Chooses the marks each raster step covers this frame: freezing, evaluation, endpoint
     /// resolution, easing, segment counting and lengths, measuring with `measure`, comet carry, run
-    /// expansion, height order sorting, and with `travel`, writing how far comets have traveled.
+    /// expansion, height order sorting, and writing the elapsed travel of marks whose comets are due.
     /// Only a frame taking `input` sorts heights in the background (see `View::height_orders_due`).
-    pub(super) fn work(&mut self, measure: bool, travel: bool, input: bool) -> Work {
+    pub(super) fn work(&mut self, measure: bool, input: bool) -> Work {
         let frozen = (0..self.marks.len()).filter(|&i| self.marks[i].remap != wgsl::NONE).collect();
         for shown in &mut self.marks {
             // A mark without rows has nothing to evaluate and no endpoints to resolve.
@@ -844,7 +844,7 @@ impl View {
             .collect();
         let flowing = |i: &usize| self.marks[*i].drawable() && self.marks[*i].mark.flows();
         let carried = (0..self.marks.len()).filter(|i| self.marks[*i].carry && flowing(i)).collect();
-        let travelled = (0..self.marks.len()).filter(|i| travel && flowing(i)).collect();
+        let travelled = (0..self.marks.len()).filter(|&i| self.marks[i].flow_step > 0.0).collect();
         let expanded = self.drawn_rows_due();
         // After the versions above move and the segment lists are stamped.
         let (ordered, sorting) = self.height_orders_due(input);

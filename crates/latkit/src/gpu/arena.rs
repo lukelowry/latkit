@@ -568,24 +568,30 @@ impl Arena {
     /// in one write, and each page's words are converted straight into it.
     fn upload(&self, queue: &Queue, mut tails: Vec<(u32, &Content, Range<usize>, u64)>) {
         tails.sort_unstable_by_key(|&(at, ..)| at);
-        let mut run: Option<(u32, Vec<u32>, u64)> = None;
-        for (at, content, words, count) in tails {
-            match &mut run {
-                Some((start, joined, pages)) if *start + joined.len() as u32 == at => {
-                    content.append(words, joined);
-                    *pages += count;
-                }
-                _ => {
-                    let mut joined = Vec::with_capacity(words.len());
-                    content.append(words, &mut joined);
-                    if let Some((start, joined, pages)) = run.replace((at, joined, count)) {
-                        self.words.upload(queue, start, &joined, pages);
+        for group in tails.chunk_by(|a, b| a.0 + a.2.len() as u32 == b.0) {
+            let (start, content, range, count) = &group[0];
+            if group.len() == 1 {
+                match content {
+                    Content::Frames(page) => {
+                        page.read(|items| {
+                            self.words.upload(queue, *start, bytemuck::cast_slice(&items[range.clone()]), *count);
+                        });
+                        continue;
                     }
+                    Content::Computed(words) => {
+                        self.words.upload(queue, *start, &words[range.clone()], *count);
+                        continue;
+                    }
+                    Content::Values { .. } => {}
                 }
             }
-        }
-        if let Some((start, joined, pages)) = run {
-            self.words.upload(queue, start, &joined, pages);
+            let mut words = Vec::with_capacity(group.iter().map(|(_, _, range, _)| range.len()).sum());
+            let mut pages = 0;
+            for (_, content, range, count) in group {
+                content.append(range.clone(), &mut words);
+                pages += count;
+            }
+            self.words.upload(queue, *start, &words, pages);
         }
     }
 
@@ -704,7 +710,7 @@ impl Arena {
     }
 
     /// Pins resident page `key` so it is not evicted. Pins nest.
-    fn pin(&mut self, key: PageKey) {
+    pub(crate) fn pin(&mut self, key: PageKey) {
         let block = self.blocks.get_mut(&key).expect("a resident page");
         if block.pins == 0 {
             self.unpinned.remove(&block.tick);
@@ -911,8 +917,7 @@ impl Arena {
 /// Chunks in a pool of at most `bytes`, within what the device can bind, and at least
 /// `INITIAL_CHUNKS`.
 fn limit_of(device: &wgpu::Device, bytes: u64) -> u32 {
-    let limits = device.limits();
-    let bytes = bytes.min(u64::from(super::words::LAYER_WORDS) * u64::from(limits.max_texture_array_layers) * 4);
+    let bytes = bytes.min(super::bindable(device));
     ((bytes / CHUNK_BYTES).min(u64::from(u32::MAX / CHUNK_WORDS)) as u32).max(INITIAL_CHUNKS)
 }
 

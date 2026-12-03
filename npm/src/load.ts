@@ -16,6 +16,10 @@ interface Configured {
 let configured: Configured | undefined;
 let loading: Promise<void> | undefined;
 
+/** @internal Starts a worker, as view jobs do, with the jobs module to give it. */
+export let recordingWorker:
+  (() => Promise<{ worker: Worker; module: WebAssembly.Module }>) | undefined;
+
 /** The GPU device requested while loading, kept until the first `Gpu.create()` takes it. */
 let first: Promise<bindings.Gpu> | undefined;
 
@@ -131,7 +135,9 @@ async function initialize(options: Configured) {
   const module = compiled(
     options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
   );
-  bindings.setJobs(jobs(module, await worker));
+  const create = await worker;
+  bindings.setJobs(jobs(module, create));
+  recordingWorker = create && (async () => ({ module: await module(), worker: create() }));
   if (typeof VideoEncoder === 'function') bindings.setEncoder(encoder);
   loaded(bindings);
   if (typeof OffscreenCanvas === 'function' || typeof document !== 'undefined') {
