@@ -22,8 +22,6 @@ use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::Browser;
-#[cfg(all(target_arch = "wasm32", not(feature = "wgsl")))]
-pub(crate) use browser::translate;
 pub use job::Job;
 pub(crate) use job::Placement;
 pub(crate) use job::{Key, Shaping, shapes_answer};

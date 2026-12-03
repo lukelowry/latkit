@@ -19,7 +19,6 @@ HTTPS or localhost.
 - `latkit/wasm` renders scenes and includes the shaders for WebGL2.
 - `latkit/jobs` handles layouts, edge lanes, triangulation, tile pyramids, and decoding
   vector tiles and GeoJSON. It loads on the first job.
-- `latkit/wgsl` loads when a view first draws a [custom shader](scenes.md#custom-shaders).
 - `latkit/worker` runs jobs in a classic web worker.
 
 By default, `load()` finds the assets beside the installed modules. With Vite or another
@@ -29,10 +28,9 @@ bundler that supports URL imports, pass their URLs explicitly:
 import { load } from 'latkit';
 import wasmUrl from 'latkit/wasm?url';
 import jobsUrl from 'latkit/jobs?url';
-import wgslUrl from 'latkit/wgsl?url';
 import workerUrl from 'latkit/worker?url';
 
-await load({ wasm: wasmUrl, jobs: jobsUrl, wgsl: wgslUrl, worker: workerUrl });
+await load({ wasm: wasmUrl, jobs: jobsUrl, worker: workerUrl });
 ```
 
 If you supply a `wasm` URL, also supply `jobs` and, where workers are available, `worker`.

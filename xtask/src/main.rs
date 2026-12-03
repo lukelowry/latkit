@@ -24,8 +24,8 @@
 //!   CPU and GPU time per frame, and exact work, and judges them against their allowed growth with
 //!   size, the committed work, and this machine's times. A lost device stops the sweep. `--quick`
 //!   visits each scenario once at its smallest size. See `benchmark/run.ts`.
-//! - `wasm [--dev]`: builds `latkit-js` and the modules a page loads on demand (`latkit-jobs`,
-//!   `latkit-wgsl`), binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
+//! - `wasm [--dev]`: builds `latkit-js` and the on-demand worker module `latkit-jobs`,
+//!   binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
 //!   the npm wrapper. `--dev` builds faster, without link-time optimization.
 //! - `bindgen-version`: prints the `wasm-bindgen` version in `Cargo.lock`. CI installs that version
 //!   of the CLI.
@@ -160,8 +160,7 @@ fn native_cli() -> Result {
     cargo(&[&native[..], &["--bins", "--test", "contracts", "--test", "cli", "--", "--skip", "renderer::"]].concat())
 }
 
-const BROWSER_CRATES: &[&str] =
-    &["-p", "latkit-js", "-p", "latkit-jobs", "-p", "latkit-wgsl", "--target", "wasm32-unknown-unknown"];
+const BROWSER_CRATES: &[&str] = &["-p", "latkit-js", "-p", "latkit-jobs", "--target", "wasm32-unknown-unknown"];
 
 #[derive(Clone, Copy)]
 enum ShaderGate {
@@ -239,8 +238,7 @@ fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
         ));
     }
     let pkg = format!("{output}/pkg");
-    for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs"), ("latkit_wgsl", "latkit_wgsl")]
-    {
+    for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs")] {
         let wasm = format!("target/wasm32-unknown-unknown/{profile}/{crate_name}.wasm");
         run("wasm-bindgen", &[wasm.as_str(), "--target", "web", "--weak-refs", "--out-dir", &pkg, "--out-name", name])?;
     }

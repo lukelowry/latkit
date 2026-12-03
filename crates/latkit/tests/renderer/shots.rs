@@ -12,7 +12,7 @@ use latkit::{
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
-fn dot(x: f64, color: Color) -> (Scene, Data) {
+fn dot(x: f64, color: impl Into<latkit::Expr>) -> (Scene, Data) {
     let data = Data::new("graph");
     data.apply(Table::new("Node", Ids::count(1)).field("x", vec![x]).field("y", vec![0.0])).expect("valid");
     let scene = Scene::new(plane())
@@ -75,6 +75,17 @@ fn every_kind_of_mark_draws_with_the_pipelines_it_requested() {
     pollster::block_on(shot.image(&mut [&mut view])).expect("second capture");
     assert_eq!(gpu.work().pipelines, pipelines, "another capture reuses its pipelines");
     assert_eq!(gpu.work().late, 0, "every pipeline drawn with was requested, by the same name");
+}
+
+#[test]
+fn brightness_scales_srgb_and_preserves_alpha() {
+    let gpu = gpu();
+    let color = latkit::Expr::from(Color::rgba(0.75, 0.25, 0.125, 0.5)).brightness(field("x"));
+    let (scene, data) = dot(2.0, color);
+    let mut view = view(&gpu, scene, &data);
+    let image = pollster::block_on(Shot::new([SIZE, SIZE]).transparent().image(&mut [&mut view])).expect("a picture");
+    let actual = pixel(&image, SIZE / 2 + 2, SIZE / 2);
+    assert!(close(actual, [255, 128, 64, 128]), "scaled red clamps while alpha stays half: {actual:?}");
 }
 
 #[test]

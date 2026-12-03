@@ -131,7 +131,7 @@ impl View {
         inner.begin_frame(self.id, device, queue);
         self.settle_labels(&mut inner);
         self.derive(&mut inner);
-        self.tell_failures(&mut inner);
+        self.tell_failures();
         self.answer_arranging();
         self.stream(&mut inner);
         let fresh = self.lay_out(encoder, &mut inner);
@@ -467,22 +467,8 @@ impl View {
 
     /// Reports the failures when they changed. Runs after the frame takes the latest data versions,
     /// so a dataset filled between frames reports nothing about the version before. Failures change
-    /// only with the scene, the data, a hook's check, or a tile fetch, so most frames only compare
-    /// each mark's with what it last reported. A mark whose hook does not compile draws nothing, and
-    /// says why.
-    fn tell_failures(&mut self, inner: &mut Inner) {
-        inner.pipelines.check_hooked();
-        for shown in self.marks.iter_mut().filter(|shown| !shown.twin) {
-            let hooks = shown.mark.hooks();
-            if hooks.is_empty() {
-                continue;
-            }
-            if let Some(failure) = inner.pipelines.hooks_failure(&hooks)
-                && !shown.failures.contains(failure)
-            {
-                shown.failures.push(failure.clone());
-            }
-        }
+    /// only with the scene, the data, or a tile fetch.
+    fn tell_failures(&mut self) {
         let due = std::mem::take(&mut self.scene_failures_due)
             | self.derived.tiles.take_failures_due()
             | self.marks.iter().any(|m| m.failures != m.told);

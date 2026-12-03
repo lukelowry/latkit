@@ -101,6 +101,11 @@ export class Expr {
   pow(other: ExprInput): Expr {
     return new Expr({ pow: [this.node, nodeOf(other)] });
   }
+  /** Multiplies this color's sRGB channels by the factor, clamping them and preserving alpha. */
+  brightness(factor: ExprInput): Expr {
+    return new Expr({ brightness: [this.node, nodeOf(factor)] });
+  }
+
   /** The smaller of this value and `other`. */
   min(other: ExprInput): Expr {
     return new Expr({ min: [this.node, nodeOf(other)] });

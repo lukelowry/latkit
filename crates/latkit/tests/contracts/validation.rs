@@ -123,23 +123,11 @@ fn glow_reports_input_errors_at_the_option() {
 }
 
 #[test]
-fn a_mark_whose_options_outgrow_a_row_fails_at_the_mark() {
-    // A vertex keeps 11 values of its own. Eight marker inputs, a label offset for each row, and
-    // eight shade inputs fill a row of 32 exactly, and a bearing is one too many.
-    let marker = latkit::Marker::Wgsl {
-        source: "fn marker(f: MarkerFragment) -> MarkerColor { return MarkerColor(f.color, 0.0); }".into(),
-        inputs: vec![field("x"); 8],
-    };
-    let shade = (0..8).fold(latkit::Shade::new("fn shade(f: ShadeFragment) -> vec4f { return f.color; }"), |s, _| {
-        s.input(field("y"))
-    });
-    let full = Vertices::of("grid", "Bus")
-        .position(field("x"), field("y"))
-        .marker(marker)
-        .label(Label::new(field("name")).offset(field("x"), field("y")))
-        .shade(shade);
-    let fails = |v| failure(&Scene::new(Plane::default()).draw(v), &[data()]);
-    assert_eq!(fails(full.clone()), "", "a full row draws");
-    let over = fails(full.bearing(field("x")));
-    assert!(over.starts_with("marks[0]: its options keep 36 values for each row"), "{over}");
+fn brightness_requires_a_color_and_a_numeric_factor() {
+    let mark = |color| Scene::new(Plane::default()).draw(Vertices::of("grid", "Bus").color(color));
+    assert_eq!(failure(&mark(Expr::from(Color::WHITE).brightness(field("x"))), &[data()]), "");
+    assert!(failure(&mark(field("x").brightness(0.5)), &[data()]).starts_with("marks[0].color"));
+    assert!(
+        failure(&mark(Expr::from(Color::WHITE).brightness(field("name"))), &[data()]).starts_with("marks[0].color")
+    );
 }

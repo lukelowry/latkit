@@ -2,7 +2,7 @@
 // in its row's color and lit by the earth's daylight. Areas lie under anything drawn after them,
 // and where depth varies, under every pixel that blends: they test depth but do not write it. The
 // focus variant redraws the lit rows' triangles over everything, tinted toward the theme's focus
-// colors. The shaded variants call an application's `shade` for each pixel.
+// colors.
 
 import package::lib::types::{SELECTED, HOVERED};
 import package::lib::bind::{frame, mark};
@@ -11,14 +11,12 @@ import package::lib::triangles::{triangle_vertex, triangle_instances, corner_cli
 import package::lib::focus::focus_of;
 import package::lib::daylight::daylight;
 import package::lib::color::output;
-import package::lib::shade::shade_fragment;
 
 struct Varyings {
     @builtin(position) clip: vec4f,
     @location(0) color: vec4f,
-    @location(1) @interpolate(flat) row: u32,
     // The row's focus bits, which choose the focus draw's tint.
-    @location(2) @interpolate(flat) focus: u32,
+    @location(1) @interpolate(flat) focus: u32,
 }
 
 @vertex
@@ -31,7 +29,6 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         }
     }
     let c = triangle_vertex(instance, corner);
-    out.row = c.row;
     if !c.shown {
         out.clip = culled();
         return out;
@@ -42,26 +39,17 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     return out;
 }
 
-// The row's color at the pixel, shaded.
-fn colored(v: Varyings) -> vec4f {
-    var color = v.color;
-    @if(shaded) {
-        color = shade(shade_fragment(color, v.clip.xy, vec2f(0.0), v.row));
-    }
-    return color;
-}
-
 @if(!focused)
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
-    let color = colored(v);
+    let color = v.color;
     return output(vec4f(color.rgb * color.a, color.a));
 }
 
 @if(focused)
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
-    let color = colored(v);
+    let color = v.color;
     var rgb = color.rgb;
     let focus = v.focus;
     if (focus & SELECTED) != 0u {

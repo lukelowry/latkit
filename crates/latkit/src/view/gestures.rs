@@ -272,13 +272,15 @@ impl View {
     /// Records the pointer at `trigger`: channels reading the pointer evaluate again, and the
     /// pointer takes the hover back from the keys.
     fn follow_pointer(&mut self, trigger: Trigger) {
-        self.pointer = Some(trigger);
+        self.set_pointer(Some(trigger));
         self.gestures.keys.at = None;
+    }
+
+    fn set_pointer(&mut self, trigger: Option<Trigger>) {
+        self.pointer = trigger;
         for shown in &mut self.marks {
             shown.dirty_rows(shown.channels_reading(crate::expr::compile::Deps::POINTER), None);
         }
-        // A shade that reads the pointer draws again where it moved.
-        self.changed |= self.shades(|shading| shading.pointed);
     }
 
     /// Where the pointer last acted, the modifier keys held, and its device. The default once it
@@ -291,8 +293,7 @@ impl View {
     /// one being read back, and the hover clears unless the keys point at a row.
     fn left(&mut self) {
         let trigger = self.pointing();
-        self.pointer = None;
-        self.changed |= self.shades(|shading| shading.pointed);
+        self.set_pointer(None);
         if matches!(self.gestures.now, Gesture::Idle) {
             self.gestures.session += 1;
             self.probing.wanted = None;

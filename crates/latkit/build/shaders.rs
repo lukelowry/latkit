@@ -11,15 +11,11 @@
 //! into exactly the module it linked.
 //!
 //! For the browser, every entry point of every specialization pipelines use is translated to GLSL
-//! ES 3.00 here (see `src/gpu/glsl.rs`), so the page translates only what an application writes.
-//! The translations go in `OUT_DIR/shaders.bin` (see [`Store`]), which the browser build carries in
-//! its WebAssembly. The channel shader's evaluating entries are translated without their kernel,
-//! which the page writes in GLSL for each program and appends. The draw shaders' custom and shaded
-//! variants are translated with each hook they call left a declaration, which the hook the page
-//! translates defines (see `src/gpu/hooks.rs`). `HOOKS` holds the structs hooks read.
+//! ES 3.00 here. The translations go in `OUT_DIR/shaders.bin` (see [`Store`]). The browser
+//! links each row program’s generated kernel to its pretranslated evaluator.
 //!
 //! Local browser checks also request a manifest of reference GLSL programs. It contains the
-//! complete hook and kernel implementations the gate compiles in Chrome.
+//! complete kernel implementations the gate compiles in Chrome.
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
@@ -60,42 +56,20 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "draw::wipe", variants: &[("main", &[])] },
     Entry { module: "draw::rows", variants: &[("main", &[])] },
     Entry { module: "draw::fills", variants: &[("main", &[])] },
-    Entry {
-        module: "draw::points",
-        variants: &[
-            ("main", &[]),
-            ("focus", &["focused"]),
-            ("custom", &["custom"]),
-            ("custom_focus", &["custom", "focused"]),
-            ("shaded", &["shaded"]),
-            ("shaded_focus", &["shaded", "focused"]),
-            ("custom_shaded", &["custom", "shaded"]),
-            ("custom_shaded_focus", &["custom", "shaded", "focused"]),
-        ],
-    },
+    Entry { module: "draw::points", variants: &[("main", &[]), ("focus", &["focused"])] },
     // Only strokes join their segments, so only they read the points beside each one.
     Entry {
         module: "draw::strokes",
         variants: &[
             ("main", &["joined"]),
             ("focus", &["focused", "joined"]),
-            ("shaded", &["shaded", "joined"]),
-            ("shaded_focus", &["shaded", "focused", "joined"]),
             // The passes that draw a slate of rows.
             ("top", &["top", "joined"]),
             ("cover", &["cover", "joined"]),
             ("second", &["second", "joined"]),
         ],
     },
-    Entry {
-        module: "draw::areas",
-        variants: &[
-            ("main", &[]),
-            ("focus", &["focused"]),
-            ("shaded", &["shaded"]),
-            ("shaded_focus", &["shaded", "focused"]),
-        ],
-    },
+    Entry { module: "draw::areas", variants: &[("main", &[]), ("focus", &["focused"])] },
     Entry { module: "draw::glyphs", variants: &[("main", &[])] },
     Entry { module: "raster::metadata", variants: &[("main", &[])] },
     Entry { module: "raster::claims", variants: &[("main", &[])] },
@@ -104,14 +78,6 @@ const ENTRIES: &[Entry] = &[
     Entry { module: "draw::overlay", variants: &[("main", &[])] },
     Entry { module: "raster::compose", variants: &[("main", &[])] },
     Entry { module: "raster::fields", variants: &[("main", &[]), ("columns", &["columns"])] },
-];
-
-/// The hooks a variant calls, by the feature that calls each: the function's name and a
-/// placeholder definition, appended to validate and translate the variant. The browser's copy
-/// keeps each hook a declaration, which the application's hook defines.
-const HOOKS: [(&str, &str, &str); 2] = [
-    ("custom", "marker", "fn marker(f: MarkerFragment) -> MarkerColor { return MarkerColor(f.color, 0.0); }"),
-    ("shaded", "shade", "fn shade(f: ShadeFragment) -> vec4f { return f.color; }"),
 ];
 
 /// The channel shader's entry points that run a mark's kernel.
@@ -142,6 +108,7 @@ const KERNEL_CALLS: &[&str] = &[
     "k_scale",
     "k_domain",
     "k_color",
+    "k_brightness",
     "k_ordered",
     "k_fallback",
     "k_load",
@@ -176,7 +143,7 @@ fn k_run(row: u32, start: u32, end: u32) -> Reduction {{
     if (k_mask() & 1u) != 0u {{ k_position(row, 0u, k_field(0u, row), k_field(1u, row)); }}
     let x = k_number(k_field(2u, row).x) + k_constant_float(start);
     let scaled = k_scale(x, k_domain(0u), vec2f(2.0, 12.0));
-    let color = k_color(k_code(1u) & 0xffffu, 2u, scaled, k_domain(4u));
+    let color = k_brightness(k_color(k_code(1u) & 0xffffu, 2u, scaled, k_domain(4u)), x);
     let shown = select(k_constant(3u), k_viewed(5u, row), k_missing_bits(k_theme(2u)));
     k_store(row, 4u, k_fallback(k_bits(scaled), 7u));
     k_store(row, 5u, color ^ shown ^ k_elapsed());
@@ -223,14 +190,6 @@ pub(crate) fn generate() {
     mirror_consts(&types_module, &mut rust);
     mirror_structs(&types_module, &mut rust);
 
-    let hooks = link(&root, "lib::hooks", &[], true);
-    validate("lib::hooks", &hooks);
-    writeln!(
-        rust,
-        "/// The structs an application's hooks read: `lib/hooks.wesl`.\npub(crate) const HOOKS: &str = {hooks:?};\n"
-    )
-    .unwrap();
-
     let bind = link(&root, "lib::bind", &[], true);
     let (bind_module, _) = validate("lib::bind", &bind);
     for (group, name) in [(0, "VIEW_GROUP"), (1, "MARK_GROUP")] {
@@ -256,16 +215,7 @@ pub(crate) fn generate() {
     for entry in ENTRIES {
         for &(variant, features) in entry.variants {
             let source = link(&root, entry.module, features, false);
-            // A variant calling hooks lacks the application's, so validation appends placeholders.
-            let hooks: Vec<(&str, &str)> = HOOKS
-                .iter()
-                .filter(|(feature, ..)| features.contains(feature))
-                .map(|&(_, name, stub)| (name, stub))
-                .collect();
-            let called: Vec<&str> = hooks.iter().map(|(name, _)| *name).collect();
-            let stubs = hooks.iter().map(|(_, stub)| *stub).collect::<Vec<_>>().join("\n");
-            let checked = if hooks.is_empty() { source.clone() } else { format!("{source}\n{stubs}") };
-            let (module, info) = validate(&format!("{}.{variant}", entry.module), &checked);
+            let (module, info) = validate(&format!("{}.{variant}", entry.module), &source);
             check_shared(&module, &bind_module, entry.module);
             check_targets(&module, entry.module);
             check_brace_bools(&module, &info, entry.module);
@@ -282,8 +232,6 @@ pub(crate) fn generate() {
                 constants: &constants,
                 module: &module,
                 types: &types_module,
-                hooks: &called,
-                stubs: &stubs,
             };
             let declarations = shader.specializations(&mut output);
             let label = format!("latkit {}.{variant}", entry.module);
@@ -401,9 +349,6 @@ struct Specializing<'a> {
     constants: &'a [Constant<'a>],
     module: &'a naga::Module,
     types: &'a naga::Module,
-    /// The hooks it calls, which the application defines, and their placeholders.
-    hooks: &'a [&'a str],
-    stubs: &'a str,
 }
 
 enum ShaderOutput {
@@ -471,12 +416,7 @@ impl Specializing<'_> {
                     if self.shader == "raster::state" {
                         continue;
                     }
-                    let source = if self.hooks.is_empty() {
-                        prune(&specialized)
-                    } else {
-                        validate(self.name, &format!("{specialized}\n{}", self.stubs));
-                        specialized
-                    };
+                    let source = prune(&specialized);
                     let refs = pieces.add(&source);
                     specializations.push(format!("Specialization {{ values: &{numbers:?}, pieces: &{refs:?} }}"));
                 }
@@ -501,15 +441,8 @@ impl Specializing<'_> {
                             });
                         }
                     } else {
-                        let source =
-                            if self.hooks.is_empty() { specialized } else { format!("{specialized}\n{}", self.stubs) };
-                        browser.translate(&label, &prune(&source), |store, entry, glsl| {
-                            if self.hooks.is_empty() {
-                                store.add(&key(entry), glsl);
-                            } else {
-                                store.add(&key(entry), &hooked(glsl, entry, self.hooks));
-                            }
-                        });
+                        browser
+                            .translate(&label, &prune(&specialized), |store, entry, glsl| store.add(&key(entry), glsl));
                     }
                 }
             }
@@ -560,23 +493,6 @@ fn template(glsl: &str) -> String {
     }
     assert!(glsl.contains("struct Reduction {"), "translation renamed Reduction, which kernels return");
     declared(glsl, &["k_load_words", "k_channels", "k_run", "k_output"])
-}
-
-/// The GLSL of a draw entry translated with placeholder `hooks` (see [`HOOKS`]), with each hook
-/// left a declaration, which the hook a page appends defines. A vertex entry calls none. Asserts
-/// that translation kept the names of the hooks and of the structs they read.
-fn hooked(glsl: &str, entry: &str, hooks: &[&str]) -> String {
-    if entry == "vertex" {
-        return glsl.to_owned();
-    }
-    for hook in hooks {
-        assert!(defines(glsl, hook), "translation renamed {hook}, which an application defines:\n{glsl}");
-        let structs: &[&str] = if *hook == "marker" { &["MarkerFragment", "MarkerColor"] } else { &["ShadeFragment"] };
-        for name in structs {
-            assert!(glsl.contains(&format!("struct {name} {{")), "translation renamed {name}, which hooks read");
-        }
-    }
-    declared(glsl, hooks)
 }
 
 /// `glsl` with the top-level functions named `written` left as declarations, which GLSL appended

@@ -13,14 +13,11 @@
 //! browser refuses to build is never created: each view that needs it reports why.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
-use std::task::{Context, Poll, Waker};
+use std::task::Waker;
 
 use super::Shared;
-use super::hooks::{Hook, Hooks};
 use super::shaders::{Binding, MARK_GROUP, PATH_ENDS, Shader, VIEW_GROUP};
 use super::work::{Count, Counters};
 use crate::view::DEPTH;
@@ -89,41 +86,6 @@ impl Projection {
             Self::Mercator => PROJECTION_MERCATOR,
             Self::Globe => PROJECTION_GLOBE,
             Self::Dynamic => PROJECTION_DYNAMIC,
-        }
-    }
-}
-
-/// A pending answer from an error scope, resolving to its error if any. It is `Send` natively, and
-/// stays on the page's single thread in browsers.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
-#[cfg(target_arch = "wasm32")]
-pub(crate) type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
-
-/// A pipeline drawing a mark's hooks, compiled the first time a view draws it, with the check of
-/// their WGSL until it answers, and the failure of a hook that does not compile.
-struct Hooked {
-    pipeline: Option<wgpu::RenderPipeline>,
-    check: Option<Check>,
-    failed: Option<Error>,
-}
-
-/// What completes a shader's module: nothing, a program's kernel, or a mark's hooks.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Appended {
-    None,
-    Kernel(Arc<str>),
-    Hooks(Hooks),
-}
-
-impl Appended {
-    /// Its WGSL, which natively follows the shader's, or replaces the kernel's declarations.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn wgsl(&self) -> String {
-        match self {
-            Appended::None => String::new(),
-            Appended::Kernel(kernel) => kernel.to_string(),
-            Appended::Hooks(hooks) => hooks.wgsl(),
         }
     }
 }
@@ -300,9 +262,9 @@ impl Variant {
     /// places its own segments.
     #[must_use]
     pub(crate) fn path(mut self, path: u32) -> Variant {
-        use Shader::{Strokes, StrokesFocus, StrokesShaded, StrokesShadedFocus};
+        use Shader::{Strokes, StrokesFocus};
         if self.reads_constant("PATH") {
-            let drawn = matches!(self.shader, Strokes | StrokesFocus | StrokesShaded | StrokesShadedFocus);
+            let drawn = matches!(self.shader, Strokes | StrokesFocus);
             let stored =
                 matches!(self.shader, Shader::Probe | Shader::Metadata) && self.primitive == super::shaders::STROKES;
             self.path = if (drawn || stored) && path != super::shaders::PATH_TRACE { PATH_ENDS } else { path };
@@ -462,20 +424,15 @@ impl Specialized {
         }
     }
 
-    /// The module's WGSL, with `appended` after the shader's own: a mark's hooks, or for the channel
-    /// shader, a kernel replacing the declarations it writes.
+    /// Specializes the built-in shader and, for state evaluation, installs its row kernel.
     #[cfg(not(target_arch = "wasm32"))]
     fn wgsl(&self, appended: &str) -> String {
-        let mut wgsl = self.shader.source().wgsl(|name| self.value(name));
+        let source = self.shader.source().wgsl(|name| self.value(name));
         if appended.is_empty() {
-            return wgsl;
+            source
+        } else {
+            super::specialize::portable(&super::specialize::evaluator(&source, appended))
         }
-        if self.shader == Shader::State {
-            return super::specialize::portable(&super::specialize::evaluator(&wgsl, appended));
-        }
-        wgsl.push('\n');
-        wgsl.push_str(appended);
-        super::specialize::portable(&wgsl)
     }
 
     /// The key of its entry point `entry`'s GLSL in the browser's store. A kernel's entries are
@@ -490,12 +447,10 @@ impl Specialized {
     }
 }
 
-/// A pipeline requested ahead of use: a variant of a latkit shader, that variant completed by a
-/// mark's hooks, or the channel shader completed by a program's kernel.
+/// A built-in pipeline or a state evaluation pipeline for a row program.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Asked {
     Shader(Variant),
-    Hooked(Hooks, Variant),
     Kernel(Arc<str>, Variant),
 }
 
@@ -504,17 +459,14 @@ impl Asked {
     pub(crate) fn size(&self) -> usize {
         match self {
             Asked::Shader(variant) => variant.shader.source().size(),
-            Asked::Hooked(hooks, variant) => variant.shader.source().size() + hooks.size(),
             Asked::Kernel(source, variant) => variant.shader.source().size() + source.len(),
         }
     }
 
-    /// A label naming exactly this pipeline: its variant's, and a stamp of the hooks or kernel that
-    /// complete it.
+    /// A label identifying the variant and any row kernel.
     pub(crate) fn label(&self) -> String {
         match self {
             Asked::Shader(variant) => variant.label(),
-            Asked::Hooked(hooks, variant) => format!("{} hooks {:016x}", variant.label(), hooks.stamp()),
             Asked::Kernel(source, variant) => {
                 format!("{} kernel {:016x}", variant.label(), crate::stamp::stamp_of(source))
             }
@@ -570,21 +522,12 @@ pub(crate) struct Pipelines {
     pass_layouts: HashMap<Vec<wgpu::BindGroupLayoutEntry>, wgpu::BindGroupLayout>,
     /// Each specialization's module natively, with what completes it, parsed once.
     #[cfg(not(target_arch = "wasm32"))]
-    modules: HashMap<(Appended, Specialized), Modules>,
-    /// Each stage's module in the browser: the specialization's entry point, with what completes
-    /// it. A vertex stage calls no hook, so the pipelines of every mark's hooks share it.
+    modules: HashMap<(Option<Arc<str>>, Specialized), Modules>,
+    /// Each compiled browser stage is shared across target formats and depth modes.
     #[cfg(target_arch = "wasm32")]
-    stages: HashMap<(Appended, Specialized, &'static str), wgpu::ShaderModule>,
-    /// Each hook the page translated, by kind and WGSL: the GLSL it appends, or why it does not
-    /// translate. `None` while it translates.
-    #[cfg(target_arch = "wasm32")]
-    translations: HashMap<(Hook, Arc<str>), Option<HookGlsl>>,
-    /// Hooked pipelines waiting for their hooks' translation, at their urgency.
-    #[cfg(target_arch = "wasm32")]
-    translating: Vec<(Urgency, Asked)>,
+    stages: HashMap<(Option<Arc<str>>, Specialized, &'static str), wgpu::ShaderModule>,
     kernels: HashMap<(Arc<str>, Variant), wgpu::RenderPipeline>,
     render: HashMap<Variant, wgpu::RenderPipeline>,
-    hooked: HashMap<(Hooks, Variant), Hooked>,
     /// Pipelines requested ahead by views, shots, and the GPU, each with its compile state.
     asked: HashMap<Asked, Arc<Ahead>>,
     /// Requested pipelines waiting to start compiling: most urgent first, and largest first within
@@ -622,18 +565,9 @@ fn topology(shader: Shader) -> wgpu::PrimitiveTopology {
     }
 }
 
-/// Whether `shader` draws the rows of points or strokes, with or without hooks. Where depth varies,
-/// their opaque pixels draw first.
+/// Whether the primitive draws its opaque pixels first when depth varies.
 fn layered(shader: Shader) -> bool {
-    matches!(
-        shader,
-        Shader::Points
-            | Shader::PointsCustom
-            | Shader::PointsShaded
-            | Shader::PointsCustomShaded
-            | Shader::Strokes
-            | Shader::StrokesShaded
-    )
+    matches!(shader, Shader::Points | Shader::Strokes)
 }
 
 /// Whether `shader` draws the opaque pixels of points or strokes, which where depth varies draw
@@ -655,7 +589,7 @@ fn depth(shader: Shader, draw: Draw) -> wgpu::DepthStencilState {
         }
         shader if layered(shader) && draw != Draw::Rows => wgpu::CompareFunction::GreaterEqual,
         shader if layered(shader) => wgpu::CompareFunction::Greater,
-        Shader::Areas | Shader::AreasShaded => wgpu::CompareFunction::Greater,
+        Shader::Areas => wgpu::CompareFunction::Greater,
         _ => wgpu::CompareFunction::GreaterEqual,
     };
     wgpu::DepthStencilState {
@@ -690,13 +624,8 @@ impl Pipelines {
             modules: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             stages: HashMap::new(),
-            #[cfg(target_arch = "wasm32")]
-            translations: HashMap::new(),
-            #[cfg(target_arch = "wasm32")]
-            translating: Vec::new(),
             kernels: HashMap::new(),
             render: HashMap::new(),
-            hooked: HashMap::new(),
             asked: HashMap::new(),
             queue: Vec::new(),
             #[cfg(target_arch = "wasm32")]
@@ -816,24 +745,6 @@ impl Pipelines {
             }
             let (_, need) = self.queue.remove(0);
             let ahead = self.asked[&need].clone();
-            // A mark's hooks translate first, which can take a task or more.
-            #[cfg(target_arch = "wasm32")]
-            if let Asked::Hooked(hooks, _) = &need {
-                match self.translation(hooks) {
-                    Some(Ok(())) => {}
-                    Some(Err(message)) => {
-                        if ahead.refused.set(message).is_ok() {
-                            self.refusals.fetch_add(1, Ordering::AcqRel);
-                        }
-                        ahead.land(&self.landed);
-                        continue;
-                    }
-                    None => {
-                        self.translating.push((urgency, need));
-                        continue;
-                    }
-                }
-            }
             #[cfg(target_arch = "wasm32")]
             {
                 self.started.push((urgency, ahead.clone()));
@@ -898,10 +809,9 @@ impl Pipelines {
         self.refusals.load(Ordering::Acquire) > 0
     }
 
-    /// The error of the first of latkit's own `needs` the browser refused to build, whenever it
-    /// refused, if it refused any. Hooks it refused are their mark's failure instead.
+    /// The first requested pipeline the browser refused to build.
     pub(crate) fn refused(&self, needs: &[Asked]) -> Option<Error> {
-        needs.iter().filter(|need| matches!(need, Asked::Shader(_) | Asked::Kernel(..))).find_map(|need| {
+        needs.iter().find_map(|need| {
             let message = self.asked.get(need)?.refused()?;
             Some(Error::Unsupported(format!("the browser can't build the pipeline {}: {message}", need.label()).into()))
         })
@@ -924,9 +834,6 @@ impl Pipelines {
         match need {
             Asked::Shader(variant) => {
                 self.render(device, *variant);
-            }
-            Asked::Hooked(hooks, variant) => {
-                self.hooked(device, hooks, *variant);
             }
             Asked::Kernel(source, variant) => {
                 self.kernel(device, source, *variant);
@@ -962,12 +869,12 @@ impl Pipelines {
     /// Parse each specialization once, with what completes it, then share its individual stages
     /// across pipeline targets and depth modes.
     #[cfg(not(target_arch = "wasm32"))]
-    fn program(&mut self, device: &wgpu::Device, variant: Variant, appended: &Appended) -> Program {
+    fn program(&mut self, device: &wgpu::Device, variant: Variant, appended: Option<&Arc<str>>) -> Program {
         let specialized = variant.specialized();
         let modules = self
             .modules
-            .entry((appended.clone(), specialized))
-            .or_insert_with(|| Modules::new(specialized.wgsl(&appended.wgsl())));
+            .entry((appended.cloned(), specialized))
+            .or_insert_with(|| Modules::new(specialized.wgsl(appended.map_or("", |s| s.as_ref()))));
         let label = specialized.shader.source().label;
         Program {
             vertex: modules.entry(device, label, "vertex"),
@@ -975,24 +882,17 @@ impl Pipelines {
         }
     }
 
-    /// In the browser, each stage is GLSL translated ahead of time and passed to the WebGL2 device
-    /// as is: latkit's shaders by the build, the channel shader's kernel entries completed by a
-    /// program's kernel, and the draw shaders' entries completed by a mark's hooks, which the page
-    /// translates. Stages are shared across pipeline targets and depth modes.
+    /// Shares pretranslated stages across targets and depth modes.
     #[cfg(target_arch = "wasm32")]
     #[allow(unsafe_code, reason = "wgpu passes shader modules through unchecked")]
-    fn program(&mut self, device: &wgpu::Device, variant: Variant, appended: &Appended) -> Program {
+    fn program(&mut self, device: &wgpu::Device, variant: Variant, appended: Option<&Arc<str>>) -> Program {
         let specialized = variant.specialized();
         let mut stage = |entry: &'static str| {
-            let appended = match appended {
-                Appended::Hooks(_) if entry == "vertex" => Appended::None,
-                other => other.clone(),
-            };
-            let key = (appended, specialized, entry);
+            let key = (if entry == "vertex" { None } else { appended.cloned() }, specialized, entry);
             if let Some(module) = self.stages.get(&key) {
                 return module.clone();
             }
-            let glsl = self.glsl(specialized, &key.0, entry);
+            let glsl = Self::glsl(specialized, key.0.as_ref(), entry);
             let label = specialized.shader.source().label;
             // SAFETY: the GLSL is ES 3.00 that the WebGL2 device validates itself when it links it.
             let module = unsafe {
@@ -1012,89 +912,20 @@ impl Pipelines {
         Program { vertex: stage("vertex"), fragment: stage(variant.fragment()) }
     }
 
-    /// The GLSL of `specialized`'s entry `entry`, completed by `appended`: a kernel, or a mark's
-    /// translated hooks. One the build did not translate is a shader that fails to compile, saying
-    /// so, so the browser refuses its pipeline and the views that need it report why, rather than
-    /// the page stopping.
+    /// Loads the stored entry and links its row kernel when needed.
     #[cfg(target_arch = "wasm32")]
-    fn glsl(&self, specialized: Specialized, appended: &Appended, entry: &str) -> String {
+    fn glsl(specialized: Specialized, appended: Option<&Arc<str>>, entry: &str) -> String {
         let stored = |key: String| {
             super::store::text(&key)
                 .unwrap_or_else(|| format!("#version 300 es\n#error latkit's build translated no shader for {key}\n"))
         };
         match appended {
-            Appended::Kernel(kernel) if specialized.shader == Shader::State && entry != "vertex" => {
+            Some(kernel) if specialized.shader == Shader::State && entry != "vertex" => {
                 let rows = super::kernel::glsl_row_words(kernel).expect("a GLSL kernel names its registers");
                 super::kernel::linked(&stored(specialized.key(entry, Some(rows))), kernel)
             }
-            Appended::Hooks(hooks) => {
-                let translated = hooks.each().filter_map(|(hook, source)| {
-                    self.translations.get(&(hook, source.clone()))?.as_ref()?.as_ref().ok().map(String::as_str)
-                });
-                super::kernel::linked(&stored(specialized.key(entry, None)), &translated.collect::<Vec<_>>().join("\n"))
-            }
             _ => stored(specialized.key(entry, None)),
         }
-    }
-
-    /// Whether `hooks` translated: `Ok` once every one did, or the first that did not and why, and
-    /// `None` while any translates. The first call for a hook starts its translation.
-    #[cfg(target_arch = "wasm32")]
-    fn translation(&mut self, hooks: &Hooks) -> Option<std::result::Result<(), String>> {
-        let mut translating = false;
-        for (hook, source) in hooks.each() {
-            let key = (hook, source.clone());
-            if !self.translations.contains_key(&key) {
-                self.translate(key.clone());
-            }
-            match self.translations.get(&key).cloned().flatten() {
-                Some(Ok(_)) => {}
-                Some(Err(message)) => return Some(Err(message)),
-                None => translating = true,
-            }
-        }
-        (!translating).then_some(Ok(()))
-    }
-
-    /// Translates hook `key` alone, in the page with the `wgsl` feature, else with the page's
-    /// translator, which answers in a later task.
-    #[cfg(target_arch = "wasm32")]
-    fn translate(&mut self, key: (Hook, Arc<str>)) {
-        let module = key.0.module(&key.1);
-        #[cfg(feature = "wgsl")]
-        {
-            let translated = translate(&module).and_then(|entries| hook_glsl(&entries));
-            self.translations.insert(key, Some(translated));
-        }
-        #[cfg(not(feature = "wgsl"))]
-        {
-            self.translations.insert(key.clone(), None);
-            let pending = crate::host::translate(&module);
-            let weak = self.gpu.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let answer = pending.await;
-                let Some(shared) = weak.upgrade() else { return };
-                let gpu = crate::Gpu(shared);
-                let mut inner = gpu.0.lock();
-                let result = answer
-                    .map_err(|error| error.to_string())
-                    .and_then(|json| parse(&json))
-                    .and_then(|entries| hook_glsl(&entries));
-                inner.pipelines.translated(key, result);
-            });
-        }
-    }
-
-    /// Keeps a hook's translation, and queues again the pipelines that waited for one.
-    #[cfg(all(target_arch = "wasm32", not(feature = "wgsl")))]
-    fn translated(&mut self, key: (Hook, Arc<str>), result: HookGlsl) {
-        self.translations.insert(key, Some(result));
-        let waited = std::mem::take(&mut self.translating);
-        self.queue.extend(waited);
-        crate::order::by_key(&mut self.queue, |(urgency, need)| {
-            crate::order::pair(*urgency as u32, !(need.size().min(u32::MAX as usize) as u32))
-        });
-        self.schedule();
     }
 
     /// A program-specific raster pipeline. Values remain in resources, so only a change to
@@ -1111,7 +942,7 @@ impl Pipelines {
         }
         let need = Asked::Kernel(source.clone(), variant);
         self.count(&need);
-        let module = self.program(device, variant, &Appended::Kernel(source.clone()));
+        let module = self.program(device, variant, Some(source));
         let pipeline = self.pipeline(device, variant, &module, &need.label());
         self.kernels.insert(key, pipeline.clone());
         pipeline
@@ -1136,80 +967,6 @@ impl Pipelines {
         })
     }
 
-    /// The pipeline that draws `variant` completed by `hooks`. `None` once a hook failed to
-    /// compile, which [`hooks_failure`](Pipelines::hooks_failure) then tells. Natively the device
-    /// answers at once, and in a browser the compile ahead of use does, so a broken hook never draws.
-    pub(crate) fn hooked(
-        &mut self,
-        device: &wgpu::Device,
-        hooks: &Hooks,
-        variant: Variant,
-    ) -> Option<wgpu::RenderPipeline> {
-        let key = (hooks.clone(), variant);
-        if let Some(hooked) = self.hooked.get(&key) {
-            return hooked.pipeline.clone().filter(|_| hooked.failed.is_none());
-        }
-        let need = Asked::Hooked(hooks.clone(), variant);
-        let label = need.label();
-        if let Some(message) = self.asked.get(&need).and_then(|ahead| ahead.refused()) {
-            let failed = Some(self.blamed(hooks).failure(message));
-            self.hooked.insert(key, Hooked { pipeline: None, check: None, failed });
-            return None;
-        }
-        // Natively each hook is checked alone first, so a failure names the hook that fails.
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(failed) = hooks.each().find_map(|(hook, source)| checked(hook, source).err()) {
-            self.hooked.insert(key, Hooked { pipeline: None, check: None, failed: Some(failed) });
-            return None;
-        }
-        self.count(&need);
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let module = self.program(device, variant, &Appended::Hooks(hooks.clone()));
-        let pipeline = self.pipeline(device, variant, &module, &label);
-        let mut check: Check = Box::pin(scope.pop());
-        let mut hooked = Hooked { pipeline: Some(pipeline), check: None, failed: None };
-        match check.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(error) => hooked.failed = error.map(|error| self.blamed(hooks).failure(&error.to_string())),
-            Poll::Pending => hooked.check = Some(check),
-        }
-        let drawn = hooked.pipeline.clone().filter(|_| hooked.failed.is_none());
-        self.hooked.insert(key, hooked);
-        drawn
-    }
-
-    /// The hook a failure of `hooks` is told for: one whose translation failed, else the last.
-    #[cfg_attr(
-        not(target_arch = "wasm32"),
-        expect(clippy::unused_self, reason = "natively each hook is checked alone before its pipeline")
-    )]
-    fn blamed(&self, hooks: &Hooks) -> Hook {
-        #[cfg(target_arch = "wasm32")]
-        if let Some((hook, _)) = hooks
-            .each()
-            .find(|(hook, source)| matches!(self.translations.get(&(*hook, (*source).clone())), Some(Some(Err(_)))))
-        {
-            return hook;
-        }
-        hooks.last()
-    }
-
-    /// Hears the checks of hooked pipelines still waiting for the device's answer.
-    pub(crate) fn check_hooked(&mut self) {
-        let mut context = Context::from_waker(Waker::noop());
-        for ((hooks, _), hooked) in &mut self.hooked {
-            let Some(check) = &mut hooked.check else { continue };
-            if let Poll::Ready(error) = check.as_mut().poll(&mut context) {
-                hooked.check = None;
-                hooked.failed = error.map(|error| hooks.last().failure(&error.to_string()));
-            }
-        }
-    }
-
-    /// Why one of `hooks` does not compile, if one does not.
-    pub(crate) fn hooks_failure(&self, hooks: &Hooks) -> Option<&Error> {
-        self.hooked.iter().filter(|((of, _), _)| of == hooks).find_map(|(_, hooked)| hooked.failed.as_ref())
-    }
-
     /// The render pipeline `variant` names.
     pub(crate) fn render(&mut self, device: &wgpu::Device, variant: Variant) -> wgpu::RenderPipeline {
         if let Some(pipeline) = self.render.get(&variant) {
@@ -1217,7 +974,7 @@ impl Pipelines {
         }
         let need = Asked::Shader(variant);
         self.count(&need);
-        let module = self.program(device, variant, &Appended::None);
+        let module = self.program(device, variant, None);
         let pipeline = self.pipeline(device, variant, &module, &need.label());
         self.render.insert(variant, pipeline.clone());
         pipeline
@@ -1298,58 +1055,6 @@ struct Program {
     fragment: wgpu::ShaderModule,
 }
 
-/// A module translated to GLSL: each entry point's, by name.
-#[cfg(target_arch = "wasm32")]
-type Translated = HashMap<String, String>;
-
-/// A module's translation, or why it does not translate.
-#[cfg(target_arch = "wasm32")]
-type Translation = std::result::Result<Translated, String>;
-
-/// The GLSL a hook appends to the shaders it completes, or why it does not translate.
-#[cfg(target_arch = "wasm32")]
-type HookGlsl = std::result::Result<String, String>;
-
-/// What a hook's translated module appends to the shaders it completes (see [`super::hooks`]).
-#[cfg(target_arch = "wasm32")]
-fn hook_glsl(entries: &Translated) -> HookGlsl {
-    super::hooks::appended(entries.get("hook").ok_or("the translator left out the hook's entry")?)
-}
-
-/// Natively, whether `source` compiles as `hook` alone, in the module its translation reads.
-#[cfg(not(target_arch = "wasm32"))]
-fn checked(hook: Hook, source: &str) -> std::result::Result<(), Error> {
-    let module = hook.module(source);
-    let parsed = naga::front::wgsl::parse_str(&module).map_err(|error| hook.failure(&error.emit_to_string(&module)))?;
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&parsed)
-        .map_err(|error| hook.failure(&error.emit_to_string(&module)))?;
-    Ok(())
-}
-
-/// Translates a module's `wgsl` in the page, with the `wgsl` feature.
-#[cfg(all(target_arch = "wasm32", feature = "wgsl"))]
-fn translate(wgsl: &str) -> Translation {
-    let module = naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
-    module
-        .entry_points
-        .iter()
-        .map(|point| Ok((point.name.clone(), super::glsl::translate(&module, &point.name)?)))
-        .collect()
-}
-
-/// Reads the translator's answer: a JSON object of each entry point's GLSL, or of the `error` that
-/// stopped the translation.
-#[cfg(all(target_arch = "wasm32", not(feature = "wgsl")))]
-fn parse(json: &str) -> Translation {
-    let mut entries: Translated =
-        serde_json::from_str(json).map_err(|error| format!("the translator's answer is not JSON: {error}"))?;
-    match entries.remove("error") {
-        Some(error) => Err(error),
-        None => Ok(entries),
-    }
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 enum Source {
     Parsed(Box<naga::Module>),
@@ -1414,14 +1119,6 @@ mod tests {
         ];
         let labels: HashSet<String> = variants.iter().map(|&variant| Asked::Shader(variant).label()).collect();
         assert_eq!(labels.len(), variants.len(), "variants that differ have labels that differ: {labels:?}");
-        let hooked = |source: &str| {
-            let hooks = Hooks { marker: Some(Arc::from(source)), shade: None };
-            Asked::Hooked(hooks, variants[0]).label()
-        };
-        let shaded = Asked::Hooked(Hooks { marker: None, shade: Some(Arc::from("a")) }, variants[0]).label();
-        assert_ne!(hooked("a"), hooked("b"), "hooks differ by their WGSL");
-        assert_ne!(hooked("a"), shaded, "and by the hook they define");
-        assert!(!labels.contains(&hooked("a")), "and from the shader they complete");
     }
 
     #[test]

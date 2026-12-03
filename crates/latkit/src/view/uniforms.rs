@@ -344,9 +344,6 @@ pub(crate) fn mark(
         mark.markers = described(&drawing.stroke_markers);
         [mark.blend_from, mark.blend_to] = drawing.blend;
         drawn_as(&mut mark, &drawing.markers, scene, projected);
-        if let Some(shading) = &drawing.shade {
-            mark.shade_inputs = shading.inputs | shading.input << 8;
-        }
         mark.geometry = drawing.geometry;
         mark.lane = drawing.lane;
         if shown.transition.is_some() {

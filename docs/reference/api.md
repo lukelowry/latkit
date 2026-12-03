@@ -18,7 +18,7 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; wgsl?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
+`function load(options?: { wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
 
 Loads WebAssembly once per page and requests a WebGL2 device if a browser canvas is available.
 Concurrent calls share the load. Later calls can omit options or repeat the original values.
@@ -46,12 +46,6 @@ await load({ signal: AbortSignal.timeout(10_000) });
 : The URL of this version's `latkit/jobs` asset, the WebAssembly that does the work views and
   datasets hand to workers, or that asset compiled. A page loads it the first time it has
   such work. Defaults to the bundled asset.
-
-{#load-wgsl .member}
-**`wgsl`**`?: string | URL | WebAssembly.Module` [¶](#load-wgsl){.headerlink}
-: The URL of this version's `latkit/wgsl` asset, the WebAssembly that translates custom
-  markers' WGSL, or that asset compiled. A page loads it the first time it draws a custom
-  marker. Defaults to the bundled asset.
 
 {#load-worker .member}
 **`worker`**`?: string | URL | (() => Worker)` [¶](#load-worker){.headerlink}
@@ -1218,6 +1212,10 @@ a conditional that chooses between colors.
 {#expr-pow .member}
 **`pow`**`(other:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-pow){.headerlink}
 : This value raised to the power `other`.
+
+{#expr-brightness .member}
+**`brightness`**`(factor:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-brightness){.headerlink}
+: Multiplies this color's sRGB channels by the factor, clamping them and preserving alpha.
 
 {#expr-min .member}
 **`min`**`(other:` [`ExprInput`](#exprinput)`): Expr` [¶](#expr-min){.headerlink}

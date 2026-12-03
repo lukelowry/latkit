@@ -3869,7 +3869,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1507328
    },
    "data": {
     "uploaded": 0,
@@ -3886,12 +3886,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 2031616
+    "heap": 1966080
    },
    "load": {
     "uploaded": 208000,
     "uploads": 26,
-    "written": 44768,
+    "written": 71152,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -3899,11 +3899,11 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 34,
+    "pipelines": 35,
     "late": 0,
-    "destroyed": 180368,
+    "destroyed": 213136,
     "resident": 868352,
-    "heap": 3407872
+    "heap": 3538944
    }
   }
  },
@@ -4340,7 +4340,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1507328
    },
    "data": {
     "uploaded": 0,
@@ -4357,12 +4357,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1638400
+    "heap": 1572864
    },
    "load": {
     "uploaded": 20800,
     "uploads": 26,
-    "written": 44768,
+    "written": 71152,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -4370,16 +4370,16 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 34,
+    "pipelines": 35,
     "late": 0,
-    "destroyed": 180368,
+    "destroyed": 213136,
     "resident": 108544,
-    "heap": 3145728
+    "heap": 3342336
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 318864,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4391,12 +4391,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3145728
+    "heap": 3342336
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 129328,
+    "written": 327728,
     "evaluated": 8000,
     "resolved": 0,
     "cleared": 0,
@@ -4408,12 +4408,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3145728
+    "heap": 3342336
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 8768,
+    "written": 10592,
     "evaluated": 200,
     "resolved": 0,
     "cleared": 0,
@@ -4421,16 +4421,16 @@
     "readbacks": 0,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 3,
+    "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3211264
+    "heap": 3342336
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6720,
+    "written": 16640,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4442,12 +4442,12 @@
     "late": 0,
     "destroyed": 144,
     "resident": 108544,
-    "heap": 3276800
+    "heap": 3407872
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6432,
+    "written": 16352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4459,12 +4459,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3276800
+    "heap": 3407872
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4476,12 +4476,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3276800
+    "heap": 3407872
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4493,12 +4493,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3276800
+    "heap": 3407872
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4510,12 +4510,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3276800
+    "heap": 3407872
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4527,12 +4527,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 43008,
-    "heap": 3276800
+    "heap": 3407872
    },
-   "pan custom alone": {
+   "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4544,7 +4544,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3276800
+    "heap": 3407872
    }
   },
   "100000": {
@@ -4563,7 +4563,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1507328
    },
    "data": {
     "uploaded": 0,
@@ -4580,12 +4580,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 6356992
+    "heap": 6291456
    },
    "load": {
     "uploaded": 2080000,
     "uploads": 130,
-    "written": 45696,
+    "written": 72080,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -4593,16 +4593,16 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 34,
+    "pipelines": 35,
     "late": 0,
-    "destroyed": 13811872,
+    "destroyed": 13844640,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 318864,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4614,12 +4614,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 129584,
+    "written": 327984,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4631,12 +4631,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 9328,
+    "written": 11152,
     "evaluated": 20000,
     "resolved": 0,
     "cleared": 0,
@@ -4644,16 +4644,16 @@
     "readbacks": 0,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 3,
+    "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6816,
+    "written": 16736,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4665,12 +4665,12 @@
     "late": 0,
     "destroyed": 192,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6432,
+    "written": 16352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4682,12 +4682,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4699,12 +4699,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4716,12 +4716,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4733,12 +4733,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6356992
+    "heap": 6291456
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4750,12 +4750,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 3440640,
-    "heap": 6356992
+    "heap": 6291456
    },
-   "pan custom alone": {
+   "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4767,7 +4767,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6356992
+    "heap": 6291456
    }
   },
   "1000000": {
@@ -4786,7 +4786,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1507328
    },
    "data": {
     "uploaded": 0,
@@ -4803,12 +4803,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 49676288
+    "heap": 49610752
    },
    "load": {
     "uploaded": 20800000,
     "uploads": 1274,
-    "written": 58208,
+    "written": 84592,
     "evaluated": 1000000,
     "resolved": 0,
     "cleared": 0,
@@ -4816,16 +4816,16 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 34,
+    "pipelines": 35,
     "late": 0,
-    "destroyed": 239255712,
+    "destroyed": 239288480,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 318864,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4837,12 +4837,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 129584,
+    "written": 327984,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4854,12 +4854,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 15104,
+    "written": 16928,
     "evaluated": 200000,
     "resolved": 0,
     "cleared": 0,
@@ -4867,16 +4867,16 @@
     "readbacks": 0,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 3,
+    "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6816,
+    "written": 16736,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4888,12 +4888,12 @@
     "late": 0,
     "destroyed": 192,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6432,
+    "written": 16352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4905,12 +4905,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4922,12 +4922,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4939,12 +4939,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4956,12 +4956,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49676288
+    "heap": 49610752
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4973,12 +4973,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 33718272,
-    "heap": 49676288
+    "heap": 49610752
    },
-   "pan custom alone": {
+   "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 79248,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4990,7 +4990,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49676288
+    "heap": 49610752
    }
   }
  },

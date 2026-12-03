@@ -280,6 +280,11 @@ fn k_missing_bits(x: u32) -> bool { return missing_bits(x); }
 fn k_scale(x: f32, d: vec2f, r: vec2f) -> f32 { return scale(x, d, r); }
 fn k_domain(at: u32) -> vec2f { return domain(at); }
 fn k_color(layer: u32, count: u32, x: f32, d: vec2f) -> u32 { return colormap(layer, count, x, d); }
+fn k_brightness(color: u32, factor: f32) -> u32 {
+    if color == MISSING_COLOR || missing(factor) { return MISSING_COLOR; }
+    let rgba = unpack4x8unorm(color);
+    return pack4x8unorm(vec4f(saturate(rgba.rgb * factor), rgba.a));
+}
 fn k_ordered(x: f32) -> u32 { return ordered(x); }
 fn k_fallback(x: u32, slot: u32) -> u32 { return fallback(x, slot); }
 fn k_load(row: u32, w: u32) -> u32 { return load(row, w); }

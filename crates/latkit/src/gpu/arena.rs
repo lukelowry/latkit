@@ -39,8 +39,10 @@
 //! Either way the budget is lowered to the pool's size, so a new device stays within it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 
@@ -48,9 +50,15 @@ use rustc_hash::{FxBuildHasher, FxHasher};
 
 use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Value, Values};
 use crate::expr::compile::Words;
-use crate::gpu::pipelines::Check;
 use crate::gpu::shaders::{MISSING, NONE, POINT_BITS};
 use crate::gpu::work::Queue;
+
+/// A pending answer from an error scope, resolving to its error if any. It is `Send` natively, and
+/// stays on the page's single thread in browsers.
+#[cfg(not(target_arch = "wasm32"))]
+type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
+#[cfg(target_arch = "wasm32")]
+type Check = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
 /// Words in a chunk, as a power of two. A chunk is also the largest block and the largest page.
 const CHUNK_BITS: u32 = 17;

@@ -109,6 +109,7 @@ pub(crate) enum Binary {
     Div,
     Rem,
     Pow,
+    Brightness,
     Min,
     Max,
     Lt,
@@ -280,6 +281,8 @@ impl Expr {
         max => Max,
         /// The value raised to `other`.
         pow => Pow,
+        /// Multiplies straight sRGB channels by the factor, clamped to `0..=1`, preserving alpha.
+        brightness => Brightness,
         /// Whether the value is less than `other`.
         lt => Lt,
         /// Whether the value is at most `other`.

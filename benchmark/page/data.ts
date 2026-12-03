@@ -73,9 +73,9 @@ export function weather(n: number): Write {
 }
 
 /** `n` points in the unit square, a fifth in each of the tables `Shape`, `Gauge`, `Pie`, `Icon`,
- * and `Custom`, each with values `v` and `w` from 0 to 1. */
+ * and `Symbol`, each with values `v` and `w` from 0 to 1. */
 export function markers(n: number): Write {
-  const tables = ['Shape', 'Gauge', 'Pie', 'Icon', 'Custom'];
+  const tables = ['Shape', 'Gauge', 'Pie', 'Icon', 'Symbol'];
   const count = Math.max(1, Math.round(n / tables.length));
   const next = congruential(7);
   const each = tables.map((table) => {

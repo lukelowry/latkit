@@ -15,7 +15,6 @@ mod markers;
 mod picks;
 mod render;
 mod scale;
-mod shade;
 mod shots;
 mod tiles;
 mod transitions;

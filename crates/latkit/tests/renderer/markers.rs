@@ -1,11 +1,9 @@
-//! Markers draw from their inputs: a gauge filled to its value, a pie's slices, an icon, a custom
-//! WGSL marker, and a status ring. A custom marker that fails to compile is listed as a failure of
-//! its mark, and not drawn.
+//! Markers draw gauges, pie slices, icons, and status rings from row inputs.
 
 use std::sync::Arc;
 
 use crate::common::{SIZE, at, camera, close, errors, frame, gpu, plain_theme, plane};
-use latkit::{Color, Data, Event, Expr, Ids, Image, Marker, Scene, Shape, Table, Vertices, View, field, when};
+use latkit::{Color, Data, Expr, Ids, Image, Marker, Scene, Shape, Table, Vertices, View, field, when};
 
 fn one(marker: Marker) -> (View, latkit::Gpu) {
     let gpu = gpu();
@@ -54,32 +52,6 @@ fn icons_show_the_image_at_their_index() {
     let pixels = frame(&gpu, &mut view).pixels();
     let c = SIZE / 2;
     assert!(close(at(&pixels, c + 5, c + 5), [0, 255, 0, 255]), "{:?}", at(&pixels, c + 5, c + 5));
-}
-
-#[test]
-fn custom_markers_draw_their_wgsl_and_bad_ones_are_reported() {
-    let source = "fn marker(f: MarkerFragment) -> MarkerColor {
-        let d = max(abs(f.p.x), abs(f.p.y)) - f.half.x;
-        return MarkerColor(vec4f(f.input[0], 1.0, 0.0, clamp(0.5 - d / fwidth(d), 0.0, 1.0)), d);
-    }";
-    let (mut view, gpu) = one(Marker::Wgsl { source: source.into(), inputs: vec![field("v")] });
-    let pixels = frame(&gpu, &mut view).pixels();
-    let c = SIZE / 2;
-    let pixel = at(&pixels, c + 15, c + 15);
-    assert!(pixel[0].abs_diff(128) <= 4 && pixel[1] == 255, "a square in the input's color: {pixel:?}");
-    assert_eq!(errors(&mut view), Vec::new());
-
-    let (mut view, gpu) =
-        one(Marker::Wgsl { source: "fn marker(f: MarkerFragment) -> MarkerColor { oops }".into(), inputs: vec![] });
-    let pixels = frame(&gpu, &mut view).pixels();
-    frame(&gpu, &mut view);
-    let failures: Vec<String> = view.failures().map(|f| f.to_string()).collect();
-    let listed = failures.iter().any(|f| f.starts_with("marks[0].marker: the custom marker does not compile"));
-    assert!(listed, "the broken marker is listed: {failures:?}");
-    let events: Vec<Event> = view.events().collect();
-    assert!(events.iter().any(|e| matches!(e, Event::Failures(f) if !f.is_empty())), "in a failures event");
-    assert!(!events.iter().any(|e| matches!(e, Event::Error(_))), "and stops nothing else drawing: {events:?}");
-    assert!(close(at(&pixels, SIZE / 2, SIZE / 2), BLACK), "it draws nothing");
 }
 
 #[test]

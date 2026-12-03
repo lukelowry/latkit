@@ -9,7 +9,7 @@ use crate::gpu::shaders as wgsl;
 use crate::{Color, Expr, Image, Length, Size};
 
 /// How a vertex is drawn: a shape's name, `"block"`, `"none"`, or
-/// `{ shape | block | gauge | pie | icon | symbol | wgsl: options }`. Defaults to an ellipse.
+/// `{ shape | block | gauge | pie | icon | symbol: options }`. Defaults to an ellipse.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema)]
 #[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = preset_schema::<Marker>)]
@@ -67,22 +67,6 @@ pub enum Marker {
         /// it, the path is filled.
         #[serde(default)]
         stroke: Option<Length>,
-    },
-    /// A custom marker in WGSL. `source` defines `fn marker(f: MarkerFragment) -> MarkerColor`. It
-    /// reads the pixel's offset from the vertex in CSS pixels, y up, as `f.p`, half the marker's
-    /// size as `f.half`, the row's color as `f.color`, and up to eight `inputs` as `f.input[i]`. It
-    /// returns the pixel's straight color and its signed distance in CSS pixels from the outline,
-    /// negative inside, which glows and status rings follow. The color's alpha is the pixel's
-    /// coverage: latkit blends it as given and smooths no edge, so fade the outline over a pixel, as
-    /// `color.a * saturate(0.5 - distance / fwidth(distance))` does. The source may declare its own
-    /// functions, types, and constants. Of latkit's shader code, it sees only `MarkerFragment` and
-    /// `MarkerColor`. It compiles once, when a view first draws it.
-    Wgsl {
-        /// The WGSL source of the `marker` function.
-        source: Arc<str>,
-        /// Each row's inputs, at most eight.
-        #[serde(default)]
-        inputs: Vec<Expr>,
     },
 }
 
@@ -150,7 +134,6 @@ impl Marker {
             Marker::Gauge { fill, .. } => vec![fill],
             Marker::Pie { slices, .. } => slices.iter().collect(),
             Marker::Icon { index, .. } | Marker::Symbol { index, .. } => vec![index],
-            Marker::Wgsl { inputs, .. } => inputs.iter().collect(),
         }
     }
 
@@ -167,15 +150,7 @@ impl Marker {
             }
             Marker::Icon { images, .. } => Markers { icons: images.clone(), ..base },
             Marker::Symbol { paths, stroke, .. } => Markers { symbols: paths.clone(), stroke: *stroke, ..base },
-            Marker::Wgsl { .. } | Marker::None => base,
-        }
-    }
-
-    /// A custom marker's WGSL, the `marker` hook its shader calls.
-    pub(crate) fn hook(&self) -> Option<&std::sync::Arc<str>> {
-        match self {
-            Marker::Wgsl { source, .. } => Some(source),
-            _ => None,
+            Marker::None => base,
         }
     }
 
@@ -188,7 +163,6 @@ impl Marker {
             Marker::Gauge { .. } => wgsl::MARKER_GAUGE,
             Marker::Pie { .. } => wgsl::MARKER_PIE,
             Marker::Icon { .. } => wgsl::MARKER_ICON,
-            Marker::Wgsl { .. } => wgsl::MARKER_CUSTOM,
         }
     }
 }

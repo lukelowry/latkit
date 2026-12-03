@@ -1,5 +1,4 @@
-//! The browser build's shaders: each built entry point's GLSL, and the custom marker shaders' WGSL,
-//! by key, as `build/shaders.rs` stores them in `shaders.bin`. The WebAssembly carries the store.
+//! The browser build stores each built entry point's GLSL by key in `shaders.bin`.
 //! Its index is read the first time a shader is needed, and each block of text inflates the first
 //! time a shader needs it, and stays.
 

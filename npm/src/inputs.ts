@@ -203,6 +203,10 @@ export type CallNode =
       rem: [ExprInput, ExprInput];
     }
   | {
+      /** The color with RGB multiplied by the factor, clamped to 0..1, preserving alpha. */
+      brightness: [ExprInput, ExprInput];
+    }
+  | {
       /** The first value raised to the power of the second. */
       pow: [ExprInput, ExprInput];
     }
@@ -784,7 +788,7 @@ export type Gestures = {
  * Soft light outside a geometric marker or stroke: a circle, a rectangle, a rounded rectangle, a
  * block, or the stroke of an edge or line. The radius is in CSS pixels. A glow its mark cannot
  * draw is left out, and listed in the scene's failures: one with a radius out of range, or on a
- * mark with a shade or with another marker.
+ * mark with an unsupported marker.
  */
 export interface Glow {
   /** Extent beyond the outline in CSS pixels, from 0 to 64. */
@@ -1103,13 +1107,11 @@ export interface MarkOptions {
   label?: Label | null;
   /** A legend of the mark's colors: its title, or legend options. */
   legend?: Legend | null;
-  /** WGSL that colors each pixel of the rows before it blends: its source and inputs. See `Shade`. */
-  shade?: Shade | null;
 }
 
 /**
  * How a vertex is drawn: a shape's name, `"block"`, `"none"`, or
- * `{ shape | block | gauge | pie | icon | symbol | wgsl: options }`. Defaults to an ellipse.
+ * `{ shape | block | gauge | pie | icon | symbol: options }`. Defaults to an ellipse.
  */
 export type Marker =
   | 'ellipse'
@@ -1179,25 +1181,6 @@ export type Marker =
          * path is filled.
          */
         stroke?: Length | null;
-      };
-    }
-  | {
-      /**
-       * A custom marker in WGSL. `source` defines `fn marker(f: MarkerFragment) -> MarkerColor`. It
-       * reads the pixel's offset from the vertex in CSS pixels, y up, as `f.p`, half the marker's size
-       * as `f.half`, the row's color as `f.color`, and up to eight `inputs` as `f.input[i]`. It returns
-       * the pixel's straight color and its signed distance in CSS pixels from the outline, negative
-       * inside, which glows and status rings follow. The color's alpha is the pixel's coverage: latkit
-       * blends it as given and smooths no edge, so fade the outline over a pixel, as
-       * `color.a * saturate(0.5 - distance / fwidth(distance))` does. The source may declare its own
-       * functions, types, and constants. Of latkit's shader code, it sees only `MarkerFragment` and
-       * `MarkerColor`. It compiles once, when a view first draws it.
-       */
-      wgsl: {
-        /** The WGSL source of the `marker` function. */
-        source: string;
-        /** Each row's inputs, at most eight. */
-        inputs?: ExprInput[];
       };
     };
 
@@ -1439,24 +1422,6 @@ export interface Scene {
   ease?: number;
   /** Title text or title options. */
   title?: Title | null;
-}
-
-/**
- * A mark's shade: WGSL that colors each pixel of its rows before it blends. `source` defines
- * `fn shade(f: ShadeFragment) -> vec4f`, which returns the pixel's straight color. It reads the
- * mark's color at the pixel as `f.color`, the pixel in CSS pixels from the view's top left as
- * `f.px`, the pixel within its row's shape as `f.local`, the pointer as `f.pointer` (its `z` is 1
- * while it is over the view), seconds since the view was created as `f.elapsed`, and up to eight
- * `inputs` as `f.input[i]`. A shade that reads `f.elapsed` draws every frame, and one that reads
- * `f.pointer` draws as the pointer moves. It changes color only: hits and picks follow the rows'
- * shapes. The source may declare its own functions, types, and constants. Of latkit's shader code,
- * it sees only `ShadeFragment`. It compiles once, when a view first draws it.
- */
-export interface Shade {
-  /** The WGSL source of the `shade` function. */
-  source: string;
-  /** Each row's inputs, at most eight. */
-  inputs?: ExprInput[];
 }
 
 /** A marker's outline. */

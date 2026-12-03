@@ -80,7 +80,7 @@ jobs:
               - 'crates/latkit/build.rs'
               - 'crates/latkit/README.md'
               - 'crates/latkit/tests/fixtures/**'
-              - 'crates/latkit-{js,jobs,wgsl}/**'
+              - 'crates/latkit-{js,jobs}/**'
               - 'crates/latkit-cli/examples/wecc240-fault/recording/**'
               - 'crates/latkit-cli/examples/branch-opening/states.geojson'
               - 'docs/gallery/**'

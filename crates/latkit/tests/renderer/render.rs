@@ -3,7 +3,7 @@
 use crate::common::{self, SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
     Areas, Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input,
-    Lines, Modifiers, Patch, Phase, Plot, Scene, Shade, Table, Theme, Vertices, View, field,
+    Lines, Modifiers, Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
 };
 
 #[test]
@@ -1104,7 +1104,7 @@ fn a_line_on_a_plot_fills_to_another_field_or_a_value() {
 }
 
 #[test]
-fn a_shaded_trace_over_areas_on_a_plot_reads_where_its_pixels_lie_as_the_range_slides() {
+fn scrolling_trace_and_area_draw_across_slate_pages() {
     let gpu = gpu();
     // An area across the plot, which makes its frames multisample, under a level trace.
     let zone = vec![vec![[-1e3, 0.1], [1e3, 0.1], [1e3, 0.3], [-1e3, 0.3], [-1e3, 0.1]]];
@@ -1117,29 +1117,23 @@ fn a_shaded_trace_over_areas_on_a_plot_reads_where_its_pixels_lie_as_the_range_s
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
     };
     (0..=10).for_each(append);
-    // Red left of the view's middle, and green right of it.
-    let halves = Shade::new(
-        "fn shade(f: ShadeFragment) -> vec4f { let right = f32(f.px.x > 64.0); return vec4f(1.0 - right, right, 0.0, 1.0); }",
-    );
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
     let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
         .theme(plain_theme())
         .draw(Areas::of("signals", "Zone").color(Color::rgb(0.0, 0.0, 1.0)))
-        .draw(Lines::of("signals", "Signal").trace("v").width(4.0).shade(halves));
+        .draw(Lines::of("signals", "Signal").trace("v").width(4.0).color(Color::rgb(1.0, 0.0, 0.0)));
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).expect("a source");
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     // The area's triangles are made on another thread.
     common::settle(&gpu, &mut view);
     let (trace, area) = (SIZE / 2, (0.8 * f64::from(SIZE)) as u32);
-    // The range slides past several of its slate's pages, and the halves stay where the view
-    // puts them.
     for t in 10..=40 {
         append(t + 1);
         view.set_camera(Camera::Plot { x: [f64::from(t) - 10.0, f64::from(t)], y: Some([0.0, 1.0]), follow: None });
         let pixels = frame(&gpu, &mut view).pixels();
         let (left, right) = (at(&pixels, SIZE / 4, trace), at(&pixels, 3 * SIZE / 4, trace));
-        assert!(left[0] > 200 && left[1] < 60 && right[1] > 200 && right[0] < 60, "at {t}: {left:?} {right:?}");
+        assert!(left[0] > 200 && right[0] > 200, "trace at {t}: {left:?} {right:?}");
         assert!(at(&pixels, SIZE / 2, area)[2] > 200, "at {t}: the area draws");
     }
     assert_eq!(common::errors(&mut view), []);

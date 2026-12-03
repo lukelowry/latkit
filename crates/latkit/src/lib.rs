@@ -82,7 +82,7 @@ pub use {
         Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, Fill,
         FlowTheme, FocusTheme, Gestures, Glow, Grid, GridTheme, Interpolation, Label, Layered, Layout, Legend,
         LineTheme, Lines, Mark, Marker, Meet, Motion, Parallel, Place, Plane, Plot, PlotTheme, Projection, Reach,
-        Route, Scene, Shade, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,
+        Route, Scene, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,
         Vertices,
     },
     shot::{Capture, Shot},

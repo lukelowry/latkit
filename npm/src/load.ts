@@ -4,12 +4,10 @@ import init, * as bindings from '../pkg/latkit.js';
 import { encoder } from './encoder.js';
 import { asset, loaded, stop, thrown, waited, type Wait } from './internal.js';
 import { compiled, jobs } from './jobs.js';
-import { translator } from './wgsl.js';
 
 interface Configured {
   wasm?: string | WebAssembly.Module;
   jobs?: string | WebAssembly.Module;
-  wgsl?: string | WebAssembly.Module;
   worker?: string | (() => Worker);
 }
 
@@ -54,12 +52,6 @@ export function load(
      */
     jobs?: string | URL | WebAssembly.Module;
     /**
-     * The URL of this version's `latkit/wgsl` asset, the WebAssembly that translates custom
-     * markers' WGSL, or that asset compiled. A page loads it the first time it draws a custom
-     * marker. Defaults to the bundled asset.
-     */
-    wgsl?: string | URL | WebAssembly.Module;
-    /**
      * The URL of this version's standalone `latkit/worker` asset, which runs the jobs module, or
      * a function that creates a worker running it. A browser starts workers only from the page's
      * origin, so the page fetches a worker on another origin, such as a CDN or a webview's
@@ -73,7 +65,6 @@ export function load(
   const asked: Configured = {
     wasm: text(options.wasm),
     jobs: text(options.jobs),
-    wgsl: text(options.wgsl),
     worker: text(options.worker),
   };
   if (typeof asked.wasm === 'string') {
@@ -114,7 +105,7 @@ function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
 }
 
 /**
- * Instantiates the bindings, installs the jobs, the WGSL translator, and the video encoder where
+ * Instantiates the bindings, installs the jobs and the video encoder where
  * the browser has one. The jobs module and its workers load when there is a first job. A worker
  * on another origin is fetched meanwhile. Where a browser canvas is available, including workers,
  * the first GPU device is then requested.
@@ -131,7 +122,6 @@ async function initialize(options: Configured) {
         : undefined;
   await instantiated;
   bindings.onStop(stop);
-  bindings.setTranslator(translator(options.wgsl));
   const module = compiled(
     options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
   );

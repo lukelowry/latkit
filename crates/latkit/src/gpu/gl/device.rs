@@ -338,7 +338,7 @@ impl DeviceInterface for Device {
             Ok(program) => {
                 program.watch(&self.0);
                 // Every enclosing scope waits for readiness, but only the nearest matching
-                // scope owns the error. A custom marker's failure cannot poison its parent.
+                // scope owns the error.
                 let mut captured = false;
                 for scope in self
                     .0

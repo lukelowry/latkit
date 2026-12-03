@@ -660,6 +660,29 @@ fn touch(pointer: u32, point: [f32; 2], down: bool) -> Input {
 }
 
 #[test]
+fn pointer_driven_colors_clear_when_the_pointer_leaves() {
+    let gpu = gpu();
+    let graph = graph();
+    let ink = latkit::when(latkit::pointer().lt(10.0)).then(latkit::Color::WHITE).otherwise(latkit::Color::BLACK);
+    let scene = Scene::new(plane())
+        .theme(plain_theme())
+        .draw(Vertices::of("graph", "Node").position(field("x"), field("y")).radius(8.0).color(ink).pick(false));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(camera());
+    view.set_sources([&graph]).expect("a source");
+    let point = [C + 40.0, C];
+    let sample = |view: &mut View| common::at(&frame(&gpu, view).pixels(), point[0] as u32, point[1] as u32);
+    let unlit = sample(&mut view);
+    assert!(common::close(unlit, [0, 0, 0, 255]));
+    for gone in [Input::Leave, Input::Blur] {
+        view.input(&moved(point), common::now());
+        assert!(common::close(sample(&mut view), [255; 4]));
+        view.input(&gone, common::now());
+        assert_eq!(sample(&mut view), unlit, "after {gone:?}");
+    }
+}
+
+#[test]
 fn a_probe_asked_before_the_pointer_left_or_focus_was_lost_lands_unused() {
     let gpu = gpu();
     for gone in [Input::Leave, Input::Blur] {

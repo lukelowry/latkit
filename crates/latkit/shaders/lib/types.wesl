@@ -130,6 +130,7 @@ const OP_RELATED: u32 = 45u;
 // Stores the position in columns `b` and `c` at word `a`, only where the row has none yet: the
 // place the scene's layout gave a row its data does not position.
 const OP_FILL_POSITION: u32 = 46u;
+const OP_BRIGHTNESS: u32 = 47u;
 
 // Depth of the expression machine's value stack.
 const STACK: u32 = 16u;
@@ -450,7 +451,6 @@ const MARKER_GAUGE: u32 = 1u;
 const MARKER_PIE: u32 = 2u;
 const MARKER_BLOCK: u32 = 3u;
 const MARKER_ICON: u32 = 4u;
-const MARKER_CUSTOM: u32 = 5u;
 const MARKER_SYMBOL: u32 = 6u;
 // Draws nothing: the row keeps its place and its label.
 const MARKER_NONE: u32 = 7u;
@@ -674,8 +674,6 @@ struct Mark {
     // `packed_inputs`). `palette` is where the marker's palette starts in the program.
     inputs: u32,
     palette: u32,
-    // Shade inputs, packed as the marker's.
-    shade_inputs: u32,
     // Absolute trace-cursor address (or NONE), visible points, and resident row blocks.
     trace: u32,
     trace_points: u32,
@@ -741,10 +739,6 @@ struct Mark {
     fill: u32,
     fill_head: u32,
     fill_value: f32,
-    // How far along x a slate's page lies from where the view shows it, in target pixels: what a
-    // pixel's place in the page adds to give its place in the view, as a shade reads it. 0 for any
-    // other draw.
-    shift: f32,
     // How the mark looks, from its theme or else the scene's (see `Theme`), lengths in CSS
     // pixels: the hover and selection glow's reach, the opacity of rows outside a selection, the
     // scale of a hovered vertex, the dash period, comets (spacing and tail length in `flow_unit`),

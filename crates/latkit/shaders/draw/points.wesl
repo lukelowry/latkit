@@ -3,8 +3,7 @@
 // status ring, plus one pixel of antialiased edge. A quad's corners place its point on screen (see
 // `lib/screen.wesl`). The focus variant redraws the lit rows over everything, with quads enlarged
 // for their glow. Where depth varies, an opaque pass draws each marker's opaque pixels before any
-// pixel blends, keeping their depth, so the nearest marker shows. The custom variants call an
-// application's `marker`, and the shaded variants its `shade`.
+// pixel blends, keeping their depth, so the nearest marker shows.
 
 import package::lib::types::{
     STATUS, MARKER_SHAPE, MARKER_GAUGE, MARKER_PIE, MARKER_ICON, MARKER_SYMBOL, DRAW_OPAQUE, ICON_SIZE,
@@ -17,8 +16,7 @@ import package::lib::points::{shown_point, Point};
 import package::lib::drawn::drawn_instance;
 import package::lib::state::{packed_inputs, extra_at, uniform_or_row_word};
 import package::lib::mark::{px_per_length, fringe};
-import package::lib::hooks::{MarkerColor, MarkerFragment};
-import package::lib::shade::shade_fragment;
+import package::lib::marker::{MarkerColor, MarkerFragment};
 import package::lib::project::{to_clip, nearer, culled, world, clip_of, to_screen};
 import package::lib::screen::{ScreenPoint, screen_point, point_reach, draw_record, read_stroke};
 import package::lib::glow::{glow_strength, exterior_glow};
@@ -29,7 +27,6 @@ import package::lib::color::{output, OPAQUE};
 
 // Marker kind belongs to the scene, not to a row. Ordinary shapes need neither input arrays
 // nor the image, gauge, and pie shader branches. Blocks share the ordinary shape program.
-@if(!custom)
 override MARKER: u32 = MARKER_SHAPE;
 
 // Whether the mark's rows turn by a bearing, fixed when the pipeline is created. Only the pipelines
@@ -38,12 +35,11 @@ override TURNED: bool = false;
 
 // Whether the pipeline draws a stroke mark's marker: an instance a segment record, which carries
 // the marker where it sits on that segment. Such a marker turns, so `TURNED` is set too.
-@if(!custom)
 override ALONG: bool = false;
 
-@if(!focused && !custom && !shaded)
+@if(!focused)
 override GLOW: bool = false;
-@if(focused || custom || shaded)
+@if(focused)
 const GLOW: bool = false;
 
 struct Varyings {
@@ -101,7 +97,6 @@ fn turn_of(p: Point) -> vec2f {
 // The corner of the marker this draw shows on segment record `instance`: at its place along the
 // segment, sized and colored as its descriptor says, its up turned to the way the path runs there.
 // It stands a hair in front of its stroke, against rounding.
-@if(!custom)
 fn on_stroke(corner: u32, instance: u32) -> Varyings {
     var out: Varyings;
     let s = read_stroke(draw_record(instance, LIT_DRAW));
@@ -146,10 +141,8 @@ fn on_stroke(corner: u32, instance: u32) -> Varyings {
 
 @vertex
 fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance: u32) -> Varyings {
-    @if(!custom) {
-        if ALONG {
-            return on_stroke(corner, instance);
-        }
+    if ALONG {
+        return on_stroke(corner, instance);
     }
     let at = marker_at(instance);
     let p = screen_point(at);
@@ -159,11 +152,9 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         return out;
     }
     var extent = point_reach(p, LIT_DRAW);
-    @if(!custom) {
-        // A symbol's ink may reach its margin past the box.
-        if MARKER == MARKER_SYMBOL {
-            extent += SYMBOL_MARGIN * p.half;
-        }
+    // A symbol's ink may reach its margin past the box.
+    if MARKER == MARKER_SYMBOL {
+        extent += SYMBOL_MARGIN * p.half;
     }
     out.shape = vec4f(max(p.half, vec2f(0.5)), 1.0, 0.0);
     if TURNED {
@@ -196,7 +187,6 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
 
 // The marker's inputs. A plain shape reads none.
 fn inputs(row: u32) -> array<f32, 8> {
-    @if(!custom)
     if MARKER == MARKER_SHAPE { return array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }
     return packed_inputs(row, mark.inputs);
 }
@@ -231,7 +221,6 @@ fn symbol(f: MarkerFragment) -> MarkerColor {
     return filled(f.color, select(1000.0, d - 0.5 * mark.hole, within));
 }
 
-@if(!custom)
 fn marker(f: MarkerFragment) -> MarkerColor {
     switch MARKER {
         case MARKER_ICON: { return icon(f); }
@@ -242,7 +231,7 @@ fn marker(f: MarkerFragment) -> MarkerColor {
     }
 }
 
-// The pixel's marker color, with any status ring, then shaded.
+// The pixel's marker color, with any status ring.
 fn colored(v: Varyings) -> MarkerColor {
     var p = v.p;
     if TURNED {
@@ -251,27 +240,21 @@ fn colored(v: Varyings) -> MarkerColor {
         p = vec2f(turn.x * v.p.x - turn.y * v.p.y, turn.y * v.p.x + turn.x * v.p.y);
     }
     var color = v.color;
-    @if(!custom) {
-        if ALONG {
-            // The pixel's place along the path, and the stroke's color there.
-            color = mix(v.color, v.blend_to, blend_weight(v.blend.xy, v.blend.z + p.y * v.blend.w));
-        }
+    if ALONG {
+        // The pixel's place along the path, and the stroke's color there.
+        color = mix(v.color, v.blend_to, blend_weight(v.blend.xy, v.blend.z + p.y * v.blend.w));
     }
     let f = MarkerFragment(p, v.shape.xy, color, inputs(v.row));
     var m = marker(f);
     if ((mark.flags & STATUS) != 0u) & (v.status.a > 0.0) {
         m = status_ring(m, vec4f(v.status.rgb, v.status.a * v.color.a));
     }
-    @if(shaded) {
-        m.color = shade(shade_fragment(m.color, v.clip.xy, v.p, v.row));
-    }
     return m;
 }
 
 // Where depth varies, a mark draws twice with this one program: first its opaque pixels, keeping
 // their depth, through the copy of its uniform whose `opaque` is set, then every pixel. Its
-// antialiased edge, any part too small to cover a pixel, an icon's clear pixels, a custom marker's
-// holes, and translucent rows (dimmed by a selection, fading, or of a translucent color) draw in
+// antialiased edge, any part too small to cover a pixel, an icon's clear pixels, and translucent rows (dimmed by a selection, fading, or of a translucent color) draw in
 // the second pass, over the opaque pixels. That pass writes no depth, so the discard it never takes
 // leaves early depth tests on.
 @if(!focused)

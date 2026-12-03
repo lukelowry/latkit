@@ -18,7 +18,7 @@ use crate::data::Field;
 use crate::expr::compile::{Deps, Reads};
 use crate::expr::cpu::Rows;
 use crate::gpu::Inner;
-use crate::gpu::pipelines::{Asked, Projection, Variant};
+use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::readback::Readback;
 use crate::gpu::screen::StrokeRead;
 use crate::gpu::shaders::{self as wgsl, Shader};
@@ -468,13 +468,7 @@ impl Marks<'_> {
         }
         let variants = MarkVariants::shown(shown, self.scene);
         let shader = variants.shader(draw);
-        let asked = variants.draw(draw, self.format, self.samples);
-        let pipeline = match asked {
-            Asked::Shader(variant) => Some(inner.pipelines.render(self.device, variant)),
-            Asked::Hooked(hooks, variant) => inner.pipelines.hooked(self.device, &hooks, variant),
-            Asked::Kernel(source, variant) => Some(inner.pipelines.kernel(self.device, &source, variant)),
-        };
-        let Some(pipeline) = pipeline else { return };
+        let pipeline = inner.pipelines.render(self.device, variants.draw(draw, self.format, self.samples));
         let corners = variants.corners(draw);
         // An opaque draw and a comets draw share the rows' program and bind the copy of the uniform
         // that says which they are.

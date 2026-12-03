@@ -44,7 +44,8 @@ pub(crate) fn specialize<'a>(
 }
 
 /// Lowers the four-byte normalized packing operations, absent from GLSL ES 3.00, to exact
-/// integer arithmetic. Applied to latkit's shaders and to hooks alike, on every backend. Identifiers are matched as tokens, so unpacking and longer names never collide.
+/// integer arithmetic. Identifiers are matched as tokens, so unpacking and longer names never collide.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn portable(source: &str) -> String {
     const PACK: &str = "pack4x8unorm";
     const UNPACK: &str = "unpack4x8unorm";

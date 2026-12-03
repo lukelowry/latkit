@@ -79,7 +79,7 @@ latkit requests pipelines before drawing and polls
 where available. Without the extension, checking link status can block. Built-in shaders are
 translated to GLSL by the Wasm build. Local `cargo xtask browser` and `cargo xtask check` also
 generate `shader-gate.json.gz` with complete reference programs for the browser checks. Native builds
-emit the WGSL declarations their pipelines use. Custom markers and shades are translated on first use.
+emit the WGSL declarations their pipelines use.
 See the [benchmark notes](benchmark/README.md) for workloads and thresholds.
 
 [Releasing](RELEASING.md) covers versions and publishing.

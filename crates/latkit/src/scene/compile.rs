@@ -34,7 +34,7 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
     let fields = Schema { data: data.name(), table, all };
     let mut compiler = Compiler::new(&fields);
     let mut drawing = mark.compile(&mut compiler, context)?;
-    // A row starts at an RGBA texel. Labels and custom marker inputs keep their
+    // A row starts at an RGBA texel. Labels and marker inputs keep their
     // existing offsets; only trailing padding changes. Geometry then reads whole
     // vectors instead of fetching the same texel once for each scalar word.
     let stride = mark.kind().stride();
@@ -43,7 +43,7 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
     if width > STATE_WORDS {
         return Err(Error::invalid(format!(
             "its options keep {width} values for each row, and a row holds {STATE_WORDS}: give fewer of its \
-             marker's and shade's inputs and its label's options a value for each row"
+             marker's inputs and its label's options a value for each row"
         )));
     }
     drawing.extras = width - stride;

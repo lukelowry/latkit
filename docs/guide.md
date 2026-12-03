@@ -19,7 +19,7 @@ orphan: true
 - [Spaces](scenes.md#spaces)
 - [Marks](scenes.md#marks)
 - [Expressions](scenes.md#expressions)
-- [Custom shaders](scenes.md#custom-shaders)
+- [Color brightness](scenes.md#color-brightness)
 - [Themes, controls, and layouts](scenes.md#themes-controls-and-layouts)
 
 ## [Views and interaction](views.md)

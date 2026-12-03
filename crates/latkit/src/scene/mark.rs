@@ -120,7 +120,6 @@ pub(crate) struct Style {
     pub(crate) interaction: Interaction,
     pub(crate) label: Option<Label>,
     pub(crate) legend: Option<super::Legend>,
-    pub(crate) shade: Option<super::Shade>,
     /// The mark's own theme, in place of the scene's.
     pub(crate) theme: Option<Box<super::Theme>>,
 }
@@ -212,7 +211,6 @@ impl Style {
             interaction: Interaction::default(),
             label: None,
             legend: None,
-            shade: None,
             theme: None,
         }
     }
@@ -259,19 +257,13 @@ impl MarkKind {
         }
     }
 
-    /// The shaders drawing its rows and its focused rows: those calling a vertex mark's custom
-    /// `marker`, a mark's `shade`, both, or neither.
-    pub(crate) fn shaders(self, custom: bool, shaded: bool) -> (wgsl::Shader, wgsl::Shader) {
+    /// The ordinary and focused shaders for this primitive.
+    pub(crate) fn shaders(self) -> (wgsl::Shader, wgsl::Shader) {
         use wgsl::Shader;
-        match (self, custom, shaded) {
-            (MarkKind::Vertices, false, false) => (Shader::Points, Shader::PointsFocus),
-            (MarkKind::Vertices, true, false) => (Shader::PointsCustom, Shader::PointsCustomFocus),
-            (MarkKind::Vertices, false, true) => (Shader::PointsShaded, Shader::PointsShadedFocus),
-            (MarkKind::Vertices, true, true) => (Shader::PointsCustomShaded, Shader::PointsCustomShadedFocus),
-            (MarkKind::Edges | MarkKind::Lines, _, false) => (Shader::Strokes, Shader::StrokesFocus),
-            (MarkKind::Edges | MarkKind::Lines, _, true) => (Shader::StrokesShaded, Shader::StrokesShadedFocus),
-            (MarkKind::Areas, _, false) => (Shader::Areas, Shader::AreasFocus),
-            (MarkKind::Areas, _, true) => (Shader::AreasShaded, Shader::AreasShadedFocus),
+        match self {
+            Self::Vertices => (Shader::Points, Shader::PointsFocus),
+            Self::Edges | Self::Lines => (Shader::Strokes, Shader::StrokesFocus),
+            Self::Areas => (Shader::Areas, Shader::AreasFocus),
         }
     }
 
@@ -369,18 +361,6 @@ pub(crate) struct StrokeMarking {
     pub(crate) palette: u32,
 }
 
-/// How a compiled mark's shade reads its rows: how many inputs, the extra word holding the first,
-/// and whether it reads the time or the pointer, which then draw it again. `placed` is whether it
-/// reads where each pixel lies in the view: a trace on a plot then draws again as its range moves.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Shading {
-    pub(crate) inputs: u32,
-    pub(crate) input: u32,
-    pub(crate) timed: bool,
-    pub(crate) pointed: bool,
-    pub(crate) placed: bool,
-}
-
 /// How a compiled mark's labels draw: the extra word where the label words start, the program
 /// column of the text, the font size and the wrap width in the size's unit, and how far the text
 /// moves from its place, right then down. Each frame gives its shaders the size and the offset in
@@ -442,7 +422,6 @@ pub(crate) struct Drawing {
     pub(crate) geometry: u32,
     pub(crate) lane: u32,
     pub(crate) label: Option<Labeling>,
-    pub(crate) shade: Option<Shading>,
     /// The glow's opacity: the bits of the number every row shares, or the word of a row that
     /// holds each row's own.
     pub(crate) glow_opacity: u32,
@@ -468,7 +447,6 @@ impl Drawing {
             geometry: wgsl::NONE,
             lane: wgsl::NONE,
             label: None,
-            shade: None,
             glow_opacity: 0,
             size_px: crate::Size::ANY,
         }
@@ -514,9 +492,6 @@ impl Mark {
         glow.validate()?;
         if !glow.active() {
             return Ok(None);
-        }
-        if self.style().shade.is_some() {
-            return Err(Error::invalid("a mark with a shade draws no glow"));
         }
         if !self.supports_glow() {
             return Err(Error::invalid("a glow needs a circle, rectangle, rounded rectangle, block, or stroke"));
@@ -691,9 +666,6 @@ impl Mark {
             let offset = label.offset.iter().flatten().map(|size| &size.expr);
             [&label.text].into_iter().chain(&label.color).chain(offset).for_each(&mut *f);
         }
-        if let Some(shade) = &style.shade {
-            shade.inputs.iter().for_each(&mut *f);
-        }
         let stroke = match self {
             Mark::Edges(m) => Some(&m.stroke),
             Mark::Lines(m) => Some(&m.stroke),
@@ -746,15 +718,6 @@ impl Mark {
         a == *other
     }
 
-    /// The hooks its draw shaders call: a vertex mark's custom marker, and its shade.
-    pub(crate) fn hooks(&self) -> crate::gpu::hooks::Hooks {
-        let marker = match self {
-            Mark::Vertices(vertices) => vertices.marker.hook().cloned(),
-            _ => None,
-        };
-        crate::gpu::hooks::Hooks { marker, shade: self.style().shade.as_ref().map(|shade| shade.source.clone()) }
-    }
-
     pub(crate) fn compile(&self, compiler: &mut Compiler<'_>, context: Context<'_>) -> Result<Drawing> {
         let mut drawing = match self {
             Mark::Vertices(m) => m.compile(compiler, context),
@@ -769,9 +732,6 @@ impl Mark {
         }
         if let Some(label) = &style.label {
             compiler.within("label", |c| compile_label(label, c, context, &mut drawing))?;
-        }
-        if let Some(shade) = &style.shade {
-            compiler.within("shade", |c| compile_shade(shade, c, &mut drawing))?;
         }
         if let Some(stroke) = self.stroke() {
             compiler.within("markers", |c| compile_markers(&stroke.markers, c, context, &mut drawing))?;
@@ -919,27 +879,6 @@ fn compile_markers(
     Ok(())
 }
 
-/// Compiles a shade's inputs into extra words after the mark's others.
-fn compile_shade(shade: &super::Shade, c: &mut Compiler<'_>, drawing: &mut Drawing) -> Result<()> {
-    if shade.inputs.len() > 8 {
-        return Err(Error::invalid("a shade reads at most eight inputs").at("inputs"));
-    }
-    let first = drawing.extras;
-    for (i, input) in shade.inputs.iter().enumerate() {
-        let store = Store::Number { word: drawing.kind.stride() + first + i as u32, fallback: None };
-        c.within("inputs", |c| c.within(i, |c| c.channel(&format!("shade{i}"), input, store)))?;
-    }
-    drawing.extras += shade.inputs.len() as u32;
-    drawing.shade = Some(Shading {
-        inputs: shade.inputs.len() as u32,
-        input: first,
-        timed: shade.reads("elapsed"),
-        pointed: shade.reads("pointer"),
-        placed: shade.reads("px"),
-    });
-    Ok(())
-}
-
 /// Compiles `label`'s text or number and color into extra words after the mark's own. A number is
 /// written on the GPU. A text or number that does not fit the data shows no label.
 fn compile_label(label: &Label, c: &mut Compiler<'_>, context: Context<'_>, drawing: &mut Drawing) -> Result<()> {
@@ -1038,8 +977,7 @@ pub(crate) fn described(lines: &[&str]) -> String {
 
 /// The options every mark's JSON form has, and those of the marks drawn as strokes. The key naming
 /// the kind stays in each mark's own form.
-const MARK_OPTIONS: [&str; 10] =
-    ["color", "visible", "priority", "name", "pick", "select", "drag", "label", "legend", "shade"];
+const MARK_OPTIONS: [&str; 9] = ["color", "visible", "priority", "name", "pick", "select", "drag", "label", "legend"];
 const STROKE_OPTIONS: [&str; 3] = ["width", "dash", "flow"];
 
 /// Builds a mark's schema from its form's schema. The options every mark has move to a
@@ -1233,9 +1171,6 @@ macro_rules! mark {
             label: Option<$crate::Label>,
             /// A legend of the mark's colors: its title, or legend options.
             legend: Option<$crate::Legend>,
-            /// WGSL that colors each pixel of the rows before it blends: its source and inputs. See
-            /// [`Shade`](crate::Shade).
-            shade: Option<$crate::Shade>,
             /// How the mark looks: the scene's theme with these options changed, for this mark
             /// alone. It takes the groups marks read: `vertex`, `edge`, `line`, `area`, `text`,
             /// `focus`, `flow`, `dash`, `missing`, and `contrast`. `{ focus: { dim: 1 } }` keeps
@@ -1257,7 +1192,6 @@ macro_rules! mark {
                     interaction: $crate::scene::mark::Interaction { pick: self.pick, select: self.select, drag: self.drag },
                     label: self.label.clone(),
                     legend: self.legend.clone(),
-                    shade: self.shade.clone(),
                     theme: self.theme.clone(),
                 }
             }
@@ -1361,14 +1295,6 @@ macro_rules! style_methods {
             #[must_use]
             pub fn legend(mut self, legend: impl Into<$crate::Legend>) -> Self {
                 self.style.legend = Some(legend.into());
-                self
-            }
-
-            /// Colors each pixel of the rows with WGSL before it blends. See
-            /// [`Shade`](crate::Shade).
-            #[must_use]
-            pub fn shade(mut self, shade: $crate::Shade) -> Self {
-                self.style.shade = Some(shade);
                 self
             }
 

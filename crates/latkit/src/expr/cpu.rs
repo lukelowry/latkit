@@ -219,6 +219,7 @@ fn binary(op: Binary, a: f64, b: f64) -> f64 {
         Binary::Mul => a * b,
         Binary::Div => a / b,
         Binary::Rem => a - b * (a / b).floor(),
+        Binary::Brightness => f64::NAN, // Colors have no numeric value in CPU row queries.
         Binary::Pow => a.powf(b),
         Binary::Min => a.min(b),
         Binary::Max => a.max(b),

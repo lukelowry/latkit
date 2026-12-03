@@ -29,7 +29,6 @@ use super::View;
 use super::marks::Shown;
 use crate::gpu::Inner;
 use crate::gpu::atlas::FIELDS;
-use crate::gpu::hooks::Hooks;
 use crate::gpu::pipelines::{Asked, Options, Projection, Urgency, Variant};
 use crate::gpu::shaders::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
 use crate::scene::mark::{MarkKind, Primitive};
@@ -76,8 +75,7 @@ pub(super) const PAGES: Variant = Variant::raster(Shader::WordsGather, "gather")
 pub(super) use crate::gpu::pipelines::Draw;
 
 /// What a mark's pipelines are specialized for: its kind, the `PATH_` code its rows follow, the
-/// `MARKER_` code of each marker along its strokes (`NONE` past the last), and the hooks its draw
-/// shaders call.
+/// marker codes along its strokes.
 #[derive(Clone)]
 pub(super) struct MarkVariants {
     kind: MarkKind,
@@ -88,7 +86,6 @@ pub(super) struct MarkVariants {
     marker: u32,
     along: [u32; STROKE_MARKERS as usize],
     options: Options,
-    hooks: Hooks,
 }
 
 impl MarkVariants {
@@ -115,7 +112,6 @@ impl MarkVariants {
                     Mark::Vertices(_) | Mark::Areas(_) => false,
                 })
                 | Options::ALONG.when(mark.marked() || mark.blended()),
-            hooks: mark.hooks(),
         }
     }
 
@@ -128,9 +124,9 @@ impl MarkVariants {
         self.kind.primitive().code()
     }
 
-    /// The shader for draw `draw`, calling the mark's hooks.
+    /// The primitive shader for this draw.
     pub(super) fn shader(&self, draw: Draw) -> Shader {
-        let (every, focus) = self.kind.shaders(self.hooks.marker.is_some(), self.hooks.shade.is_some());
+        let (every, focus) = self.kind.shaders();
         match draw {
             Draw::Rows | Draw::Opaque | Draw::Comets | Draw::Depth => every,
             Draw::Lit => focus,
@@ -169,14 +165,12 @@ impl MarkVariants {
         if primitive == Primitive::Strokes && self.glows(draw) { 8 } else { primitive.corners() }
     }
 
-    /// The pipeline for draw `draw`. The mark's hooks complete its shader.
-    pub(super) fn draw(&self, draw: Draw, format: wgpu::TextureFormat, samples: u32) -> Asked {
-        let variant = self
-            .own(Variant::draw(self.shader(draw), format, samples).mode(draw))
+    /// The specialized draw pipeline.
+    pub(super) fn draw(&self, draw: Draw, format: wgpu::TextureFormat, samples: u32) -> Variant {
+        self.own(Variant::draw(self.shader(draw), format, samples).mode(draw))
             .options(self.options | Options::GLOW.when(self.glows(draw)))
             .painted(self.painted)
-            .marker(self.marker);
-        if self.hooks.is_empty() { Asked::Shader(variant) } else { Asked::Hooked(self.hooks.clone(), variant) }
+            .marker(self.marker)
     }
 
     /// The pipeline drawing marker `k` of those along its strokes, an instance a segment record
@@ -425,7 +419,10 @@ impl View {
         // `view/slate.rs`): three passes into textures of its own, and one that shows them.
         for shown in self.marks.iter().filter(|shown| self.rowed(shown)) {
             let variants = MarkVariants::shown(shown, &self.scene);
-            needs.extend([Draw::Top, Draw::Cover, Draw::Second].map(|draw| variants.draw(draw, super::slate::ROWS, 1)));
+            needs.extend(
+                [Draw::Top, Draw::Cover, Draw::Second]
+                    .map(|draw| Asked::Shader(variants.draw(draw, super::slate::ROWS, 1))),
+            );
             needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::slate::ROWS, 1)));
             for asking in &self.asked {
                 needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
@@ -535,7 +532,7 @@ pub(super) fn channels<'a>(marks: impl Iterator<Item = &'a Shown> + Clone) -> Ve
 
 /// The multisample count frames of `scene` draw with, on a GPU whose screen takes `most`. Only
 /// areas need more than one sample: their triangle edges are the edges of the shape. Points,
-/// strokes, text, and the backdrop antialias in their shaders, hooks included, so a scene without
+/// strokes, text, and the backdrop antialias in their shaders so a scene without
 /// areas draws one sample a pixel, and reads the depth it drew without drawing it again.
 pub(super) fn samples(scene: &Scene, most: u32) -> u32 {
     if scene.marks.iter().any(|mark| mark.kind() == MarkKind::Areas) { most } else { 1 }
@@ -638,15 +635,15 @@ fn listed(mark: &Mark, scene: &Scene) -> bool {
 fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples: u32, stages: &mut Stages) {
     let variants = MarkVariants::of(mark, scene);
     if mark.draws_rows() {
-        stages.add(Stage::Draw, variants.draw(Draw::Rows, format, samples));
-        stages.add(Stage::Lit, variants.draw(Draw::Lit, format, samples));
+        stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, samples)));
+        stages.add(Stage::Lit, Asked::Shader(variants.draw(Draw::Lit, format, samples)));
     }
     if variants.path == PATH_TRACE {
         // A trace draws its rows on a slate, one sample a pixel, and frames show the slate.
         stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
         stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
         if samples > 1 && mark.draws_rows() {
-            stages.add(Stage::Draw, variants.draw(Draw::Rows, format, 1));
+            stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, 1)));
         }
         // A line that fills draws the area under its strokes, on the same slate.
         if matches!(mark, Mark::Lines(lines) if lines.fill.is_some()) {
@@ -663,7 +660,7 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
     // Comets draw over their rows with the rows' program. Where the rows have records, a comet a
     // slot, which the frame counts from the records (see `raster/comets.wesl`).
     if mark.flows() {
-        stages.add(Stage::Draw, variants.draw(Draw::Comets, format, samples));
+        stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Comets, format, samples)));
         if variants.screen().is_some() {
             stages.add_all(Stage::Draw, COMET_SLOTS.map(Asked::Shader));
             stages.add_all(Stage::Draw, SCAN.map(Asked::Shader));
@@ -677,7 +674,7 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
     // Depth varies only where the camera can tilt or the globe shows: on a plane or the earth.
     if matches!(scene.space, Space::Plane(_) | Space::Earth(_)) {
         if mark.draws_rows() {
-            stages.add(Stage::Draw, variants.draw(Draw::Opaque, format, samples));
+            stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Opaque, format, samples)));
         }
         // Rows that can stand at different heights draw lowest first: a raised vertex mark's, and
         // those of edges and poles, which may end at one.
@@ -706,7 +703,7 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
     }
     stages.add_all(Stage::Input, SCAN.map(Asked::Shader));
     if samples > 1 {
-        stages.add(Stage::Input, variants.draw(Draw::Opaque, format, 1));
+        stages.add(Stage::Input, Asked::Shader(variants.draw(Draw::Opaque, format, 1)));
     }
     if mark.style().label.is_some() {
         stages.add(Stage::Text, Asked::Shader(variants.glyphs(format, samples)));
@@ -742,8 +739,8 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let variants = MarkVariants::of(&scene.marks[0], &scene);
         let stages = stages(&scene, format, 1);
-        assert!(!stages.of(Stage::Draw).contains(&variants.draw(Draw::Rows, format, 1)));
-        assert!(!stages.of(Stage::Lit).contains(&variants.draw(Draw::Lit, format, 1)));
+        assert!(!stages.of(Stage::Draw).contains(&Asked::Shader(variants.draw(Draw::Rows, format, 1))));
+        assert!(!stages.of(Stage::Lit).contains(&Asked::Shader(variants.draw(Draw::Lit, format, 1))));
         assert!(stages.of(Stage::Text).contains(&Asked::Shader(variants.glyphs(format, 1))));
     }
 
@@ -801,11 +798,9 @@ mod tests {
             Marker::Pie { slices: vec![field("a")], colors: vec![], hole: 0.0 },
             Marker::Icon { images: vec![], index: field("i") },
             Marker::symbol(["M0 0V-1"], 0.0),
-            Marker::Wgsl { source: "fn marker(f: MarkerFragment) -> MarkerColor { }".into(), inputs: vec![] },
         ];
         let globe = Earth::default().projection(crate::Projection::Globe);
         let spaces = [Space::Plane(Plane::default()), Space::Earth(Earth::default()), Space::Earth(globe)];
-        let shade = || crate::Shade::new("fn shade(f: ShadeFragment) -> vec4f { return f.color; }");
         // Each space once as its marks draw by default, and once with the options that have
         // pipelines of their own: a halo, a bearing, a label's place, ends that meet markers,
         // markers along strokes, of each kind a stroke takes, and a place where colors change.
@@ -825,10 +820,7 @@ mod tests {
                 let label = if options { label.place(Place::Top) } else { label };
                 let raised = raised.label(label).legend(Legend::new("l")).color(field("c"));
                 let raised = if options { raised.bearing(field("b")) } else { raised };
-                scene = scene
-                    .draw(raised.clone().glow(crate::Glow::new(8.0)))
-                    .draw(raised.clone())
-                    .draw(raised.shade(shade()));
+                scene = scene.draw(raised.clone().glow(crate::Glow::new(8.0))).draw(raised);
             }
             let along = || {
                 let pictures = [Marker::Icon { images: vec![], index: field("i") }, Marker::symbol(["M0 0V-1"], 0.0)];
@@ -842,19 +834,17 @@ mod tests {
                 scene = scene
                     .draw(edges.clone().glow(crate::Glow::new(8.0)))
                     .draw(edges.clone())
-                    .draw(edges.clone().shade(shade()))
                     .draw(edges.flow(field("s")).dash(field("d")).label(Label::new(field("n"))));
             }
             scene = scene
                 .draw(Lines::of("g", "L").glow(crate::Glow::new(3.0)))
                 .draw(Lines::of("g", "L").markers(along()))
-                .draw(Lines::of("g", "L").markers(along()).flow(field("s")).shade(shade()))
-                .draw(Areas::of("g", "A"))
-                .draw(Areas::of("g", "A").shade(shade()));
+                .draw(Lines::of("g", "L").markers(along()).flow(field("s")))
+                .draw(Areas::of("g", "A"));
             for samples in [1, 4] {
                 let stages = stages(&scene, wgpu::TextureFormat::Bgra8Unorm, samples);
                 for need in Stage::ALL.iter().flat_map(|&stage| stages.of(stage)) {
-                    if let Asked::Shader(variant) | Asked::Hooked(_, variant) = need {
+                    if let Asked::Shader(variant) = need {
                         assert!(variant.built(), "the browser has no GLSL for {}", need.label());
                     }
                 }

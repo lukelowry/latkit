@@ -1,10 +1,10 @@
 /**
  * A soft bunny made of springs, in a room. Hop, squash, poke, fling, or pop it, then replay or scrub
  * its history: every frame of every vertex is recorded, and the views read it back at the
- * timeline's time. The wireframe follows those vertices, above soft contact shadows drawn by a
- * custom marker. A plot traces the bunny's height and speed.
+ * timeline's time. The wireframe follows those vertices, above soft contact shadows drawn with a
+ * soft-edged icon. A plot traces the bunny's height and speed.
  */
-import { Data, field, reference, units, type Scene } from 'latkit';
+import { Data, field, icon, reference, units, type Scene } from 'latkit';
 import { choice, page } from '../../shell/page.js';
 import { Body, ROOM, STEP } from './body.js';
 import { loadMesh, wireframe } from './mesh.js';
@@ -34,13 +34,20 @@ const SERIES = [
   { field: 'height', label: 'Center height (m)', color: '#66c7ff' },
   { field: 'speed', label: 'Mean speed (m/s)', color: '#ff8f52' },
 ];
-/** A soft contact shadow, darker the lower the body above it: a custom marker in WGSL that reads
- * its darkness from each row's `opacity`. */
-const SHADOW = `fn marker(f: MarkerFragment) -> MarkerColor {
-  let d = length(f.p / max(f.half, vec2f(0.001)));
-  let alpha = (1.0 - smoothstep(0.15, 1.0, d)) * f.input[0];
-  return MarkerColor(vec4f(0.0, 0.0, 0.0, alpha), (d - 1.0) * f.half.x);
-}`;
+/** A single black sprite sized to each contact patch by its marker box. */
+function contactShadow() {
+  const size = 64;
+  const pixels = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const distance = Math.hypot((2 * x + 1) / size - 1, (2 * y + 1) / size - 1);
+      const t = Math.max(0, Math.min(1, (distance - 0.15) / 0.85));
+      pixels[(y * size + x) * 4 + 3] = 255 * (1 - t * t * (3 - 2 * t));
+    }
+  }
+  return icon([{ width: size, height: size, data: pixels }], 0);
+}
+const SHADOW = contactShadow();
 
 export default page({
   inspect: false,
@@ -92,8 +99,10 @@ export default page({
             vertices: data.table('Shadow'),
             position: ['$x', '$y'],
             size: [units(field('radius').mul(2)), units(field('radius'))],
-            marker: { wgsl: { source: SHADOW, inputs: [field('opacity')] } },
-            color: '#000000',
+            marker: SHADOW,
+            color: field('opacity')
+              .colormap({ kind: 'sequential', colors: ['#0000', '#000'] })
+              .domain(0, 1),
             pick: false,
           },
           {

@@ -90,8 +90,7 @@ a sampled field at the coordinate shown, the clock, or the selection. Such a mar
 rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
 plot colored by value costs a screen of pixels. Where more than two of its traces cover one
 pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
-glow, a halo, a shade, or a fill keeps its colors. A shade that reads where its pixel lies in the
-view draws again as the range moves.
+glow, a halo, or a fill keeps its colors.
 
 A trace strokes at most 64 CSS pixels wide.
 

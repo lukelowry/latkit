@@ -132,13 +132,10 @@ impl View {
     /// frame's evaluation reads, the channels it evaluates and the remap it freezes from, where its
     /// focus words lie, and its lit rows, which only the focus draw reads), its program words, its
     /// column tables, or its words changed, this frame's work rewrites what it draws from, the
-    /// selection changed which of its rows dim, or its shade reads the clock or the pointer. A hover
-    /// changes none of these: the focus draw draws the hovered rows over the still. A mark reading
-    /// another's rows, as edges read their vertices', changes with it, but for its shade, which
-    /// colors pixels and moves no row.
+    /// selection changed which rows dim. Changes to a vertex mark also affect edges that read its rows.
     fn changed_marks(&mut self, work: &Work, marks: &[u8]) -> Vec<bool> {
         let size = size_of::<wgsl::Mark>();
-        let (mut changed, shaded): (Vec<bool>, Vec<bool>) = self
+        let mut changed: Vec<bool> = self
             .marks
             .iter_mut()
             .enumerate()
@@ -152,20 +149,18 @@ impl View {
                 (uniform.flow_step, uniform.flow_time) = (0.0, 0.0);
                 let uniform = bytemuck::bytes_of(&uniform);
                 let drawn = stamp_of((uniform, &shown.written, shown.tables.generation(), shown.version));
-                let shading = shown.compiled.as_ref().and_then(|c| c.drawing.shade.as_ref());
                 let focused = std::mem::take(&mut shown.focused);
                 let rows = (std::mem::replace(&mut shown.drawn, drawn) != drawn) | work.redraws(i) | focused;
                 // A mark that draws on a slate draws as the frame shows its slate.
-                let rows = shown.slate.as_ref().map_or(rows, |slate| slate.changed);
-                (rows, shading.is_some_and(|shading| shading.timed || shading.pointed))
+                shown.slate.as_ref().map_or(rows, |slate| slate.changed)
             })
-            .unzip();
+            .collect();
         for i in 0..changed.len() {
             if self.marks[i].ends.iter().any(|end| end.mark.is_some_and(|m| changed[m])) {
                 changed[i] = true;
             }
         }
-        changed.iter().zip(shaded).map(|(&rows, shaded)| rows | shaded).collect()
+        changed
     }
 
     /// The cut this frame could start from: before the first mark that changed, or after the first
@@ -194,7 +189,7 @@ impl View {
 }
 
 /// A stamp of what draws the same for every mark: the frame's uniform without what moves every frame
-/// but no row's pixels (comets, the clock and pointer that channels and shades read, whose marks
+/// but no row's pixels (comets, the clock and pointer that channels read, whose marks
 /// change instead, and what probes and queries read), the eye, the overlay sprites under the marks,
 /// the area marks draw in, and the scene.
 fn view_stamp(

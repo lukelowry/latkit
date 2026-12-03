@@ -77,13 +77,6 @@ pub fn set_jobs(run: js_sys::Function) {
     latkit::host::Browser::set_jobs(run);
 }
 
-/// Translates custom markers' WGSL with `translate`, the package's translator:
-/// `(wgsl: string) => Promise<string>`, resolving to a JSON object of each entry point's GLSL.
-#[wasm_bindgen(js_name = setTranslator)]
-pub fn set_translator(translate: js_sys::Function) {
-    latkit::host::Browser::set_translator(translate);
-}
-
 /// A CSS `linear-gradient` toward `direction` through `map`, given as JSON (a catalog name or
 /// custom colors), in the colors the GPU draws on `background` (a JSON color) at `contrast`. A
 /// categorical map gets one band per category.
