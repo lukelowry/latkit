@@ -177,7 +177,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   base.destroy();
 });
 
-test('live readers recover at a bad publication and honor legacy index defaults', async () => {
+test('live readers recover at a bad publication', async () => {
   const files = new Map();
   const store = {
     async read(path) {
@@ -198,7 +198,8 @@ test('live readers recover at a bad publication and honor legacy index defaults'
     chunk: 8,
     maxPendingBytes: 42_432,
   });
-  const index = JSON.parse(new TextDecoder().decode(files.get('live.json')));
+  // The index as created: readers below open before any publication the writer makes.
+  const created = files.get('live.json');
   const at = Array.from({ length: 70 }, (_, i) => i);
   const patch = new Patch('grid').append('Bus', at, { v: new Float64Array(7000) });
   assert(patch.byteLength > 42_432);
@@ -218,10 +219,7 @@ test('live readers recover at a bad publication and honor legacy index defaults'
     archived: [row],
     final: true,
   });
-  delete index.maxPendingBytes;
-  delete index.ending;
-  const fetch = async (p) =>
-    p === 'live.json' ? new TextEncoder().encode(JSON.stringify(index)) : store.read(p);
+  const fetch = async (p) => (p === 'live.json' ? created : store.read(p));
   const reader = await Tiles.live('grid', 'live.json', { fetch });
   await reader.apply(control(1n, zero));
   await assert.rejects(
@@ -245,10 +243,7 @@ test('live readers recover at a bad publication and honor legacy index defaults'
   await reader.apply(another);
   const final = await writer.finish();
   await reader.apply(final);
-  const finished = JSON.parse(new TextDecoder().decode(files.get('live.json')));
-  delete finished.ending;
-  Object.assign(index, finished);
-  const reopened = await Tiles.live('grid', 'live.json', { fetch });
+  const reopened = await Tiles.live('grid', 'live.json', { fetch: store.read });
   assert.deepEqual(reopened.cursor, reader.cursor);
   await assert.rejects(reopened.apply({ ...another, seq: 3n }), { code: 'invalid' });
   reopened.destroy();

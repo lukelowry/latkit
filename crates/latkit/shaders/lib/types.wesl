@@ -563,7 +563,7 @@ struct Frame {
     fitting: u32,
     // 1 when the target stores linear color (an sRGB format), so outputs convert from sRGB.
     linear: u32,
-    // Camera-motion fade, from 0 while comets rest to 1.
+    // How far comets show, from 0 while the camera moves to 1 once it rests.
     flow_shown: f32,
     zoom: f32,
     // The grid on a plane or the earth: its kind, how far its finer step has faded in (0 to 1),
@@ -758,7 +758,8 @@ struct Mark {
     flow_length: f32,
     flow_width: f32,
     flow_unit: u32,
-    // Seconds to write into row travel this frame, and visible time since the last write.
+    // Comets: the seconds the travel pass adds to rows' travel this frame, and the seconds comets
+    // have moved on since their rows' travel was written.
     flow_step: f32,
     flow_time: f32,
     gap: f32,

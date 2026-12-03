@@ -13,7 +13,6 @@
 //! level's coordinate pages contain it, because every write stores an entry's coordinates and every
 //! row block's values together.
 
-use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -1901,7 +1900,7 @@ impl Samples {
         gathered.keep(logs);
         gathered.reads(self.start..self.end);
         gathered.layout = layout;
-        gathered.lineage = rustc_hash::FxBuildHasher.hash_one((self.lineage, rows)).max(1);
+        gathered.lineage = crate::stamp::stamp_of((self.lineage, rows));
     }
 }
 

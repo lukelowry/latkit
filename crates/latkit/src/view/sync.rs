@@ -42,7 +42,6 @@ use crate::data::{
 };
 use crate::derive::order::Order;
 use crate::derive::shapes::PagedShapes;
-use crate::derive::stamp_of;
 use crate::derive::{Beside, Derivations};
 use crate::expr::compile::{ColumnUse, Program, Reads, Words};
 use crate::gpu::Inner;
@@ -51,6 +50,7 @@ use crate::gpu::packed::{self, Packing};
 use crate::gpu::shaders as wgsl;
 use crate::gpu::work::{Count, Queue};
 use crate::scene::mark::Style;
+use crate::stamp::stamp_of;
 use crate::{Name, Snapshot, Table};
 
 const WORDS: usize = wgsl::COLUMN_WORDS as usize;
@@ -2294,7 +2294,7 @@ impl<'g> Builder<'g> {
         self.plan = Some(Arc::new(plan));
         self.across = prior.map_or_else(Log::default, |(old, _)| old.across.clone()).with_suffix(first, &across);
         let read: Vec<u64> = blocks.iter().map(|(samples, _)| samples.lineage()).collect();
-        self.lineage = crate::derive::stamp_of((axis.lineage(), read));
+        self.lineage = crate::stamp::stamp_of((axis.lineage(), read));
     }
 
     /// A cursor for each of `pages` pages of rows, at `frame` and the frame after it. A page that

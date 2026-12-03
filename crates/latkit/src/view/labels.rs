@@ -33,13 +33,14 @@ use super::passes::offset;
 use super::sync::Source;
 use super::variants::{MarkVariants, Stage};
 use crate::Name;
-use crate::derive::{Derived, stamp_of};
+use crate::derive::Derived;
 use crate::gpu::Inner;
 use crate::gpu::atlas::{self, Glyphs};
 use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
 use crate::gpu::shaders as wgsl;
 use crate::host::TextRun;
+use crate::stamp::stamp_of;
 
 /// The most texts the host sets per frame, and the most time setting them and building their
 /// distance fields may take.

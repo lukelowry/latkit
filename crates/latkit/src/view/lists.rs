@@ -19,7 +19,7 @@ use super::marks::{Holding, Shown};
 use super::passes::offset;
 use super::variants::MarkVariants;
 use crate::data::{Field, RowIds, Version};
-use crate::derive::{Derived, stamp_of};
+use crate::derive::Derived;
 use crate::expr::compile::{Deps, Program, Reads};
 use crate::gpu::Inner;
 use crate::gpu::listing::Background;
@@ -28,6 +28,7 @@ use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
 use crate::gpu::shaders::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::scene::mark::MarkKind;
+use crate::stamp::stamp_of;
 use crate::{Mark, Space};
 
 /// A listed mark's segment list (see `Shown::listed`), used when its rows have different numbers

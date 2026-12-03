@@ -20,10 +20,10 @@ use std::sync::Arc;
 use super::View;
 use super::axes::{GAP as LABEL_GAP, Gutters, TICK, Writer, gutters, label, line, step, ticks};
 use super::camera::Area;
-use crate::derive::stamp_of;
 use crate::expr::Domain;
 use crate::gpu::Inner;
 use crate::gpu::shaders as wgsl;
+use crate::stamp::stamp_of;
 use crate::{Axis, Category, Color, ColormapKind, Expr, Mark, Marker, Place, Shape, Space, Theme};
 
 /// Ems between the view's edge, inside its insets, and the guides beside it, unless the theme sets

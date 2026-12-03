@@ -42,6 +42,7 @@ mod scene;
 mod schema;
 #[cfg(feature = "gpu")]
 mod shot;
+mod stamp;
 #[cfg(feature = "gpu")]
 mod tiles;
 #[cfg(feature = "gpu")]

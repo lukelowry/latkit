@@ -94,13 +94,12 @@ accept only safe integers. In Rust, `Patch::from_bytes` decodes with the default
 
 ## Live recording index
 
-A `TileWriter` keeps `live.json`, version 1, in the recording's directory. Paths in it are
-relative to that directory. `fields` lists the recorded fields in order: a field's place is its
-`{field}` in `url`, which names spans as a `frames.json` does.
+A `TileWriter` keeps `live.json` in the recording's directory. Paths in it are relative to that
+directory. `fields` lists the recorded fields in order: a field's place is its `{field}` in `url`,
+which names spans as a `frames.json` does. Like the [bytes](#bytes), the index has no version.
 
 ```json
 {
-  "version": 1,
   "recording": "run-42",
   "fields": [["Bus", "voltage"]],
   "chunk": 64,
@@ -127,10 +126,8 @@ Batch numbers and entry counts are unsigned 64-bit integers written as decimal s
 per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
 `k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of `chunk`.
 `maxPendingBytes` is the most bytes of entries not yet archived that the writer and every reader
-hold. Encoded batches follow the LATK frame limit of 256 MiB. Version-1 indexes that omit
-`maxPendingBytes` use a 256 MiB entry budget. `checkpoint.data` holds the entries not yet archived
-at batch `seq`, and `last` the coordinate of each field's last frame. Each checkpoint is a file under
-`checkpoints/`. `published` may be newer than the checkpoint. `ending` names the last batch once
-the writer began to finish, before it writes the last spans, which are partly full. Earlier
-version-1 indexes use their final publication to determine the last batch when `ending` is absent. Once `final`,
-the directory also holds a `frames.json` of the whole recording.
+hold. `checkpoint.data` holds the entries not yet archived at batch `seq`, and `last` the
+coordinate of each field's last frame. Each checkpoint is a file under `checkpoints/`. `published`
+may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
+the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
+directory also holds a `frames.json` of the whole recording.

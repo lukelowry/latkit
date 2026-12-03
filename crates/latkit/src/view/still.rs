@@ -17,8 +17,8 @@ use super::View;
 use super::passes::Work;
 use super::resources::MARK_STRIDE;
 use super::variants::Stage;
-use crate::derive::stamp_of;
 use crate::gpu::shaders as wgsl;
+use crate::stamp::stamp_of;
 
 /// Where a frame starts from the still. The still holds the rows of the marks before `rows`. A frame
 /// draws the comets of mark `comets` first, whose rows the still holds, then the marks from `rows`

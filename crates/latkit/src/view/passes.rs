@@ -15,7 +15,6 @@ use super::sync::Source;
 use super::variants::{Draw, MarkVariants, Stage};
 use super::{Frame, View};
 use crate::data::Field;
-use crate::derive::stamp_of;
 use crate::expr::compile::{Deps, Reads};
 use crate::expr::cpu::Rows;
 use crate::gpu::Inner;
@@ -24,6 +23,7 @@ use crate::gpu::readback::Readback;
 use crate::gpu::screen::StrokeRead;
 use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::{MarkKind, Primitive};
+use crate::stamp::stamp_of;
 
 #[derive(Clone, Copy)]
 pub(super) enum StrokeDemand {

@@ -16,11 +16,12 @@
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
-use super::{Derive, Derived, Input, Jobs, Tables, beside, kept, stamp_of};
+use super::{Derive, Derived, Input, Jobs, Tables, beside, kept};
 use crate::Mark;
 use crate::Pending;
 use crate::data::{Field, Keyed, Name, Reference, Table, UNWIRED, Values};
 use crate::host::Job;
+use crate::stamp::stamp_of;
 
 /// The most rows whose lanes are assigned on the frame. That takes under two milliseconds, once,
 /// by code small enough for the module that draws to carry, so a graph of this size opens without

@@ -30,13 +30,13 @@ use super::sync::{Course, Plan};
 use super::variants::{Draw, MarkVariants};
 use super::{Frame, View};
 use crate::Space;
-use crate::derive::stamp_of;
 use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
 use crate::gpu::pipelines::{Asked, Projection, Variant};
 use crate::gpu::retired::Retired;
 use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::MarkKind;
+use crate::stamp::stamp_of;
 
 /// The widest a row in a slate strokes, in CSS pixels. A strip draws the segments within a
 /// stroke's reach of its columns, so the reach has a bound.

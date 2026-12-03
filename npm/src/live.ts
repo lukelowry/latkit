@@ -100,8 +100,7 @@ export interface TileWriterOptions {
   chunk?: number;
   /**
    * The most bytes of entries not yet archived, for the writer and every reader. An append past it
-   * waits for the archive. Encoded batches use the LATK frame limit of 256 MiB. The entry budget
-   * stays the recording's, resumed or not. Defaults to 256 MiB.
+   * waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
    */
   maxPendingBytes?: number;
 }
@@ -123,7 +122,6 @@ interface Coverage {
 }
 /** `live.json`: see `docs/formats.md`. */
 interface Index {
-  version: 1;
   recording: string;
   fields: readonly (readonly [string, string])[];
   chunk: number;
@@ -209,21 +207,19 @@ function decodeIndex(bytes: Uint8Array): Index {
   try {
     const i = JSON.parse(new TextDecoder().decode(bytes)) as Index;
     if (
-      i.version !== 1 ||
       !i.checkpoint ||
       !i.published ||
       !Array.isArray(i.fields) ||
+      typeof i.maxPendingBytes !== 'number' ||
       typeof i.checkpoint.data !== 'string' ||
       typeof i.url !== 'string' ||
       !['{field}', '{level}', '{index}'].every((k) => i.url.includes(k))
     )
       throw invalid('invalid live index');
     named(i.recording);
-    // Early version-1 indexes omitted the byte limit and finish intent.
-    i.maxPendingBytes = budget(i.maxPendingBytes);
+    budget(i.maxPendingBytes);
     const checkpoint = decimal(i.checkpoint.seq);
     const published = decimal(i.published.seq);
-    if (i.ending === undefined) i.ending = i.published.final ? i.published.seq : null;
     if (i.ending !== null) {
       const ending = decimal(i.ending);
       if (ending < checkpoint || ending < published || (i.published.final && ending !== published))
@@ -634,7 +630,6 @@ export class TileWriter {
       options.chunk ??
       Math.max(8, Math.min(256, 8 * Math.floor(maxPendingBytes / (8 * bytesPerEntry))));
     const index: Index = {
-      version: 1,
       recording,
       fields,
       chunk,

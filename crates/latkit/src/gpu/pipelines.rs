@@ -516,7 +516,7 @@ impl Asked {
             Asked::Shader(variant) => variant.label(),
             Asked::Hooked(hooks, variant) => format!("{} hooks {:016x}", variant.label(), hooks.stamp()),
             Asked::Kernel(source, variant) => {
-                format!("{} kernel {:016x}", variant.label(), crate::derive::stamp_of(source))
+                format!("{} kernel {:016x}", variant.label(), crate::stamp::stamp_of(source))
             }
         }
     }

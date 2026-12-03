@@ -413,8 +413,7 @@ Options for [`TileWriter.create()`](#tilewriter-create).
 {#tilewriteroptions-maxpendingbytes .member}
 **`maxPendingBytes`**`?: number` [¶](#tilewriteroptions-maxpendingbytes){.headerlink}
 : The most bytes of entries not yet archived, for the writer and every reader. An append past it
-  waits for the archive. Encoded batches use the LATK frame limit of 256 MiB. The entry budget
-  stays the recording's, resumed or not. Defaults to 256 MiB.
+  waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
 
 (data)=
 

@@ -59,32 +59,32 @@ export async function recording(
   // Publications by the batch they follow: what a reader takes after that batch.
   const publications = new Map<number, LivePublished[]>();
   const framesPerBatch = 10;
+  const warm = Math.floor(Math.min(10, batches / 3));
   const appended: number[] = [];
   let archivedBatches = 0;
   const archive: number[] = [];
   const errors: string[] = [];
   let control = 0;
-  const countPublication = (published: LivePublished) => {
-    control += new TextEncoder().encode(
-      JSON.stringify(published, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
-    ).length;
-  };
   writer?.on('error', (e) => errors.push(e.message));
   writer?.on('published', (published) => {
+    const batch = Number(published.seq) - 1;
+    // The bytes readers take of the publications after the batches measured.
+    if (batch >= warm)
+      control += new TextEncoder().encode(
+        JSON.stringify(published, (_, v: unknown) => (typeof v === 'bigint' ? String(v) : v)),
+      ).length;
     if (mode === 'reader') {
-      const batch = Number(published.seq) - 1;
       const saved = publications.get(batch);
       if (saved) saved.push(published);
       else publications.set(batch, [published]);
+      return;
     }
-    if (mode === 'writer') {
-      const now = performance.now();
-      const end = Number(published.archived[0]![0]!) / framesPerBatch;
-      while (archivedBatches + 1 <= end) {
-        const at = appended[archivedBatches++];
-        if (at !== undefined) archive.push(now - at);
-      }
-      if (appended.length) countPublication(published);
+    // A batch is archived once the frames archived reach its last.
+    const now = performance.now();
+    const end = Number(published.archived[0]![0]!) / framesPerBatch;
+    while (archivedBatches + 1 <= end) {
+      const at = appended[archivedBatches++];
+      if (at !== undefined) archive.push(now - at);
     }
   });
   const producer = new Worker(new URL('./live-feed.ts', import.meta.url), { type: 'module' });
@@ -96,11 +96,9 @@ export async function recording(
       producer.postMessage([rows, i, framesPerBatch]);
     });
   if (reader && writer) {
-    try {
-      for (let i = 0; i < batches; i++) await writer.append(await batch(i));
-    } finally {
-      await writer.finish();
-    }
+    for (let i = 0; i < batches; i++) await writer.append(await batch(i));
+    await writer.finish();
+    // Only the reader holds the recording while it is measured.
     writer.destroy();
   }
   fetched = 0;
@@ -138,45 +136,38 @@ export async function recording(
     device: number[] = [],
     uploaded: number[] = [];
   const samples = [];
-  const warm = Math.floor(Math.min(10, batches / 3));
   let startedTasks = 0,
     wire = 0;
-  let mainTaskMsPerUpdate: number;
-  try {
-    await draw();
-    for (let i = 0; i < batches; i++) {
-      if (i === warm) startedTasks = await task();
-      const patch = await batch(i);
-      const started = performance.now(),
-        prior = gpu.work.uploaded;
-      if (reader) {
-        await reader.apply({ kind: 'append', recording: 'run', seq: BigInt(i + 1), patch });
-        for (const ack of publications.get(i) ?? []) {
-          if (i >= warm) countPublication(ack);
-          await reader.apply(ack);
-        }
-      } else if (writer) {
-        await writer.append(patch);
-        if (i >= warm) appended[i] = performance.now();
-      } else base.apply(patch);
-      const written = performance.now() - started;
-      const rendered = await draw();
-      if (i >= warm) {
-        wire += patch.length;
-        append.push(written);
-        uploaded.push(gpu.work.uploaded - prior);
-        cpu.push(rendered.cpu);
-        device.push(...rendered.device);
-      }
-      if ((i + 1) % 50 === 0 || i === batches - 1)
-        samples.push({ update: i + 1, heap: memory.buffer.byteLength, resident: gpu.resident });
-      if (pace > 0)
-        await new Promise((r) => setTimeout(r, Math.max(0, pace - performance.now() + started)));
+  await draw();
+  for (let i = 0; i < batches; i++) {
+    if (i === warm) startedTasks = await task();
+    const patch = await batch(i);
+    const started = performance.now(),
+      prior = gpu.work.uploaded;
+    if (reader) {
+      await reader.apply({ kind: 'append', recording: 'run', seq: BigInt(i + 1), patch });
+      for (const ack of publications.get(i) ?? []) await reader.apply(ack);
+    } else if (writer) {
+      await writer.append(patch);
+      if (i >= warm) appended[i] = performance.now();
+    } else base.apply(patch);
+    const written = performance.now() - started;
+    const rendered = await draw();
+    if (i >= warm) {
+      wire += patch.length;
+      append.push(written);
+      uploaded.push(gpu.work.uploaded - prior);
+      cpu.push(rendered.cpu);
+      device.push(...rendered.device);
     }
-    mainTaskMsPerUpdate = (1000 * ((await task()) - startedTasks)) / (batches - warm);
-  } finally {
-    if (mode === 'writer') await writer!.finish();
+    if ((i + 1) % 50 === 0 || i === batches - 1)
+      samples.push({ update: i + 1, heap: memory.buffer.byteLength, resident: gpu.resident });
+    if (pace > 0)
+      await new Promise((r) => setTimeout(r, Math.max(0, pace - performance.now() + started)));
   }
+  const mainTaskMsPerUpdate = (1000 * ((await task()) - startedTasks)) / (batches - warm);
+  // The last batches archive with the final spans, partly full.
+  if (writer && !reader) await writer.finish();
   if (errors.length) throw new Error(errors[0]);
   const half = Math.ceil(device.length / 2);
   return {

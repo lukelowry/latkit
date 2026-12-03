@@ -29,13 +29,14 @@ use crate::derive::order::Order;
 use crate::derive::shapes::shapings;
 use crate::derive::sight::{Domain, SPLIT_PX, Sight, meets};
 use crate::derive::tiled::Chosen;
-use crate::derive::{Input, Jobs, stamp_of};
+use crate::derive::{Input, Jobs};
 use crate::expr::cpu::Rows;
 use crate::geo::mvt::Kind as Geometry;
 use crate::geo::pmtiles::{self, Directory, Entry, Header};
 use crate::geo::tiles::{Decoded, Template, shapes_field};
 use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::{Job, Request};
+use crate::stamp::stamp_of;
 use crate::{Error, Expr, Kind, Mark, Pending, Scene};
 
 /// The most tiles drawn at once. Past this, tiles stop splitting. A view 4K CSS pixels wide, seen

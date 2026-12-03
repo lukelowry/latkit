@@ -1395,26 +1395,22 @@ impl View {
         self.needs_render() || (self.can_use(Stage::Draw) && self.holding())
     }
 
-    /// Whether comets travel along some mark's rows: a flowing mark is drawable, its theme's comet
-    /// color is visible, and its comets are large enough to see.
+    /// Whether comets travel along some mark's rows: a flowing mark is drawable and its comets show.
     fn flowing(&self) -> bool {
         let projected = self.projected();
         self.marks.iter().any(|m| {
-            let flow = &m.mark.theme_or(&self.scene.theme).flow;
-            m.drawable() && m.mark.flows() && flow.color.a > 0.0 && !tiny(flow.length, &self.scene, &projected)
+            m.drawable() && m.mark.flows() && !unseen(&m.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected)
         })
     }
 
-    /// Rests the comets of each mark too small to see, and says whether every flowing mark's are.
-    /// Sized in position units, comets shrink with the drawing as the view zooms out. With tails
-    /// under two CSS pixels they show nothing, so they rest: a mark's draw and cost nothing, and
-    /// once every mark's do, the view asks for no frames on their account.
-    pub(super) fn rest_tiny_comets(&mut self) -> bool {
+    /// Rests the comets of each mark that shows none, and says whether every flowing mark's rest.
+    /// A mark's resting comets draw and cost nothing, and once every mark's rest, the view asks for
+    /// no frames on their account.
+    pub(super) fn rest_unseen_comets(&mut self) -> bool {
         let projected = self.projected();
         let mut all = true;
         for shown in &mut self.marks {
-            let flow = &shown.mark.theme_or(&self.scene.theme).flow;
-            shown.comets_rest = flow.color.a <= 0.0 || tiny(flow.length, &self.scene, &projected);
+            shown.comets_rest = unseen(&shown.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected);
             all &= !shown.drawable() || !shown.mark.flows() || shown.comets_rest;
         }
         all
@@ -1677,8 +1673,10 @@ fn absent(shown: &Shown, snapshots: &[Snapshot], tiles: &crate::tiles::TileSets)
     (shown.compiled.is_none() && !tiles.owns(&style.data)).then(|| shown.mark.absent_from(data)).flatten()
 }
 
-/// Whether comets whose tails are `length` long are too small to see at `projected`'s zoom in
-/// `scene`.
-fn tiny(length: crate::Length, scene: &Scene, projected: &camera::Projected) -> bool {
-    matches!(length, crate::Length::Units(_)) && uniforms::px(length, scene, projected) < 2.0
+/// Whether comets styled by `flow` show nothing at `projected`'s zoom in `scene`: they are
+/// transparent, or sized in position units, which shrink with the drawing as the view zooms out,
+/// with tails under two CSS pixels.
+fn unseen(flow: &crate::FlowTheme, scene: &Scene, projected: &camera::Projected) -> bool {
+    flow.color.a <= 0.0
+        || matches!(flow.length, crate::Length::Units(_)) && uniforms::px(flow.length, scene, projected) < 2.0
 }

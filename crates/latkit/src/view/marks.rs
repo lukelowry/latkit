@@ -173,10 +173,11 @@ pub(crate) struct Shown {
     /// Whether it measures distance along its paths in position units, for comets spaced in them or
     /// on a plane seen straight down, rather than in CSS pixels on screen.
     pub(crate) along_units: bool,
-    /// Whether its comets are too small to see this frame, so they rest while other marks' travel:
-    /// they draw nothing, and nothing places or measures them.
+    /// Whether its comets show nothing this frame, transparent or too small to see, so they rest
+    /// while other marks' travel: they draw nothing, and nothing places or measures them.
     pub(crate) comets_rest: bool,
-    /// Visible travel time since the last row write, and the time to write this frame.
+    /// Seconds its comets have traveled since their rows' travel was written, and the seconds the
+    /// travel pass writes into it this frame (see `View::comets_travel`).
     pub(super) flow_time: f64,
     pub(super) flow_step: f32,
     /// What the lanes of an edge mark's table ask of its list, read when the lane column it draws
