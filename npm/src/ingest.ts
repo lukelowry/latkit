@@ -126,7 +126,7 @@ class Slot extends JobWorker<Answer> {
 
 async function endpoint(): Promise<Endpoint> {
   const runtime = recordingRuntime();
-  const create = await runtime.worker;
+  const create = await runtime.worker();
   if (!create) {
     const [, { RecordingSession }] = await Promise.all([
       localJobs(runtime.module),

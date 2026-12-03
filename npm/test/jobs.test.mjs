@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -27,7 +28,7 @@ test(
         encodeURIComponent(`
     import { parentPort, workerData } from 'node:worker_threads';
     globalThis.postMessage = (value, transfer) => parentPort.postMessage(value, transfer);
-    await import(workerData);
+    await import('data:text/javascript,' + encodeURIComponent(await workerData.text()));
     parentPort.on('message', data => globalThis.onmessage({ data }));
   `),
     );
@@ -43,11 +44,10 @@ test(
     const slow = new Promise((resolve) => {
       release = resolve;
     });
-    const worker = () => {
+    globalThis.location = new URL('https://app.example/');
+    globalThis.Worker = function (url) {
       starts++;
-      const thread = new NodeWorker(entry, {
-        workerData: pathToFileURL(path.join(directory, 'dist/worker.js')).href,
-      });
+      const thread = new NodeWorker(entry, { workerData: resolveObjectURL(url) });
       const handle = {
         postMessage(value, transfer) {
           if (value.command?.kind === 'capture') captures++;
@@ -91,14 +91,34 @@ test(
     t.after(() => {
       release();
       for (const w of workers) w.terminate();
+      delete globalThis.Worker;
+      delete globalThis.location;
     });
-    const [wasm, jobs] = ['latkit', 'latkit_jobs'].map(
-      (name) =>
-        new WebAssembly.Module(fs.readFileSync(path.join(directory, `pkg/${name}_bg.wasm`))),
+    const wasm = new WebAssembly.Module(
+      fs.readFileSync(path.join(directory, 'pkg/latkit_bg.wasm')),
     );
-    const headless = load({ rendering: false, jobs, worker });
-    assert.equal(headless, load({ rendering: false }));
-    await headless;
+    const jobs = 'https://cdn.example/latkit/jobs.wasm';
+    const worker = 'https://cdn.example/latkit/worker.js';
+    let modules = 0;
+    let downloads = 0;
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      if (url === jobs) {
+        modules++;
+        return new Response(fs.readFileSync(path.join(directory, 'pkg/latkit_jobs_bg.wasm')));
+      }
+      assert.equal(url, worker);
+      if (++downloads === 1) return new Response(null, { status: 503 });
+      return new Response(fs.readFileSync(path.join(directory, 'dist/worker.js')));
+    });
+    const options = { rendering: false, jobs, worker };
+    const first = load(options);
+    assert.equal(first, load({ rendering: false }));
+    await assert.rejects(first, { code: 'io', message: /worker/ });
+    const retry = load(options);
+    assert.equal(retry, load(options));
+    await retry;
+    assert.equal(downloads, 2);
+    assert.equal(modules, 1, 'retrying the worker shares the original jobs compilation');
     const files = new Map();
     const store = {
       async read(p) {
@@ -119,6 +139,7 @@ test(
       chunk: 8,
       maxPendingBytes: 42_432,
     });
+    assert.equal(downloads, 2, 'opening a writer reuses the successfully downloaded worker');
     const batch = (first) =>
       new Patch('grid')
         .append(

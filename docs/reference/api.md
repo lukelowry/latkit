@@ -225,7 +225,8 @@ writer.destroy();
 
 {#tilewriter-source .member}
 **`source`**`(): Promise<`[`Tiles`](#tiles)`>` [¶](#tilewriter-source){.headerlink}
-: Attaches one live rendering source shared by all views on this page.
+: Attaches one live rendering source shared by all views on this page. Destroying the writer
+  while the source is opening rejects the call with a `destroyed` error.
 
 {#tilewriter-create .member}
 `static` **`create`**`(base:` [`Data`](#data) `|` [`Snapshot`](#snapshot) `| Uint8Array, options:` [`TileWriterOptions`](#tilewriteroptions)`): Promise<TileWriter>` [¶](#tilewriter-create){.headerlink}
@@ -271,7 +272,8 @@ writer.destroy();
 
 {#tilewriter-destroy .member}
 **`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
-: Stops recording, once archiving under way ends, and releases both sources.
+: Stops recording, cancels queued work, and releases resources after active writes settle.
+  Await [`TileWriter.finish()`](#tilewriter-finish) first to leave a finalized archive.
 
 (liveframes)=
 

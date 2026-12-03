@@ -8,8 +8,15 @@ import { build } from 'esbuild';
 test('installed package imports without WASM, retries failures, and shares initialization', async (t) => {
   const directory = process.env.LATKIT_TEST_PACKAGE;
   assert(directory, 'run through cargo xtask package-test');
+  const wasm = 'https://example.invalid/latkit.wasm';
+  const jobs = 'https://example.invalid/latkit_jobs.wasm';
+  const worker = 'https://example.invalid/worker.js';
   let requests = 0;
-  t.mock.method(globalThis, 'fetch', async () => {
+  let workers = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === worker)
+      return ++workers === 1 ? new Response(null, { status: 503 }) : new Response('');
+    assert.equal(url, wasm);
     requests++;
     if (requests === 1) return new Response('retry', { status: 503 });
     return new Response(fs.readFileSync(path.join(directory, 'pkg/latkit_bg.wasm')), {
@@ -31,18 +38,30 @@ test('installed package imports without WASM, retries failures, and shares initi
   });
   assert.equal(requests, 0);
   // A page that says where the WebAssembly is says where the jobs module is too.
-  const wasm = 'https://example.invalid/latkit.wasm';
-  const jobs = 'https://example.invalid/latkit_jobs.wasm';
   await assert.rejects(load({ wasm }), { code: 'invalid', path: 'jobs' });
   assert.equal(requests, 0);
-  const first = load({ wasm, jobs });
+  globalThis.location = new URL('https://app.example/');
+  globalThis.Worker = class {};
+  t.after(() => {
+    delete globalThis.Worker;
+    delete globalThis.location;
+  });
+  const first = load({ wasm, jobs, worker });
   assert.equal(first, load());
   await assert.rejects(first, { code: 'io' });
-  const retry = load({ wasm: new URL(wasm), jobs });
+  const prepared = load({ wasm, jobs, worker });
+  await assert.rejects(prepared, { code: 'io' });
+  assert.equal(workers, 1);
+  await assert.rejects(load({ wasm: 'https://example.invalid/other.wasm' }), {
+    code: 'io',
+    message: /other options/,
+  });
+  const retry = load({ wasm: new URL(wasm), jobs, worker });
   assert.equal(retry, load({ wasm, jobs }));
   await retry;
   assert.equal(load(), retry, 'loaded once');
   assert.equal(requests, 2, 'the jobs module waits for a first job');
+  assert.equal(workers, 2, 'the renderer retries the worker download');
   await assert.rejects(load({ wasm: 'https://example.invalid/other.wasm', jobs }), { code: 'io' });
   await assert.rejects(
     load({

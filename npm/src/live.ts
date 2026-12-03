@@ -545,8 +545,7 @@ export class TileWriter {
   #failure?: Error;
   /** The last batch, once `finish()` began: the recording takes none after it. */
   #endsAt?: bigint;
-  #closed = false;
-  readonly #storage = new AbortController();
+  readonly #lifetime = new AbortController();
   #released = false;
   readonly #updates = new Map<Listener, Uint32Array | undefined>();
   #subscriptions?: ReturnType<typeof subscriptions>;
@@ -577,26 +576,33 @@ export class TileWriter {
     return result;
   }
 
-  /** Attaches one live rendering source shared by all views on this page. */
+  /** Attaches one live rendering source shared by all views on this page. Destroying the writer
+   * while the source is opening rejects the call with a `destroyed` error. */
   source(): Promise<Tiles> {
-    return this.#command(async () => {
+    const { signal } = this.#lifetime;
+    const opening = this.#command(async () => {
       this.#check();
       if (this.#local) return this.#local.source;
-      await load();
+      await load({ signal });
       const fetch = (path: string) => this.#store.read(path);
       const index = this.#index;
       const snapshot = index.published.final
         ? {
             metadata: JSON.stringify(index.checkpoint),
-            bytes: await readStored(this.#store, index.checkpoint.data),
+            bytes: await readStored(this.#store, index.checkpoint.data, {
+              signal: AbortSignal.any([signal, due().signal]),
+            }),
           }
         : await this.#owner.run({ kind: 'capture' });
+      this.#check();
       const checkpoint = { ...index.checkpoint, ...(JSON.parse(snapshot.metadata!) as Frontier) };
       this.#local = LiveTiles.fromBase(this.#name, { ...index, checkpoint }, snapshot.bytes!, {
         fetch,
       });
       return this.#local.source;
     });
+    // A queued command or active capture can outlive the caller's wait.
+    return waited(opening, { signal }, 'opening recording source').finally(() => this.#check());
   }
 
   /**
@@ -701,7 +707,7 @@ export class TileWriter {
       throw invalid('the recording was finished');
     const input = frameBytes(patch);
     const take = () =>
-      stagedInputs.run(input.byteLength, this.#storage.signal, () => {
+      stagedInputs.run(input.byteLength, this.#lifetime.signal, () => {
         const command: Batch = { kind: 'append', seq, bytes: new Uint8Array(input), frames: false };
         return this.#command(async () => {
           const { entries, filters, fields } = (this.#subscriptions ??= subscriptions(
@@ -724,7 +730,7 @@ export class TileWriter {
                 code: 'io',
                 message: 'recording worker returned an incomplete batch',
               });
-            if (this.#closed) throw thrown({ code: 'destroyed', message: 'writer was closed' });
+            this.#check();
             released = await this.#replayed(seq);
             if (released) await this.#owner.run(released);
             if (this.#owner.requiresCheckpoint(command.bytes.byteLength))
@@ -839,7 +845,7 @@ export class TileWriter {
       if (this.#index.published.final) return this.cursor;
       if (last.seq === String(this.#seq) && same(last.archived, this.#index.published.archived))
         return this.cursor;
-      return archiveWrites.run(Infinity, this.#storage.signal, async () => {
+      return archiveWrites.run(Infinity, this.#lifetime.signal, async () => {
         const captured = await this.#command(() => this.#owner.run({ kind: 'capture' }));
         const bytes = captured.bytes!;
         const frontier = JSON.parse(captured.metadata!) as Frontier;
@@ -881,8 +887,7 @@ export class TileWriter {
   /** Stops recording, cancels queued work, and releases resources after active writes settle.
    * Await {@link TileWriter.finish} first to leave a finalized archive. */
   destroy() {
-    this.#closed = true;
-    this.#storage.abort(
+    this.#lifetime.abort(
       thrown({ code: 'destroyed', message: 'this recording has been destroyed' }),
     );
     this.#release();
@@ -892,8 +897,7 @@ export class TileWriter {
   }
 
   #check() {
-    if (this.#closed)
-      throw thrown({ code: 'destroyed', message: 'this recording has been destroyed' });
+    this.#lifetime.signal.throwIfAborted();
   }
 
   /** Checks that the writer may change its archive: no append under way, every batch replayed. */
@@ -917,7 +921,7 @@ export class TileWriter {
 
   /** Archives what the batches completed, in the background, and again while batches complete more. */
   #archive() {
-    if (this.#closed || this.#index.published.final) return;
+    if (this.#lifetime.signal.aborted || this.#index.published.final) return;
     if (this.#archiving) {
       this.#again = true;
       return;
@@ -930,7 +934,7 @@ export class TileWriter {
           this.#again = false;
           const published = await this.#publish(false);
           if (published) emit(this.#updates, published);
-        } while (this.#again && !this.#closed);
+        } while (this.#again && !this.#lifetime.signal.aborted);
         this.#failure = undefined;
       } catch (cause) {
         this.#failure = cause instanceof Error ? cause : new Error(String(cause));
@@ -974,7 +978,7 @@ export class TileWriter {
       let nextBytes = first.nextBytes!;
       while (nextBytes > 0) {
         const bytes = Math.max(1024 * 1024, nextBytes);
-        nextBytes = await archiveWrites.run(bytes, this.#storage.signal, async () => {
+        nextBytes = await archiveWrites.run(bytes, this.#lifetime.signal, async () => {
           const group = await this.#command(() => this.#owner.run({ kind: 'next', bytes }));
           await putAll(this.#store, recording + '/', group.files!);
           return group.nextBytes!;
@@ -982,7 +986,7 @@ export class TileWriter {
       }
       let checkpoint = this.#index.checkpoint;
       if (final) {
-        checkpoint = await archiveWrites.run(Infinity, this.#storage.signal, async () => {
+        checkpoint = await archiveWrites.run(Infinity, this.#lifetime.signal, async () => {
           const path = recording + '/final.latk';
           const result = await this.#command(() =>
             this.#owner.run({ kind: 'finalIndex', path, template: this.#index.url }),
@@ -1028,7 +1032,8 @@ export class TileWriter {
 
   /** Releases both sources once destroyed and idle. */
   #release() {
-    if (!this.#closed || this.#released || this.#appending || this.#working > 0) return;
+    if (!this.#lifetime.signal.aborted || this.#released || this.#appending || this.#working > 0)
+      return;
     this.#released = true;
     if (this.#local) {
       this.#local.reader.destroy();

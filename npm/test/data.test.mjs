@@ -328,6 +328,43 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   base.destroy();
 });
 
+test('destroying a writer rejects a source opening its finished checkpoint', async (t) => {
+  const files = new Map();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const write = async (path, bytes) => files.set(path, bytes);
+  const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 1 }).toBytes();
+  const writer = await TileWriter.create(base, {
+    recording: 'run',
+    fields: [['Bus', 'v']],
+    store: {
+      put: write,
+      publish: write,
+      async read(path) {
+        assert.equal(path, 'run/final.latk');
+        entered.resolve();
+        await release.promise;
+        return files.get(path);
+      },
+    },
+  });
+  t.after(() => {
+    release.resolve();
+    writer.destroy();
+  });
+  await writer.append(new Patch().append('Bus', [0], { v: [1] }));
+  await writer.finish();
+  const opening = writer.source();
+  await entered.promise;
+  const queued = writer.source();
+  writer.destroy();
+  await Promise.all(
+    [opening, queued].map((source) => assert.rejects(source, { code: 'destroyed' })),
+  );
+  release.resolve();
+  await assert.rejects(writer.source(), { code: 'destroyed' });
+});
+
 test('live readers recover at a bad publication', async () => {
   const files = new Map();
   const store = {

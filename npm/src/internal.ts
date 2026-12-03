@@ -298,6 +298,16 @@ export async function bytesOf(
   return { bytes: await waited(collect(stream, due.signal), due, `reading ${what}`), base };
 }
 
+/** @internal Shares an in-flight or successful load. The next caller retries a failed attempt. */
+export function sharedLoad<T>(start: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () =>
+    (pending ??= start().catch((error: unknown) => {
+      pending = undefined;
+      throw error;
+    }));
+}
+
 /**
  * @internal Fetches `url`, one of the package's assets. An asset that keeps arriving takes as long
  * as it takes. One whose server says nothing for 30 seconds, before its answer or within its body,

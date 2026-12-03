@@ -2,7 +2,7 @@
 
 import init, * as bindings from '../pkg/latkit.js';
 import { encoder } from './encoder.js';
-import { asset, loaded, stop, thrown, waited, type Wait } from './internal.js';
+import { asset, loaded, sharedLoad, stop, thrown, waited, type Wait } from './internal.js';
 import { compiled, jobs } from './jobs.js';
 
 interface Configured {
@@ -13,7 +13,7 @@ interface Configured {
 
 let configured: Configured | undefined;
 let loading: Promise<void> | undefined;
-let jobsLoading: Promise<void> | undefined;
+let rendererInstantiated = false;
 
 /** The jobs assets shared by writers and views, also usable before the renderer is loaded. */
 let runtime: ReturnType<typeof jobsRuntime> | undefined;
@@ -21,13 +21,11 @@ function jobsRuntime(options: Configured) {
   const module = compiled(
     options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
   );
-  const worker =
-    typeof options.worker === 'function'
-      ? Promise.resolve(options.worker)
-      : typeof Worker === 'function'
-        ? workerAt(options.worker ?? new URL('./worker.js', import.meta.url).href)
-        : undefined;
-  return { module, worker };
+  const worker = sharedLoad(() => prepareWorker(options.worker));
+  const ready = sharedLoad(async () => {
+    await Promise.all([module(), worker()]);
+  });
+  return { module, worker, ready };
 }
 
 /** @internal The jobs runtime, initialized independently of the renderer. */
@@ -86,7 +84,7 @@ export function load(
     worker: text(options.worker),
   };
   const differs = (Object.keys(asked) as (keyof Configured)[]).some((key) => {
-    const fixed = key === 'wasm' ? !!loading : !!loading || !!runtime;
+    const fixed = !!loading || (key === 'wasm' ? rendererInstantiated : !!runtime);
     return (
       asked[key] !== undefined &&
       (fixed || configured?.[key] !== undefined) &&
@@ -115,21 +113,11 @@ export function load(
       );
   }
   configured = next;
-  if (options.rendering === false) {
-    if (!jobsLoading) {
-      const { module, worker } = recordingRuntime();
-      jobsLoading = Promise.all([module(), worker])
-        .then(() => {})
-        .catch((cause: unknown) => {
-          jobsLoading = undefined;
-          throw cause;
-        });
-    }
-    return within(jobsLoading, options);
-  }
+  if (options.rendering === false) return within(recordingRuntime().ready(), options);
   if (loading) return within(loading, options);
   loading = initialize(configured).catch((cause: unknown) => {
-    configured = runtime ? { jobs: configured?.jobs, worker: configured?.worker } : undefined;
+    if (!rendererInstantiated)
+      configured = runtime ? { jobs: configured?.jobs, worker: configured?.worker } : undefined;
     loading = undefined;
     throw thrown({ code: 'io', message: 'could not load latkit', cause });
   });
@@ -147,41 +135,39 @@ function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
  * on another origin is fetched meanwhile. GPU creation is lazy.
  */
 async function initialize(options: Configured) {
-  const instantiated = init(
-    options.wasm === undefined ? undefined : { module_or_path: options.wasm },
-  );
-  await instantiated;
+  await init(options.wasm === undefined ? undefined : { module_or_path: options.wasm });
+  // wasm-bindgen keeps this instance even if the subsequent worker download fails.
+  rendererInstantiated = true;
   bindings.onStop(stop);
   const { module, worker } = recordingRuntime();
-  bindings.setJobs(jobs(module, await worker));
+  bindings.setJobs(jobs(module, await worker()));
   if (typeof VideoEncoder === 'function') bindings.setEncoder(encoder);
   loaded(bindings);
 }
 
 /**
- * Creates workers running the worker bundle at `url`. A browser starts workers only from the
+ * Prepares a factory for the configured worker. A browser starts workers only from the
  * page's origin, so the page fetches a bundle on another origin and starts it from a blob. If that
- * fetch fails, or its server goes silent, each job fails with an `io` error.
+ * fetch fails, preparation rejects with an `io` error and a later call can retry.
  */
-async function workerAt(url: string): Promise<() => Worker> {
-  const page = globalThis.location?.href;
-  const href = new URL(url, page).href;
-  if (page === undefined || new URL(href).origin === new URL(page).origin)
-    return () => new Worker(href);
+async function prepareWorker(source: Configured['worker']): Promise<(() => Worker) | undefined> {
+  if (typeof source === 'function') return source;
+  if (typeof Worker !== 'function') return undefined;
+  const url = source ?? new URL('./worker.js', import.meta.url).href;
   try {
-    const response = await asset(href);
+    const page = globalThis.location;
+    const scriptURL = new URL(url, page?.href);
+    if (!page || scriptURL.origin === page.origin) return () => new Worker(scriptURL);
+    const response = await asset(scriptURL.href);
     const script = URL.createObjectURL(
       new Blob([await response.arrayBuffer()], { type: 'text/javascript' }),
     );
     return () => new Worker(script);
   } catch (cause) {
-    const error = thrown({
+    throw thrown({
       code: 'io',
-      message: `could not load latkit's worker from ${href}`,
+      message: `could not load latkit's worker from ${url}`,
       cause,
     });
-    return () => {
-      throw error;
-    };
   }
 }

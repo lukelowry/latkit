@@ -5,7 +5,7 @@
  * receives the compiled module once and has its own WebAssembly memory.
  */
 
-import { asset, thrown, type LatkitError } from './internal.js';
+import { asset, sharedLoad, thrown, type LatkitError } from './internal.js';
 
 /** A worker's message: that it is ready, a job's bytes, or why it failed. */
 interface Answer {
@@ -27,27 +27,19 @@ function failure(cause: unknown): LatkitError {
  * when its server answers an error or goes silent.
  */
 export function compiled(source: string | WebAssembly.Module): () => Promise<WebAssembly.Module> {
-  let loading: Promise<WebAssembly.Module> | undefined;
-  const compile = async (url: string) => {
-    const response = await asset(url);
-    // A server that names another content type gets the bytes compiled once they are all here.
-    const streams = response.headers.get('Content-Type')?.startsWith('application/wasm');
-    return streams && typeof WebAssembly.compileStreaming === 'function'
-      ? WebAssembly.compileStreaming(response)
-      : WebAssembly.compile(await response.arrayBuffer());
-  };
-  return () =>
-    (loading ??=
-      typeof source === 'string'
-        ? compile(source).catch((cause: unknown) => {
-            loading = undefined;
-            throw thrown({
-              code: 'io',
-              message: `could not load latkit's jobs from ${source}`,
-              cause,
-            });
-          })
-        : Promise.resolve(source));
+  return sharedLoad(async () => {
+    if (typeof source !== 'string') return source;
+    try {
+      const response = await asset(source);
+      // A server that names another content type gets the bytes compiled once they are all here.
+      const streams = response.headers.get('Content-Type')?.startsWith('application/wasm');
+      return await (streams && typeof WebAssembly.compileStreaming === 'function'
+        ? WebAssembly.compileStreaming(response)
+        : WebAssembly.compile(await response.arrayBuffer()));
+    } catch (cause) {
+      throw thrown({ code: 'io', message: `could not load latkit's jobs from ${source}`, cause });
+    }
+  });
 }
 
 /** One jobs worker's handshake, active request and deadline. Pooling policy belongs to
