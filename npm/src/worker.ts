@@ -1,55 +1,40 @@
-/**
- * The worker that runs views' jobs. The page's first message is the compiled jobs module, which
- * the worker instantiates and acknowledges with `{ ready: true }`. Each later message is a job's
- * bytes, answered with `{ bytes }` holding the result. Failures post `{ error }`.
- */
+/** A jobs worker accepts stateless jobs or commands addressed to a recording session. */
+import { initSync, job } from '../pkg/latkit_jobs.js';
+import { RecordingSession, type Command } from './recording-session.js';
 
-import { initSync, job, Ingest } from '../pkg/latkit_jobs.js';
-import type { Command, FileBytes } from './ingest.js';
-
+const sessions = new Map<number, RecordingSession>();
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<WebAssembly.Module | Uint8Array | Command>) => void) | null;
-  postMessage(message: unknown, transfer?: Transferable[]): void;
+  onmessage: (
+    e: MessageEvent<WebAssembly.Module | Uint8Array | { session: number; command: Command }>,
+  ) => void;
+  postMessage(value: unknown, transfer?: Transferable[]): void;
 };
-
-let ready = false;
-let recording: Ingest | undefined;
 scope.onmessage = ({ data }) => {
-  const patch =
-    'kind' in data && data.kind === 'append' && data.returnPatch ? data.patch : undefined;
+  let input: Uint8Array | undefined;
   try {
     if (data instanceof WebAssembly.Module) {
       initSync({ module: data });
-      ready = true;
       scope.postMessage({ ready: true });
     } else if (data instanceof Uint8Array) {
-      if (!ready) throw new Error('worker has not received its WASM module');
       const bytes = job(data);
       scope.postMessage({ bytes }, [bytes.buffer]);
-    } else if (data.kind === 'open') {
-      recording?.free();
-      recording = new Ingest(data.base, data.metadata);
-      scope.postMessage({ ready: true });
-    } else if (!recording) {
-      throw new Error('recording worker has no checkpoint');
     } else {
-      const p = data.published;
-      if (p) recording.publish(p.seq, p.ends, p.final);
-      if (data.kind === 'append') {
-        const bytes = recording.append(data.seq, data.patch);
-        if (patch) scope.postMessage({ bytes, patch }, [bytes.buffer, patch.buffer as ArrayBuffer]);
-        else scope.postMessage({ bytes }, [bytes.buffer]);
-        return;
+      const { session, command } = data;
+      if (command.kind === 'append') input = command.bytes;
+      let owner = sessions.get(session);
+      if (!owner && command.kind === 'open') {
+        owner = new RecordingSession();
+        sessions.set(session, owner);
       }
-      const files: FileBytes[] = [];
-      recording.spans(data.final, (path: string, bytes: Uint8Array) => files.push([path, bytes]));
-      scope.postMessage(
-        { files },
-        files.map(([, bytes]) => bytes.buffer as ArrayBuffer),
-      );
+      if (!owner) throw Error('missing recording session');
+      const result = owner.run(command);
+      if (command.kind === 'close') sessions.delete(session);
+      const transfer = (result.files ?? []).map(([, bytes]) => bytes.buffer as ArrayBuffer);
+      if (result.bytes) transfer.push(result.bytes.buffer as ArrayBuffer);
+      if (input) transfer.push(input.buffer as ArrayBuffer);
+      scope.postMessage(input ? { ...result, input } : result, transfer);
     }
   } catch (error) {
-    if (patch) scope.postMessage({ error: String(error), patch }, [patch.buffer as ArrayBuffer]);
-    else scope.postMessage({ error: String(error) });
+    scope.postMessage({ error: String(error), input }, input ? [input.buffer as ArrayBuffer] : []);
   }
 };

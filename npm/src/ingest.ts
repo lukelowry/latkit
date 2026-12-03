@@ -1,159 +1,212 @@
-/** Messages for a recording on a dedicated jobs worker. */
+/** Stateful recording sessions share a bounded set of jobs workers. Each worker executes one
+ * command at a time; separate sessions keep independent heads and recovery checkpoints. */
 import { thrown } from './internal.js';
-import { recordingWorker } from './load.js';
+import { JobWorker, localJobs } from './jobs.js';
+import { recordingRuntime } from './load.js';
+import type { Answer, Batch, Command, Open, Release } from './recording-session.js';
 
-export type FileBytes = [path: string, bytes: Uint8Array];
-type Publication = { seq: bigint; ends: string; final: boolean };
-export type Command =
-  | { kind: 'open'; base: Uint8Array; metadata: string }
-  | {
-      kind: 'append';
-      seq: bigint;
-      patch: Uint8Array;
-      returnPatch?: boolean;
-      published?: Publication;
-    }
-  | { kind: 'spans'; final: boolean; published?: Publication };
+/** A pinned archive disappeared with its worker; any immutable files already written can be reused. */
+export class LostArchive extends Error {}
 
-type Answer = {
-  ready?: boolean;
-  bytes?: Uint8Array;
-  patch?: Uint8Array;
-  files?: FileBytes[];
-  error?: string;
-};
+interface Endpoint {
+  readonly lost: boolean;
+  run(command: Command): Promise<Answer>;
+  close(): void;
+}
 
-/**
- * A recording's worker. Requests run one at a time, in the order made. A worker that fails, times
- * out, or answers with an error other than `invalid` or `limit` is closed, and the next request
- * opens another from the recording's checkpoint. An open recording keeps its worker between batches
- * and releases it when it takes the final publication or is destroyed.
- */
-export class Ingest {
-  #worker?: Worker;
-  #generation = 0;
-  #cancel?: () => void;
+function refused(answer: Answer): Answer {
+  if (
+    !answer ||
+    typeof answer !== 'object' ||
+    (answer.error !== undefined && typeof answer.error !== 'string')
+  )
+    throw thrown({ code: 'io', message: 'invalid recording worker answer' });
+  if (answer.error === undefined) return answer;
+  const at = answer.error.indexOf('|');
+  const reason = at < 0 ? answer.error : answer.error.slice(at + 1);
+  const code = answer.error.slice(0, at);
+  throw code === 'invalid'
+    ? thrown({ code, steps: ['recording'], reason })
+    : thrown({ code: code === 'limit' ? code : 'io', message: reason });
+}
+
+const pool = new Set<Slot>();
+let sessionId = 0;
+class Slot extends JobWorker<Answer> {
+  users = 0;
   #queue: Promise<unknown> = Promise.resolve();
-  #disposed = false;
-
-  /** Closes the worker. The next request opens another. */
-  close() {
-    this.#generation++;
-    this.#worker?.terminate();
-    this.#worker = undefined;
-    this.#cancel?.();
+  constructor(worker: () => Worker, module: () => Promise<WebAssembly.Module>) {
+    super(worker, module, () => pool.delete(this));
   }
-
-  /** Closes the worker for good: requests made later fail as `destroyed`. */
-  dispose() {
-    this.#disposed = true;
-    this.close();
-  }
-
-  /**
-   * Sends the command `command` returns once the requests before it are answered. Opens the
-   * worker first if needed, from the command `checkpoint` returns. A command the worker refuses
-   * rejects as it said, and leaves the worker open when refused as `invalid` or `limit`.
-   */
-  request(
-    command: () => Exclude<Command, { kind: 'open' }>,
-    checkpoint: () => Extract<Command, { kind: 'open' }>,
-    returned?: (patch: Uint8Array) => void,
-  ): Promise<Answer> {
-    const run = this.#queue.then(() => this.#run(command, checkpoint, returned));
-    this.#queue = run.catch(() => undefined);
-    return run;
-  }
-
-  async #run(
-    command: () => Exclude<Command, { kind: 'open' }>,
-    checkpoint: () => Extract<Command, { kind: 'open' }>,
-    returned?: (patch: Uint8Array) => void,
-  ): Promise<Answer> {
-    if (this.#disposed) throw thrown({ code: 'destroyed', message: 'recording worker closed' });
-    let answer: Answer;
-    try {
-      if (!this.#worker) {
-        const generation = this.#generation;
-        const { worker, module } = await recordingWorker!();
-        if (generation !== this.#generation) {
-          worker.terminate();
-          throw thrown({ code: 'cancelled', message: 'recording worker closed' });
-        }
-        this.#worker = worker;
-        refused(await this.#send(worker, module));
-        const open = checkpoint();
-        refused(await this.#send(worker, open, [open.base.buffer as ArrayBuffer]));
+  command(session: number, command: Command) {
+    const run = this.#queue.then(async () => {
+      const transfer = command.kind === 'append' ? [command.bytes.buffer as ArrayBuffer] : [];
+      const answer = await this.request({ session, command }, transfer);
+      if (command.kind === 'append') {
+        if (!(answer?.input instanceof Uint8Array))
+          throw thrown({ code: 'io', message: 'recording worker did not return the input' });
+        command.bytes = answer.input;
       }
-      const sent = command();
-      const transfer = sent.kind === 'append' ? [sent.patch.buffer as ArrayBuffer] : [];
-      answer = await this.#send(this.#worker, sent, transfer);
-      if (returned) {
-        if (!answer.patch)
-          throw thrown({ code: 'io', message: 'worker did not return the recording batch' });
-        returned(answer.patch);
-      }
-    } catch (cause) {
-      this.close();
-      throw cause;
-    }
-    try {
-      refused(answer);
-    } catch (cause) {
-      // A command it couldn't take leaves it as it was. Any other failure may have broken it.
-      const code = (cause as { code?: unknown }).code;
-      if (code !== 'invalid' && code !== 'limit') this.close();
-      throw cause;
-    }
-    return answer;
-  }
-
-  /** Posts `message`, and resolves with the worker's answer, or rejects when the worker fails. */
-  #send(
-    worker: Worker,
-    message: Command | WebAssembly.Module,
-    transfer: Transferable[] = [],
-  ): Promise<Answer> {
-    return new Promise((resolve, reject) => {
-      const done = () => {
-        clearTimeout(timer);
-        this.#cancel = undefined;
-        worker.onmessage = null;
-        worker.onerror = null;
-        worker.onmessageerror = null;
-      };
-      const fail = (cause: unknown) => {
-        done();
-        reject(cause instanceof Error ? cause : new Error(String(cause)));
-      };
-      const timer = setTimeout(
-        () => fail(thrown({ code: 'timeout', message: 'recording worker timed out' })),
-        60_000,
-      );
-      this.#cancel = () => fail(thrown({ code: 'cancelled', message: 'recording worker closed' }));
-      worker.onerror = (e) => fail(thrown({ code: 'io', message: e.message }));
-      worker.onmessageerror = () =>
-        fail(thrown({ code: 'io', message: 'invalid recording worker response' }));
-      worker.onmessage = ({ data }: MessageEvent<Answer>) => {
-        done();
-        resolve(data);
-      };
-      try {
-        worker.postMessage(message, transfer);
-      } catch (cause) {
-        fail(cause);
-      }
+      return refused(answer);
     });
+    this.#queue = run.catch(() => {});
+    return run;
   }
 }
 
-/** `answer`, or the error the worker answered with: `code|reason`. */
-function refused(answer: Answer): Answer {
-  if (answer.error === undefined) return answer;
-  const at = answer.error.indexOf('|');
-  const code = answer.error.slice(0, at);
-  const reason = at < 0 ? answer.error : answer.error.slice(at + 1);
-  throw code === 'invalid'
-    ? thrown({ code, steps: ['patch'], reason })
-    : thrown({ code: code === 'limit' ? 'limit' : 'io', message: reason });
+async function endpoint(): Promise<Endpoint> {
+  const runtime = recordingRuntime();
+  const create = await runtime.worker;
+  if (!create) {
+    const [, { RecordingSession }] = await Promise.all([
+      localJobs(runtime.module),
+      import('./recording-session.js'),
+    ]);
+    const session = new RecordingSession();
+    return {
+      lost: false,
+      run: (command) =>
+        Promise.resolve().then(() => {
+          try {
+            return session.run(command);
+          } catch (error) {
+            return refused({ error: String(error) });
+          }
+        }),
+      close: () => session.close(),
+    };
+  }
+  const cap = Math.max(1, Math.min(4, globalThis.navigator?.hardwareConcurrency ?? 2));
+  let slot = Array.from(pool).sort((a, b) => a.users - b.users)[0];
+  if (!slot || (slot.users > 0 && pool.size < cap)) {
+    slot = new Slot(create, runtime.module);
+    pool.add(slot);
+  }
+  const owner = slot,
+    session = ++sessionId;
+  owner.users++;
+  return {
+    get lost() {
+      return owner.lost;
+    },
+    run: (command) => owner.command(session, command),
+    close() {
+      if (--owner.users === 0) owner.close();
+      else if (!owner.lost) void owner.command(session, { kind: 'close' }).catch(() => {});
+    },
+  };
+}
+
+/** Commands are serialized by the writer. The journal holds only accepted input and durable
+ * releases. Rotating it captures the accepted head before a later command can mutate it. */
+export class Ingest {
+  #endpoint?: Endpoint;
+  #archive?: Endpoint;
+  #description?: Answer;
+  #log: (Batch | Release)[] = [];
+  #size = 0;
+  #open: Open;
+  constructor(
+    base: Uint8Array,
+    metadata: string,
+    readonly budget: number,
+  ) {
+    this.#open = { kind: 'open', base, metadata };
+  }
+
+  async #owner() {
+    if (!this.#endpoint || this.#endpoint.lost) {
+      this.reset();
+      const host = await endpoint();
+      try {
+        this.#description = await host.run(this.#open);
+        const metadata = JSON.parse(this.#open.metadata) as { chunk: number };
+        if (metadata.chunk === 0)
+          this.#open.metadata = JSON.stringify({ ...metadata, chunk: this.#description.chunk });
+        // Recovery keeps its journal intact if this replacement worker also fails during replay.
+        for (const command of this.#log)
+          await host.run(
+            command.kind === 'append' ? { ...command, bytes: command.bytes.slice() } : command,
+          );
+      } catch (error) {
+        host.close();
+        throw error;
+      }
+      this.#endpoint = host;
+    }
+    return this.#endpoint;
+  }
+
+  async run(command: Exclude<Command, Open>): Promise<Answer> {
+    if (command.kind === 'next' || command.kind === 'finalIndex' || command.kind === 'endArchive') {
+      const pinned = this.#archive;
+      if (command.kind === 'endArchive') this.#archive = undefined;
+      if (!pinned || pinned !== this.#endpoint || pinned.lost) {
+        if (command.kind === 'endArchive') return {};
+        throw new LostArchive('recording worker lost its archive cursor');
+      }
+      try {
+        return await pinned.run(command);
+      } catch (error) {
+        if (!pinned.lost) throw error;
+        if (command.kind === 'endArchive') return {};
+        throw new LostArchive('recording worker lost its archive cursor', { cause: error });
+      }
+    }
+    const host = await this.#owner();
+    let answer: Answer;
+    try {
+      answer = await host.run(command);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code !== 'invalid' && code !== 'limit') this.reset();
+      throw error;
+    }
+    if (command.kind === 'archive') this.#archive = host;
+    return answer;
+  }
+
+  async describe() {
+    await this.#owner();
+    return this.#description!;
+  }
+
+  async capture(): Promise<Open> {
+    const answer = await this.run({ kind: 'capture' });
+    return {
+      kind: 'open',
+      base: answer.bytes!,
+      metadata: JSON.stringify({
+        ...JSON.parse(this.#open.metadata),
+        ...JSON.parse(answer.metadata!),
+      }),
+    };
+  }
+  anchor(open: Open) {
+    this.#open = open;
+    this.#log = [];
+    this.#size = 0;
+  }
+  async reserve(bytes: number) {
+    if (bytes <= this.budget && this.#size && this.#size + bytes > this.budget)
+      this.anchor(await this.capture());
+  }
+  accepted(command: Batch | Release) {
+    if (command.kind === 'append') {
+      this.#log.push({ ...command, frames: false });
+      this.#size += command.bytes.byteLength + 48;
+    } else {
+      this.#log.push(command);
+      this.#size += 48 + command.ends.length * 2;
+    }
+  }
+  reset() {
+    this.#endpoint?.close();
+    this.#endpoint = undefined;
+  }
+  close() {
+    this.reset();
+    this.#log = [];
+    this.#open.base = new Uint8Array();
+  }
 }

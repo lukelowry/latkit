@@ -131,3 +131,15 @@ coordinate of each field's last frame. Each checkpoint is a file under `checkpoi
 may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
 the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
 directory also holds a `frames.json` of the whole recording.
+
+### Live frame updates
+
+A frame update carries the recording ID, its batch sequence, and the producer's prepared
+bytes. All numbers are little endian. The four ASCII bytes `LR02` are followed by the
+unsigned 64-bit sequence. In declared field order, each field has two unsigned 64-bit
+frame indices (previous and new end). Each level, from 0 through 6, contains the new
+complete entries between those ends divided by its bucket size. An entry has one
+coordinate at level 0 and two at higher levels, stored together as float64 timestamps.
+For each row block, each side then stores its float32 values followed by the pair of
+float32 extents for each entry. A reader checks the complete layout before installing it.
+Publish events carry durable coverage separately. A finished archive uses the time-tile format above.

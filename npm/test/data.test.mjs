@@ -29,12 +29,28 @@ const ids = (data, table) => data.query({ of: table }).ids;
 const next = (writer, type) =>
   new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no ${type} event`)), 5000);
-    const off = writer.on(type, (value) => {
+    const off = writer.on(type === 'published' ? 'update' : type, (value) => {
+      if (type === 'published' && value.kind !== 'published') return;
       clearTimeout(timer);
       off();
       resolve(value);
     });
   });
+
+/** Captures one producer-emitted frame update and verifies its accepted cursor. */
+async function framesFrom(writer, patch) {
+  let frames;
+  const off = writer.on('update', (update) => {
+    if (update.kind === 'frames') frames = update;
+  });
+  try {
+    const cursor = await writer.append(patch);
+    assert.deepEqual(cursor, { recording: frames.recording, seq: frames.seq });
+    return frames;
+  } finally {
+    off();
+  }
+}
 
 test('a recording archives behind its appends, retries what failed, and resumes from its checkpoint', async () => {
   const files = new Map();
@@ -77,7 +93,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
       { v: new Float32Array(n * 2).fill(start) },
     );
   writes.length = 0;
-  const first = await writer.append(frames(0, 7));
+  const first = await framesFrom(writer, frames(0, 7));
   assert.deepEqual([first.recording, first.seq], ['run', 1n]);
   await reader.apply(first);
   assert.deepEqual(writes, [], 'no span is complete');
@@ -87,7 +103,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   held = new Promise((resolve) => (release = resolve));
   fail = () => true;
   const failed = next(writer, 'error');
-  const second = await writer.append(frames(7, 3));
+  const second = await framesFrom(writer, frames(7, 3));
   assert.deepEqual(writes, [], 'the append did not wait for the store');
   release();
   held = undefined;
@@ -97,9 +113,9 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const original = frames(10, 2).toBytes();
   const reused = Buffer.allocUnsafeSlow(original.length + 7).subarray(7);
   reused.set(original);
-  const third = await writer.append(reused);
+  const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.deepEqual(third.patch, original);
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR02');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -111,7 +127,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   await assert.rejects(writer.finish(), { code: 'invalid' }, 'the batches are replayed first');
   const before = writes.length;
   const again = next(writer, 'published');
-  for (const update of [first, second, third]) await writer.append(update.patch);
+  for (const patch of [frames(0, 7), frames(7, 3), original]) await writer.append(patch);
   assert.deepEqual(await again, ack, 'the last publication is announced again');
   assert.equal(writes.length, before, 'replaying reuses the archive');
   fail = (path) => path === 'live.json';
@@ -133,7 +149,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   assert.equal(reads[0], indexUrl);
   assert.match(reads[1], /^\/runs\/42\/run\/checkpoints\/3-8\.latk$/, 'a name of its own');
   assert.deepEqual(late.cursor, reader.cursor);
-  const batch = (seq) => ({ kind: 'append', recording: 'run', seq, patch: frames(12, 1) });
+  const batch = (seq) => ({ ...third, seq });
   await assert.rejects(late.apply(batch(5n)), { code: 'invalid' }, 'a gap');
   // A finish cut short after its last spans are written ends the recording there, resumed or not,
   // so no span is written again with other bytes.
@@ -210,7 +226,7 @@ test('live readers recover at a bad publication', async () => {
     { code: 'limit' },
     'an oversized LATK frame fails from the header',
   );
-  const batch = await writer.append(patch);
+  const batch = await framesFrom(writer, patch);
   const zero = [0n, 0n, 0n, 0n, 0n, 0n, 0n];
   const control = (seq, row) => ({
     kind: 'published',
@@ -221,6 +237,13 @@ test('live readers recover at a bad publication', async () => {
   });
   const fetch = async (p) => (p === 'live.json' ? created : store.read(p));
   const reader = await Tiles.live('grid', 'live.json', { fetch });
+  const corrupted = batch.bytes.slice();
+  new DataView(corrupted.buffer).setFloat64(28, NaN, true);
+  await assert.rejects(reader.apply({ ...batch, bytes: corrupted }), { code: 'invalid' });
+  await assert.rejects(reader.apply({ ...batch, bytes: batch.bytes.subarray(1) }), {
+    code: 'invalid',
+  });
+  assert.equal(reader.cursor.seq, 0n);
   await reader.apply(control(1n, zero));
   await assert.rejects(
     reader.apply(control(2n, zero)),
@@ -239,7 +262,10 @@ test('live readers recover at a bad publication', async () => {
     { code: 'invalid' },
     'invalid final at the head',
   );
-  const another = await writer.append(new Patch().append('Bus', 70, { v: new Float32Array(100) }));
+  const another = await framesFrom(
+    writer,
+    new Patch().append('Bus', 70, { v: new Float32Array(100) }),
+  );
   await reader.apply(another);
   const final = await writer.finish();
   await reader.apply(final);

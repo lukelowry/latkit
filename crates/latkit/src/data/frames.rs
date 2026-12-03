@@ -152,28 +152,26 @@ impl Snapshot {
                 });
                 // Runs come level by level in entry order, so a span is complete once the next one
                 // begins.
-                let mut span: Option<((u32, u64), Patch)> = None;
+                let mut span: Option<((u32, u64), Vec<Run>)> = None;
+                let mut emit = |(level, index), runs| {
+                    let bytes = span_bytes(self.name(), &table.name, name, samples, table.len(), runs);
+                    write(&Manifest::span(URL, place, level, index), &bytes)
+                };
                 for run in samples.runs() {
                     for index in run.entries.start / entries_per_span..run.entries.end.div_ceil(entries_per_span) {
                         let entries = run.entries.start.max(index * entries_per_span)
                             ..run.entries.end.min((index + 1).saturating_mul(entries_per_span));
                         let part = Run { level: run.level, entries };
-                        let (at, values) = samples.read_all(&part, table.len());
-                        let op =
-                            Op::frames(table.name.clone(), name.clone(), part.level, part.entries.start, at, values);
                         if span.as_ref().is_some_and(|(key, _)| *key != (part.level, index))
-                            && let Some(((level, index), tile)) = span.take()
+                            && let Some((key, runs)) = span.take()
                         {
-                            write(&Manifest::span(URL, place, level, index), &tile.to_bytes())?;
+                            emit(key, runs)?;
                         }
-                        span.get_or_insert_with(|| ((part.level, index), Patch::to(self.name().clone())))
-                            .1
-                            .ops
-                            .push(op);
+                        span.get_or_insert_with(|| ((part.level, index), Vec::new())).1.push(part);
                     }
                 }
-                if let Some(((level, index), tile)) = span {
-                    write(&Manifest::span(URL, place, level, index), &tile.to_bytes())?;
+                if let Some((key, runs)) = span {
+                    emit(key, runs)?;
                 }
             }
         }
@@ -209,11 +207,13 @@ pub(super) fn span_bytes(
     field: &Name,
     samples: &Samples,
     rows: usize,
-    run: &Run,
+    runs: impl IntoIterator<Item = Run>,
 ) -> Vec<u8> {
-    let (at, values) = samples.read_all(run, rows);
     let mut patch = Patch::to(name.clone());
-    patch.ops.push(Op::frames(table.clone(), field.clone(), run.level, run.entries.start, at, values));
+    for run in runs {
+        let (at, values) = samples.read_all(&run, rows);
+        patch.ops.push(Op::frames(table.clone(), field.clone(), run.level, run.entries.start, at, values));
+    }
     patch.to_bytes()
 }
 

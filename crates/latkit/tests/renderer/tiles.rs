@@ -20,11 +20,11 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").replace(Table::new("Signal", Ids::count(2)))).unwrap();
-    let state = latkit::Recording::new(data.snapshot(), vec![("Signal".into(), "v".into())], 8, 1 << 20).unwrap();
+    let mut state = latkit::Recording::new(data.snapshot(), vec![("Signal".into(), "v".into())], 8, 1 << 20).unwrap();
     let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let reads = Arc::new(Mutex::new(Vec::new()));
     let miss = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let tiles = Tiles::live("signals", "live.json", state, "{field}/{level}/{index}.latk".into()).fetch({
+    let tiles = Tiles::live("signals", "live.json", (*state).clone(), "{field}/{level}/{index}.latk".into()).fetch({
         let (files, reads) = (files.clone(), reads.clone());
         let miss = miss.clone();
         move |request| {
@@ -60,14 +60,10 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
         let values: Vec<_> = at.iter().flat_map(|x| [x.sin(), x.cos()]).collect();
         let patch = Patch::new().append("Signal", at, [("v", values)]);
         data.apply(patch.clone()).unwrap();
-        tiles.append(seq, patch).unwrap();
-        let state = tiles.recording().unwrap();
-        state
-            .write_spans(false, |path, bytes| {
-                assert!(files.lock().unwrap().insert(path.to_owned(), bytes.to_vec()).is_none());
-                Ok(())
-            })
-            .unwrap();
+        tiles.advance(&state.append(seq, patch).unwrap()).unwrap();
+        for (path, bytes) in state.archive(false) {
+            assert!(files.lock().unwrap().insert(path, bytes).is_none());
+        }
         let expected = common::settle(&gpu, &mut reference).pixels();
         let drawn = common::settle(&gpu, &mut view).pixels();
         assert!(drawn == expected, "live pixels before publication at {end}");
@@ -76,6 +72,7 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
             assert!(common::settle(&gpu, &mut fresh).pixels() == drawn, "full and incremental plans agree at {end}");
         }
         tiles.publish(seq, state.publishable(false), false).unwrap();
+        state.publish(seq, state.publishable(false), false).unwrap();
         let uploaded = gpu.work().uploaded;
         assert!(
             common::settle(&gpu, &mut peer).pixels() == expected,
@@ -102,7 +99,7 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     assert_eq!(common::settle(&gpu, &mut history).pixels(), common::settle(&gpu, &mut reference).pixels());
     assert!(!reads.lock().unwrap().is_empty(), "a late view reads archived spans");
     reads.lock().unwrap().clear();
-    check_live_detail(&gpu, &mut view, &tiles, &data, &files, open);
+    check_live_detail(&gpu, &mut view, &tiles, &data, &mut state, &files, open);
     assert!(reads.lock().unwrap().is_empty(), "automatic detail changes reuse the locally archived summaries");
 }
 
@@ -111,6 +108,7 @@ fn check_live_detail(
     view: &mut View,
     tiles: &Tiles,
     data: &Data,
+    state: &mut latkit::Recording,
     files: &Mutex<BTreeMap<String, Vec<u8>>>,
     open: impl Fn(Source, [f64; 2]) -> View,
 ) {
@@ -125,15 +123,12 @@ fn check_live_detail(
         let patch = Patch::new().append("Signal", at, [("v", values)]);
         data.apply(patch.clone()).unwrap();
         let seq = 9 + i as u64;
-        tiles.append(seq, patch).unwrap();
-        let state = tiles.recording().unwrap();
-        state
-            .write_spans(false, |p, b| {
-                files.lock().unwrap().insert(p.to_owned(), b.to_vec());
-                Ok(())
-            })
-            .unwrap();
+        tiles.advance(&state.append(seq, patch).unwrap()).unwrap();
+        for (p, b) in state.archive(false) {
+            files.lock().unwrap().insert(p, b);
+        }
         tiles.publish(seq, state.publishable(false), false).unwrap();
+        state.publish(seq, state.publishable(false), false).unwrap();
         let actual = common::settle(gpu, view).pixels();
         if i >= 17 {
             let mut fresh = open(data.snapshot().into(), [0., 1500.]);
@@ -441,6 +436,58 @@ fn time_tiles_draw_the_spans_a_plot_window_needs() {
     assert!(pixels.iter().any(|p| p[0] > 200), "the trace draws");
     let asked = served.asked.lock().expect("unpoisoned").clone();
     assert!(asked.len() * 8 < written, "only the spans the window draws are fetched: {asked:?} of {written}");
+}
+
+#[test]
+fn joined_recorded_colors_match_memory_across_time_tiles() {
+    let gpu = gpu();
+    let case = Data::new("case");
+    case.apply(Table::new("Bus", vec![19_u64, 7]).field("x", vec![-24., 24.])).unwrap();
+    let recorded = Data::new("run");
+    recorded.apply(Patch::new().axis("time", "s").set(Table::new("Bus", vec![7_u64, 19]))).unwrap();
+    // Irregular timestamps, distinct buses, and the global maximum in the final partial tile.
+    let times: Vec<f64> = (0..1001).map(|i| f64::from(i * i) / 1000.0).collect();
+    let volts: Vec<f64> =
+        (0..1001).flat_map(|i| [if i == 1000 { 2.0 } else { 0.4 + f64::from(i % 2) * 0.4 }, 0.15]).collect();
+    recorded.apply(Patch::new().append("Bus", &times, [("v", volts)])).unwrap();
+    let mut files = BTreeMap::new();
+    recorded
+        .snapshot()
+        .to_tiles(8, |path, bytes| {
+            files.insert(path.to_owned(), bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    let files = Arc::new(Files { files, asked: Mutex::default() });
+    gpu.set_host(ServingFiles(files.clone()));
+    for history in [false, true] {
+        let ramp = latkit::field("v").from_table("run", "Bus").colormap(latkit::Colormap::GRAYS);
+        let color = if history { ramp.domain_all() } else { ramp.domain(0.0..=2.0) };
+        let scene = Scene::new(common::plane())
+            .theme(plain_theme())
+            .draw(Vertices::of("case", "Bus").position(latkit::field("x"), 0.).color(color).radius(6.));
+        let open = |source| {
+            let mut view = View::new(&gpu, scene.clone());
+            view.set_sources([Source::from(&case), source]).unwrap();
+            view.set_camera(common::camera());
+            view
+        };
+        let mut direct = open(Source::from(&recorded));
+        let mut tiled = open(Tiles::new("run", "frames.json").into());
+        for t in [times[1000], times[327].midpoint(times[328]), times[29], times[998], times[0]] {
+            let colors = |v: &mut View| {
+                v.set_at(t);
+                let pixels = common::settle(&gpu, v).pixels();
+                [at(&pixels, C - 24, C), at(&pixels, C + 24, C)]
+            };
+            let expected = colors(&mut direct);
+            assert_ne!(expected[0], expected[1], "the two buses have distinct voltages");
+            assert_eq!(colors(&mut tiled), expected, "history {history}, coordinate {t}");
+        }
+    }
+    let asked = files.asked.lock().unwrap();
+    let raw = asked.iter().filter(|url| url.starts_with("0/0/")).count();
+    assert!(raw < 40, "five seeks should not fetch the 126 raw tiles: {raw}");
 }
 
 #[test]

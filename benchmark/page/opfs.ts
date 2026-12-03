@@ -1,11 +1,15 @@
 import type { TileStore } from 'latkit';
 
+export async function readFile(directory: FileSystemDirectoryHandle, path: string) {
+  const handle = await directory.getFileHandle(encodeURIComponent(path));
+  return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+}
+
 /** Opens the benchmark's recording directory after checking main-thread binary replacement. */
 export async function openStore(directory: FileSystemDirectoryHandle) {
   const file = (path: string, create = false) =>
     directory.getFileHandle(encodeURIComponent(path), { create });
-  const read = async (path: string) =>
-    new Uint8Array(await (await (await file(path)).getFile()).arrayBuffer());
+  const read = (path: string) => readFile(directory, path);
 
   async function replace(handle: FileSystemFileHandle, bytes: Uint8Array) {
     const stream = await handle.createWritable();

@@ -3,8 +3,8 @@
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
-use super::{At, Drawing, Fetched, sampled, wanted};
-use crate::data::{Listed, MAX_LEVEL, Name, Run, Samples, Snapshot, bucket_frames, detail};
+use super::{At, Drawing, Fetched, MAX_REFINEMENTS, sampled, wanted};
+use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames, detail};
 use crate::derive::Jobs;
 use crate::tiles::Span;
 use crate::tiles::sets::{Reading, Updated};
@@ -59,14 +59,14 @@ impl Drawing {
             let rows = data.table(&listed.table).expect("declared").len();
             let sees_head =
                 reading.across.is_none_or(|[lo, hi]| recording.last()[i].is_some_and(|t| lo <= t && t <= hi));
-            if reads.0
+            if (reads.trace || reads.history)
                 && sees_head
                 && let Some(p) = &previous
             {
                 fetched.promote(i, listed, rows, p, &recording.archived()[i]);
             }
             let tiling = &mut fetched.fields[i];
-            if same_window && reads.0 {
+            if same_window && reads == crate::tiles::FieldReads::TRACE {
                 let before = sampled(data, listed).expect("declared");
                 if before.end() == listed.frames.end {
                     continue;
@@ -84,7 +84,7 @@ impl Drawing {
             }
             let mut last_wanted = None;
             let mut last_drawn = None;
-            for _ in 0..=MAX_LEVEL {
+            for _ in 0..=MAX_REFINEMENTS {
                 let before = sampled(data, listed).expect("declared").clone();
                 let keys = wanted(&listed.frames, Some(&before), reads, reading, manifest.chunk, listed.levels);
                 if last_wanted.as_ref() == Some(&keys) {
@@ -353,16 +353,17 @@ mod tests {
     fn views_release_the_final_handoff_while_history_is_loading() {
         let base = Data::new("d");
         base.apply(Table::new("t", Ids::count(1))).unwrap();
-        let recording = Recording::new(base.snapshot(), vec![("t".into(), "v".into())], 8, 1 << 16).unwrap();
-        let tiles = Tiles::live("d", "live.json", recording, "{field}/{level}/{index}".into());
+        let mut recording = Recording::new(base.snapshot(), vec![("t".into(), "v".into())], 8, 1 << 16).unwrap();
+        let tiles = Tiles::live("d", "live.json", (*recording).clone(), "{field}/{level}/{index}".into());
         let at: Vec<_> = (0..16).map(f64::from).collect();
-        tiles.append(1, Patch::new().append("t", &at, [("v", at.clone())])).unwrap();
-        tiles.publish(1, tiles.recording().unwrap().publishable(false), false).unwrap();
-        tiles.append(2, Patch::new().append("t", [16.], [("v", [16.])])).unwrap();
+        tiles.advance(&recording.append(1, Patch::new().append("t", &at, [("v", at.clone())])).unwrap()).unwrap();
+        tiles.publish(1, recording.publishable(false), false).unwrap();
+        recording.publish(1, recording.publishable(false), false).unwrap();
+        tiles.advance(&recording.append(2, Patch::new().append("t", [16.], [("v", [16.])])).unwrap()).unwrap();
         for set in [1, 2] {
             tiles.refreshes.views.watch(set, Waker::noop());
         }
-        tiles.publish(2, tiles.recording().unwrap().publishable(true), true).unwrap();
+        tiles.publish(2, recording.publishable(true), true).unwrap();
         let live = tiles.live.as_ref().unwrap();
         let handoff = Arc::downgrade(live.lock().unwrap().previous.as_ref().unwrap());
         let mut fetched = Fetched::live("live.json", live.clone());
@@ -378,7 +379,7 @@ mod tests {
             across: Some([0., 16.]),
             columns: 100,
             most: 100,
-            fields: vec![("d".into(), "t".into(), "v".into(), true)],
+            fields: vec![("d".into(), "t".into(), "v".into(), crate::tiles::FieldReads::TRACE)],
             ..Reading::default()
         };
         for set in [1, 2] {

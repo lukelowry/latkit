@@ -15,7 +15,7 @@ const loaded = () => Promise.resolve(module);
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 test(
-  'recording workers return transferred batches for retries and retire at the terminal publication',
+  'one recording worker recovers accepted batches, retries storage pressure and feeds independent readers',
   { timeout: 20_000 },
   async (t) => {
     const { load, Data, Patch, Tiles, TileWriter } = await import(
@@ -33,18 +33,32 @@ test(
     );
     const workers = new Set();
     let refused = 0;
-    let echoes = 0;
+    let starts = 0;
+    let failNext = false;
+    let encoded = 0;
     let release;
     const slow = new Promise((resolve) => {
       release = resolve;
     });
     const worker = () => {
+      starts++;
       const thread = new NodeWorker(entry, {
         workerData: pathToFileURL(path.join(directory, 'dist/worker.js')).href,
       });
       const handle = {
         postMessage(value, transfer) {
-          thread.postMessage(value, transfer);
+          if (value.command?.kind === 'append') {
+            assert.deepEqual(
+              transfer,
+              [value.command.bytes.buffer],
+              'the worker takes ownership of the batch',
+            );
+            if (value.command.frames) encoded++;
+          }
+          if (failNext && value.command?.kind === 'append') {
+            failNext = false;
+            queueMicrotask(() => handle.onerror({ message: 'injected worker loss' }));
+          } else thread.postMessage(value, transfer);
         },
         terminate() {
           workers.delete(handle);
@@ -52,7 +66,6 @@ test(
         },
       };
       thread.on('message', (data) => {
-        if (data.patch) echoes++;
         if (data.error?.startsWith('limit|')) {
           refused++;
           release();
@@ -104,26 +117,69 @@ test(
     const expected = batch(0);
     const buffer = Buffer.allocUnsafeSlow(expected.length + 9).subarray(9);
     buffer.set(expected);
+    const updates = [];
+    writer.on('update', (value) => {
+      if (value.kind === 'frames') updates.push(value);
+    });
     const one = await writer.append(buffer);
     assert.equal(buffer.byteLength, expected.length);
     buffer.fill(0);
-    assert.deepEqual(one.patch, expected);
+    assert.equal(one.seq, 1n);
+    failNext = true;
+    await assert.rejects(writer.append(batch(70)), { code: 'io' });
+    assert.equal(writer.cursor.seq, 1n);
     const two = await writer.append(batch(70));
-    assert.equal(refused, 1, 'archive progress allowed the same transferred batch to be retried');
-    assert.deepEqual(two.patch, batch(70));
-    assert.equal(echoes, 3, 'both accepted writer batches and the refusal returned the payload');
-    await reader.apply(one);
+    assert.equal(two.seq, 2n);
+    assert.equal(starts, 2, 'only the failed producer worker was replaced');
+    assert.ok(refused >= 1, 'the slow store applies backpressure');
+    assert.equal(updates.length, 2);
+    const before = encoded;
+    await reader.apply(updates[0]);
     const final = await writer.finish();
-    assert.equal(workers.size, 1, 'the finished writer released its worker');
+    assert.equal(workers.size, 0);
     await reader.apply(final);
-    assert.equal(workers.size, 1, 'the reader still needs the announced final batch');
-    await reader.apply(two);
-    assert.equal(echoes, 3, 'reader ingests do not send their payload back');
-    assert.equal(workers.size, 0, 'the reader released its worker on catching up');
+    await reader.apply(updates[1]);
+    assert.equal(encoded, before, 'readers install the producer frames');
+    assert.equal(reader.cursor.seq, 2n);
     await writer.checkpoint();
     assert.equal(workers.size, 0);
     reader.destroy();
     writer.destroy();
+    // Several independent archive-only writers share a bounded pool. The default
+    // chunk is computed from the serialized base without attaching a rendering source.
+    const beforeHeadless = encoded;
+    const stores = Array.from({ length: 7 }, () => {
+      const files = new Map();
+      const put = async (path, bytes) => {
+        files.set(path, bytes);
+      };
+      return { put, publish: put, read: async (path) => files.get(path) };
+    });
+    const writers = await Promise.all(
+      stores.map((store) => TileWriter.create(base.toBytes(), { store, fields: [['Bus', 'v']] })),
+    );
+    t.after(() => {
+      for (const writer of writers) writer.destroy();
+    });
+    assert.ok(workers.size >= 1 && workers.size <= 4);
+    await Promise.all(writers.map((writer) => writer.append(batch(0))));
+    assert.equal(encoded, beforeHeadless, 'an archive-only writer omits live encoding');
+    const local = await writers[0].source();
+    assert.equal(local, await writers[0].source(), 'views share one late-attached source');
+    assert.equal(local.apply, undefined, 'the attached source is read-only');
+    let following;
+    writers[0].on('update', (update) => {
+      if (update.kind === 'frames')
+        structuredClone(update.bytes, { transfer: [update.bytes.buffer] });
+    });
+    writers[0].on('update', (update) => {
+      if (update.kind === 'frames') following = update;
+    });
+    await writers[0].append(batch(70));
+    assert.equal(new TextDecoder().decode(following.bytes.subarray(0, 4)), 'LR02');
+    await Promise.all(writers.map((writer) => writer.finish()));
+    assert.equal(workers.size, 0);
+    assert.equal((await writers[1].source()).name, 'grid');
     base.destroy();
   },
 );
@@ -209,7 +265,7 @@ test('worker construction failure rejects, and later calls can recover', async (
     }
     return worker;
   });
-  await assert.rejects(run(new Uint8Array()), /CSP/);
+  await assert.rejects(run(new Uint8Array()), { code: 'io', message: /CSP/ });
   const next = run(new Uint8Array());
   worker.answer({ ready: true });
   worker.answer({ bytes: new Uint8Array() });

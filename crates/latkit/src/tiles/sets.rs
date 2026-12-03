@@ -13,31 +13,40 @@ use crate::derive::tiled::{Choices, Draw, Plans};
 use crate::derive::{Input, Jobs};
 use crate::{Error, Tiles};
 
+/// The independent uses of a tiled field across the view's marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FieldReads {
+    pub(crate) trace: bool,
+    pub(crate) sample: bool,
+    pub(crate) history: bool,
+}
+
+impl FieldReads {
+    pub(crate) const TRACE: Self = Self { trace: true, sample: false, history: false };
+}
+
 /// What a view reads of sampled fields. It holds the plot window that lines trace across
 /// (`across`), its width in pixel columns, and the most entries a trace may hold (`most`), and the
 /// coordinate at which fields are shown (`at`). It also holds each field that marks read, by
-/// dataset, table, and name, with whether a line traces it.
+/// dataset, table, and name, with what its marks need.
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
     pub(crate) columns: u32,
     pub(crate) most: u64,
     pub(crate) at: f64,
-    pub(crate) fields: Vec<(Name, Name, Name, bool)>,
+    pub(crate) fields: Vec<(Name, Name, Name, FieldReads)>,
 }
 
 impl Reading {
-    /// Whether a line traces field `field` of `table` in dataset `data`, and whether a mark shows
-    /// it at the coordinate.
-    pub(crate) fn reads(&self, data: &str, table: &str, field: &str) -> (bool, bool) {
-        let mut reads = (false, false);
-        for (d, t, f, traced) in &self.fields {
+    /// All the uses of this field, including joins from other datasets.
+    pub(crate) fn reads(&self, data: &str, table: &str, field: &str) -> FieldReads {
+        let mut reads = FieldReads::default();
+        for (d, t, f, used) in &self.fields {
             if d == data && t == table && f == field {
-                if *traced {
-                    reads.0 = true;
-                } else {
-                    reads.1 = true;
-                }
+                reads.trace |= used.trace;
+                reads.sample |= used.sample;
+                reads.history |= used.history;
             }
         }
         reads

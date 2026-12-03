@@ -122,7 +122,7 @@ the sampled fields to record:
 
 ```ts
 const writer = await TileWriter.create(grid, { fields: [['Bus', 'voltage']], store });
-view.sources = [writer.source];
+view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
 writer.destroy();
@@ -134,6 +134,10 @@ only when the entries not yet archived would pass `maxPendingBytes`. `finish()` 
 and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
 under the recording's directory, each path once with the same bytes, and must accept the same
 bytes written twice.
+
+An archive-only producer can pass a serialized base dataset to `create` and omit `source()`.
+Rendering bindings load when a source is attached. The producer encodes live frames only when
+a view or an update subscriber needs them. Multiple views on a page share the same source.
 
 For a browser store backed by the origin private file system (OPFS), resolve each write after
 `close()` commits it. Main-thread `createWritable()` shipped in
@@ -147,13 +151,13 @@ new name: the rows and fields of one never change.
 
 ## Follow a recording elsewhere
 
-`append` resolves with the numbered batch, and `published` events announce spans archived. Send
-both to readers through your own transport. A reader opens the recording's `live.json`, then
+`append` resolves with the accepted cursor. Subscribe to `update` before producing the first
+batch to receive prepared frames and durable publications. Send both through your transport. A reader opens the recording's `live.json`, then
 takes the feed's updates after its cursor, in order:
 
 ```ts
-writer.on('published', (published) => announce(published));
-for await (const patch of results) announce(await writer.append(patch));
+writer.on('update', (update) => announce(update));
+for await (const patch of results) await writer.append(patch);
 
 const live = await Tiles.live('grid', '/runs/42/live.json');
 view.sources = [live];
@@ -161,13 +165,12 @@ for await (const update of subscribe(live.cursor)) await live.apply(update);
 ```
 
 An update a reader already took does nothing. After a gap, replay from its cursor. A
-publication may arrive before the batches it covers. A reader releases its ingest worker once
-it takes the final batch and publication. Its views can still draw the archive. New readers open
+publication may arrive before the batches it covers. A reader installs the prepared frames directly. Its views can draw the archive after the final publication. New readers open
 the checkpoint written by `writer.checkpoint()`, so the feed may forget the batches before it.
 A publication can cover only part of its batch, so keep replaying from the checkpoint's cursor.
 
-After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Append the batches
-after its cursor again, in order, then go on. A recording whose `finish()` began takes the
+After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Replay the original producer patches
+after its cursor, in order, then go on. A recording whose `finish()` began takes the
 batches up to its end again, then only `finish()`. See the
 [index format](formats.md#live-recording-index).
 

@@ -14,7 +14,7 @@ export type * from './outputs.js';
 export {
   LiveTiles,
   TileWriter,
-  type LiveAppend,
+  type LiveFrames,
   type LiveCursor,
   type LivePublished,
   type LiveTilesOptions,

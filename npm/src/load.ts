@@ -14,15 +14,29 @@ interface Configured {
 let configured: Configured | undefined;
 let loading: Promise<void> | undefined;
 
-/** @internal Starts a worker, as view jobs do, with the jobs module to give it. */
-export let recordingWorker:
-  (() => Promise<{ worker: Worker; module: WebAssembly.Module }>) | undefined;
+/** The jobs assets shared by writers and views, also usable before the renderer is loaded. */
+let runtime: ReturnType<typeof jobsRuntime> | undefined;
+function jobsRuntime(options: Configured) {
+  const module = compiled(
+    options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
+  );
+  const worker =
+    typeof options.worker === 'function'
+      ? Promise.resolve(options.worker)
+      : typeof Worker === 'function'
+        ? workerAt(options.worker ?? new URL('./worker.js', import.meta.url).href)
+        : undefined;
+  return { module, worker };
+}
 
-/** The GPU device requested while loading, kept until the first `Gpu.create()` takes it. */
-let first: Promise<bindings.Gpu> | undefined;
+/** @internal The jobs runtime, initialized independently of the renderer. */
+export function recordingRuntime() {
+  configured ??= {};
+  return (runtime ??= jobsRuntime(configured));
+}
 
 /**
- * Loads WebAssembly once per page and requests a WebGL2 device if a browser canvas is available.
+ * Loads the rendering bindings once per page. GPU creation occurs when a device is requested.
  * Concurrent calls share the load. Later calls can omit options or repeat the original values.
  * Conflicting options and failed loads reject with an `io` error. Failed loads can be retried.
  *
@@ -80,7 +94,7 @@ export function load(
         }),
       );
   }
-  if (loading) {
+  if (configured) {
     const differs = (Object.keys(asked) as (keyof Configured)[]).some(
       (key) => asked[key] !== undefined && asked[key] !== configured?.[key],
     );
@@ -88,11 +102,11 @@ export function load(
       return Promise.reject(
         thrown({ code: 'io', message: 'latkit is already loading or loaded with other options' }),
       );
-    return within(loading, options);
+    if (loading) return within(loading, options);
   }
-  configured = asked;
+  configured ??= asked;
   loading = initialize(configured).catch((cause: unknown) => {
-    configured = undefined;
+    if (!runtime) configured = undefined;
     loading = undefined;
     throw thrown({ code: 'io', message: 'could not load latkit', cause });
   });
@@ -107,34 +121,18 @@ function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
 /**
  * Instantiates the bindings, installs the jobs and the video encoder where
  * the browser has one. The jobs module and its workers load when there is a first job. A worker
- * on another origin is fetched meanwhile. Where a browser canvas is available, including workers,
- * the first GPU device is then requested.
+ * on another origin is fetched meanwhile. GPU creation is lazy.
  */
 async function initialize(options: Configured) {
   const instantiated = init(
     options.wasm === undefined ? undefined : { module_or_path: options.wasm },
   );
-  const worker =
-    typeof options.worker === 'function'
-      ? Promise.resolve(options.worker)
-      : typeof Worker === 'function'
-        ? workerAt(options.worker ?? new URL('./worker.js', import.meta.url).href)
-        : undefined;
   await instantiated;
   bindings.onStop(stop);
-  const module = compiled(
-    options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
-  );
-  const create = await worker;
-  bindings.setJobs(jobs(module, create));
-  recordingWorker = create && (async () => ({ module: await module(), worker: create() }));
+  const { module, worker } = recordingRuntime();
+  bindings.setJobs(jobs(module, await worker));
   if (typeof VideoEncoder === 'function') bindings.setEncoder(encoder);
   loaded(bindings);
-  if (typeof OffscreenCanvas === 'function' || typeof document !== 'undefined') {
-    const device = bindings.Gpu.create();
-    device.catch(() => {});
-    first = device;
-  }
 }
 
 /**
@@ -163,14 +161,4 @@ async function workerAt(url: string): Promise<() => Worker> {
       throw error;
     };
   }
-}
-
-/**
- * @internal Returns the device requested while loading, once. Later calls return `undefined`, and
- * `Gpu.create()` requests a new device.
- */
-export function firstDevice(): Promise<bindings.Gpu> | undefined {
-  const device = first;
-  first = undefined;
-  return device;
 }

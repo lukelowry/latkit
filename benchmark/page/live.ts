@@ -25,12 +25,18 @@ export async function recording(
   const fetchedByLevel: Record<string, number> = {};
   let writer: TileWriter | undefined;
   let reader: LiveTiles | undefined;
+  let feed:
+    | { directory: FileSystemDirectoryHandle; store: Awaited<ReturnType<typeof openStore>> }
+    | undefined;
+  let pendingFrame: Uint8Array | undefined;
+  const encodingMs: number[] = [];
   if (mode !== 'data') {
     const root = await navigator.storage.getDirectory();
     const name = `recording-${crypto.randomUUID()}`;
     const directory = await root.getDirectoryHandle(name, { create: true });
     resources.defer(() => root.removeEntry(name, { recursive: true }));
     const store = await openStore(directory);
+    feed = { directory, store };
     const read = async (path: string) => {
       const bytes = await store.read(path);
       fetched += bytes.length;
@@ -59,7 +65,11 @@ export async function recording(
   const errors: string[] = [];
   let control = 0;
   writer?.on('error', (e) => errors.push(e.message));
-  writer?.on('published', (published) => {
+  writer?.on('update', (published) => {
+    if (published.kind === 'frames') {
+      if (reader) pendingFrame = published.bytes;
+      return;
+    }
     const batch = Number(published.seq) - 1;
     // The bytes readers take of the publications after the batches measured.
     if (batch >= warm)
@@ -84,15 +94,23 @@ export async function recording(
   resources.defer(() => producer.terminate());
   const batch = (i: number) =>
     new Promise<EncodedBatch>((resolve, reject) => {
-      producer.onmessage = ({ data }: MessageEvent<EncodedBatch>) => resolve(data);
+      producer.onmessage = ({ data }: MessageEvent<EncodedBatch | { error: string }>) =>
+        'error' in data ? reject(new Error(data.error)) : resolve(data);
       producer.onerror = (event) => reject(new Error(event.message));
       producer.postMessage([rows, i, framesPerBatch]);
     });
   if (reader && writer) {
-    for (let i = 0; i < batches; i++) await writer.append((await batch(i)).patch);
+    for (let i = 0; i < batches; i++) {
+      const input = await batch(i);
+      await writer.append(input.patch);
+      encodingMs.push(input.encodeMs);
+      await feed!.store.put('feed/' + i, pendingFrame!);
+      pendingFrame = undefined;
+    }
     await writer.finish();
     // Only the reader holds the recording while it is measured.
     writer.destroy();
+    producer.postMessage(feed!.directory);
   }
   fetched = 0;
   const canvas = document.querySelector('main')!.appendChild(document.createElement('canvas'));
@@ -103,7 +121,11 @@ export async function recording(
     await View.create(
       canvas,
       { space: 'plot', ease: 0, marks: [{ lines: ['stream', 'Signal'], trace: 'v' }] },
-      { gpu, sources: [reader ?? writer?.source ?? base], camera: { x: [0, 60], y: [-2, 2] } },
+      {
+        gpu,
+        sources: [reader ?? (writer ? await writer.source() : base)],
+        camera: { x: [0, 60], y: [-2, 2] },
+      },
     ),
   );
   view.on('error', (e) => errors.push(e.message));
@@ -111,7 +133,8 @@ export async function recording(
   const draw = async () => {
     let cpu = 0;
     const device: number[] = [];
-    for (let i = 0; i < 120; i++) {
+    const until = performance.now() + 10_000;
+    do {
       const frames = view.stats.frames;
       await gpu.step((now += 16.67));
       if (view.stats.frames > frames) {
@@ -121,8 +144,9 @@ export async function recording(
       if (errors.length) throw new Error(errors[0]);
       if (view.complete && !view.stats.tilesLoading && !view.wantsFrame) return { cpu, device };
       await gpu.done();
-    }
-    throw new Error('live frame did not settle');
+      if (view.stats.tilesLoading) await new Promise((resolve) => setTimeout(resolve, 0));
+    } while (performance.now() < until);
+    throw new Error(`live frame did not settle: ${JSON.stringify(view.waiting)}`);
   };
   const encode: number[] = [],
     append: number[] = [],
@@ -139,7 +163,7 @@ export async function recording(
     const started = performance.now(),
       prior = gpu.work.uploaded;
     if (reader) {
-      await reader.apply({ kind: 'append', recording: 'run', seq: BigInt(i + 1), patch });
+      await reader.apply({ kind: 'frames', recording: 'run', seq: BigInt(i + 1), bytes: patch });
       for (const ack of publications.get(i) ?? []) await reader.apply(ack);
     } else if (writer) {
       await writer.append(patch);
@@ -149,7 +173,7 @@ export async function recording(
     const rendered = await draw();
     if (i >= warm) {
       wire += patch.length;
-      encode.push(encodeMs);
+      encode.push(reader ? encodingMs[i]! : encodeMs);
       append.push(written);
       uploaded.push(gpu.work.uploaded - prior);
       cpu.push(rendered.cpu);

@@ -668,7 +668,7 @@ impl View {
 
     /// What marks read of sampled fields, for time tiles to fetch: the plot window, its pixel
     /// columns, and the most entries a trace holds, the coordinate shown, and each field a mark's
-    /// program reads, with whether a line traces it. A line not compiled yet, as before its dataset
+    /// program reads, and how its marks use it. A line not compiled yet, as before its dataset
     /// arrives, reads the field it traces. The marks of a scene set since count too, so tiles given
     /// with it load what it draws.
     fn reading(&self) -> crate::tiles::Reading {
@@ -681,13 +681,23 @@ impl View {
                 if let crate::Mark::Lines(lines) = &shown.mark
                     && let Some(field) = lines.trace.as_ref().and_then(|trace| trace.field())
                 {
-                    fields.push((style.data.clone(), style.table.clone(), field.clone(), true));
+                    fields.push((
+                        style.data.clone(),
+                        style.table.clone(),
+                        field.clone(),
+                        crate::tiles::FieldReads::TRACE,
+                    ));
                 }
                 continue;
             };
-            for column in compiled.program.columns.iter().filter(|c| !c.derived) {
+            for (i, column) in compiled.program.columns.iter().enumerate().filter(|(_, c)| !c.derived) {
                 let (data, table) = column.from.clone().unwrap_or_else(|| (style.data.clone(), style.table.clone()));
-                fields.push((data, table, column.name.clone(), column.trace));
+                let reads = crate::tiles::FieldReads {
+                    trace: column.trace,
+                    sample: !column.trace,
+                    history: compiled.program.histories.iter().any(|&(_, c)| c as usize == i),
+                };
+                fields.push((data, table, column.name.clone(), reads));
             }
         }
         crate::tiles::Reading { across, columns, most, at: self.at, fields }

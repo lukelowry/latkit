@@ -29,27 +29,76 @@ impl Ingest {
         latkit::Recording::open(base, metadata).map(Ingest).map_err(failure)
     }
 
-    /// Appends batch `seq` and returns the entries it added (see `Recording::prepare`).
-    pub fn append(&mut self, seq: u64, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    /// Accepts raw input once. A producer without subscribers omits the live encoding.
+    pub fn append(&mut self, seq: u64, bytes: &[u8], frames: bool) -> Result<Option<Vec<u8>>, JsValue> {
         let patch = latkit::Patch::from_bytes(bytes).map_err(failure)?;
-        self.0.prepare(seq, patch).map_err(failure)
+        let accepted = self.0.append(seq, patch).map_err(failure)?;
+        Ok(frames.then(|| accepted.encode()))
     }
 
-    /// Releases the entries a publication archived (see `Recording::publish`).
+    /// Drops spans made durable.
     pub fn publish(&mut self, seq: u64, ends: &str, terminal: bool) -> Result<(), JsValue> {
-        self.0.publish(seq, latkit::Recording::published_ends(ends).map_err(failure)?, terminal).map_err(failure)
+        self.0.publish(seq, latkit::RecordingHead::published_ends(ends).map_err(failure)?, terminal).map_err(failure)
     }
 
-    /// Calls `write(path, bytes)` for each span to archive (see `Recording::write_spans`).
-    pub fn spans(&self, terminal: bool, write: &js_sys::Function) -> Result<(), JsValue> {
-        self.0
-            .write_spans(terminal, |p, b| {
-                write
-                    .call2(&JsValue::NULL, &p.into(), &js_sys::Uint8Array::from(b))
-                    .map(drop)
-                    .map_err(|_| latkit::Error::Io("could not collect archive span".into()))
-            })
-            .map_err(failure)
+    /// Entries in each archive span.
+    pub fn chunk(&self) -> u32 {
+        self.0.chunk()
+    }
+    /// Dataset name embedded in the base.
+    pub fn name(&self) -> String {
+        self.0.snapshot().name().to_string()
+    }
+    /// The current restorable head.
+    pub fn checkpoint(&self) -> Vec<u8> {
+        self.0.snapshot().to_bytes()
+    }
+    /// Sequence, timestamps and durable coverage of the head.
+    pub fn frontier(&self) -> String {
+        self.0.frontier()
+    }
+    /// Whether archiving can publish a complete span.
+    pub fn ready(&self) -> bool {
+        self.0.has_spans()
+    }
+
+    /// The currently complete spans.
+    pub fn publishable(&self) -> String {
+        self.0.ends_json(false)
+    }
+    /// Pins a cursor to the currently publishable spans.
+    pub fn archive(&self, terminal: bool) -> Spans {
+        Spans(self.0.archive(terminal))
+    }
+}
+
+/// A page-sharing archive snapshot; files are encoded as storage accepts them.
+#[wasm_bindgen]
+pub struct Spans(latkit::Archive);
+
+#[wasm_bindgen]
+impl Spans {
+    /// Coverage at the pinned sequence.
+    pub fn coverage(&self, terminal: bool) -> String {
+        self.0.head().ends_json(terminal)
+    }
+    /// Sequence, timestamps and durable coverage of the head.
+    pub fn frontier(&self) -> String {
+        self.0.head().frontier()
+    }
+    /// Final archive base at the pinned cursor.
+    pub fn base(&self) -> Vec<u8> {
+        self.0.head().base_bytes()
+    }
+    /// Archive index for the pinned head.
+    pub fn manifest(&self, base: &str, template: &str) -> String {
+        self.0.head().manifest(base, template)
+    }
+    /// Encodes the next immutable file, or returns false at the end.
+    pub fn next(&mut self, write: &js_sys::Function) -> Result<bool, JsValue> {
+        let Some((path, bytes)) = self.0.next() else { return Ok(false) };
+        write.call2(&JsValue::NULL, &path.into(), &js_sys::Uint8Array::from(bytes.as_slice()))?;
+        Ok(true)
     }
 }
 

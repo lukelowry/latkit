@@ -73,7 +73,7 @@ how a phase is measured in `page/stage.ts`.
 seconds in Chrome, after a release wasm build: `rows` signals, `chunk` entries a span, and
 `updates` batches of ten frames at 100 Hz, `pace` milliseconds apart (0 for none). Mode `writer`,
 the default, records through a `TileWriter` to the page's files. `reader` follows the same feed
-with `Tiles.live`, and `data` appends to a `Data`. The two archive modes check that the page can
+with `Tiles.live` using captured producer updates from OPFS. Its byte count includes the prepared entries, and `data` appends to a `Data`. The two archive modes check that the page can
 write, close, replace, and read a binary OPFS file before timing starts. The data mode uses memory.
 Results in `target/bench/live-*.json` include the producer worker's patch encoding time
 (`encodeMs` and `encodeP95`, including `toBytes()`), main-thread time, append time, GPU time,
