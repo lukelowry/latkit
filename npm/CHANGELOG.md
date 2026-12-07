@@ -1,5 +1,70 @@
 # latkit
 
+## 0.17.0
+
+### Minor Changes
+
+- f5c5b36: A field joins a live recording with its first append, and each field has its own span size.
+
+  Added
+
+  - `TileWriter.fields` lists the fields recorded so far, in the order a publication lists them.
+  - `writer.on('update', listener, { fields })` called again with the same listener changes its fields. The next batch carries all that is not yet archived of each field added, so readers of the feed go on from their cursors.
+
+  Changed
+
+  - A recording takes any sampled field of its tables. In Rust, `Recording::new(base, chunk, limit)` takes no field list, and `chunk` is an `Option`.
+  - In Rust, `RecordingHead::publish` and `Tiles::publish` list archived ends by field file and return whether the publication was taken whole. One of a batch yet to be installed returns false: offer it again after each batch.
+  - `chunk` defaults, for each field, to the most entries from 8 to 256 that keep one span of its frames under 1 MiB. A field reserves one span of every level within `maxPendingBytes` when it joins, and the append of a field that finds no room fails as `limit`.
+  - A live reader holds the fields its feed's batches carry. Prepared batches start with `LR04`, and a field comes with its name and every entry not yet archived in the batch it joins with.
+  - `frames.json` gives `chunk` for each listed field, and `live.json` lists each field with its `chunk`. To keep time tiles written before this release, move the manifest's `chunk` into each entry of `frames`. Recordings still being written do not open: start them again.
+
+  Removed
+
+  - `TileWriterOptions.fields`. Append the fields to record.
+  - The `fields` option of `Tiles.live`. A reader takes the fields its updates carry.
+  - In Rust, `RecordingHead::selected` and `Tiles::publishable`.
+
+- f5c5b36: Marks read more per row, and a view that seeks keeps drawing while frames load.
+
+  Added
+
+  - `units(size, { atLeast, atMost })` takes an expression for each limit, so each row stops at its own pixels.
+  - `flow` takes `{ speed, width, length }` (`Flow` in Rust) to give each row's comets their own head width and tail length. They default to the theme's `flow.width` and `flow.length`.
+  - `Expr.lag(by)` reads a sampled field that far behind the view's `at`. A rate is `field('w').sub(field('w').lag(0.5)).div(0.5)`.
+  - `field(name).from(table).of(reference)` reads a recorded field of the row a reference names, so an edge reads a recording of its buses.
+  - A scale and a colormap take `center` and `exponent`. `center(0)` keeps zero in the middle of a fitted domain, and `exponent(0.5)` spreads small values apart.
+  - `Playhead.atEnd` is `'stop'`, `'loop'`, or `'wait'`. With `'wait'`, a playhead at a rate rests at a growing end and plays on as it grows.
+
+  Changed
+
+  - A view whose `at` moves to frames its tiles have yet to fetch draws the frames it showed until they land. Every field then changes in one frame, and `fallback` draws only where nothing is recorded. `View.waiting` reports the wait.
+  - A view that plays through time tiles fetches the next span ahead, and a seek in a long recording asks for the span its index places it in with the first request.
+  - A fetch for a span the view moved on from gives its place to one the view wants now.
+  - A live recording's reader keeps the entries a publication archives while they fit within `maxPendingBytes`, and releases the earliest first. A view that seeks back, was hidden, or opens later reads them without fetching.
+  - A comet covers its stroke out to half a pixel past its edge, and its tail keeps the head's width and fades. A comet in the ground's color cuts its stroke cleanly.
+
+  Removed
+
+  - `Playhead.loop`. Use `atEnd: 'loop'`.
+  - The rim of the ground's color ahead of a comet that contrasts little with its stroke.
+
+- f5c5b36: latkit keeps a recording's store in the origin private file system, and the first view opens sooner.
+
+  Added
+
+  - `TileStore.opfs(path)` opens a directory of the origin private file system as a store. A worker writes its files, so it also works in Safari before 26, where a page has no writable streams.
+  - In Rust, `Gpu::from_canvas(canvas)` creates the device of a canvas, with the WebGL2 context the canvas has.
+
+  Changed
+
+  - `load()` makes the first GPU's WebGL2 context while the WebAssembly loads. `load({ rendering: false })` makes none.
+  - `TileStore` is a class. Any object with `read`, `put`, and `publish` is still a store.
+  - A query reads sampled fields as a view draws them, in selections, filters, and sort keys alike: between frames, held with `step()`, and behind `at` with `lag(by)`. Without `at`, a lag counts from each field's own last frame.
+  - A legend fits the column its mapping reads when joined columns share a name.
+  - A live playhead stops at a growing end wherever the axis starts.
+  - A decode for a span no view needs gives its place to one a view needs now.
+
 ## 0.16.0
 
 ### Minor Changes
