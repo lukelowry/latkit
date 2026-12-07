@@ -168,7 +168,9 @@ function along(breakers: boolean): StrokeMarker[] {
 
 /** Each row's comets: toward its second end while its megawatts are positive, wider the more it carries. */
 const flow = (on: boolean): Flow =>
-  on ? { speed: field('mw').mul(PACE), width: units(field('mw').abs().scale(4, 10).domain(0, 200)) } : 0;
+  on
+    ? { speed: field('mw').mul(PACE), width: units(field('mw').abs().scale(4, 10).domain(0, 200)) }
+    : 0;
 
 export default page({
   settings: {
