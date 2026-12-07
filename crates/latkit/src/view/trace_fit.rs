@@ -135,6 +135,42 @@ struct Block {
     pieces: FxHashMap<usize, Piece>,
 }
 
+impl Block {
+    /// Refreshes scale and offset for this block if the row mapping or its input pages changed.
+    fn refresh_terms(
+        &mut self,
+        block: usize,
+        width: usize,
+        layout: Option<&super::drawing::Drawing>,
+        columns: &[Option<&Column>],
+        terms: &[Term; 2],
+        regather: bool,
+    ) -> bool {
+        let pages = || columns.iter().map(|c| c.and_then(|c| c.pages().get(block)).map(|p| p.id));
+        if !regather && self.terms.len() == width && (layout.is_some() || self.inputs.iter().copied().eq(pages())) {
+            return false;
+        }
+        self.inputs.clear();
+        if layout.is_none() {
+            self.inputs.extend(pages());
+        }
+        self.terms.clear();
+        self.terms.extend((0..width).map(|local| {
+            let held = block * PAGE_ROWS + local;
+            let row = match layout {
+                None => held,
+                Some(d) => {
+                    let held = held as u32;
+                    let Some(row) = d.item_of(held).and_then(|_| d.source(held)) else { return [f32::NAN; 2] };
+                    row as usize
+                }
+            };
+            terms.each_ref().map(|t| t.value(columns, row))
+        }));
+        true
+    }
+}
+
 #[derive(Default)]
 struct Piece {
     stroke: Vec<Option<FitRead>>,
@@ -338,33 +374,7 @@ impl RowFit {
         let mut extent = Some(NO_EXTENT);
         for (b, (reads, block)) in stroke.iter().zip(&mut self.blocks).enumerate() {
             let width = layout.map_or_else(|| (table.len() - b * PAGE_ROWS).min(PAGE_ROWS), |d| d.filled(b) as usize);
-            let pages = || columns.iter().map(|c| c.and_then(|c| c.pages().get(b)).map(|p| p.id));
-            let changed = moved
-                || regather
-                || block.terms.len() != width
-                || (layout.is_none() && !block.inputs.iter().copied().eq(pages()));
-            if changed {
-                block.inputs.clear();
-                if layout.is_none() {
-                    block.inputs.extend(pages());
-                }
-                block.terms = (0..width)
-                    .map(|local| {
-                        let held = b * PAGE_ROWS + local;
-                        let row = match layout {
-                            None => held,
-                            Some(d) => {
-                                let held = held as u32;
-                                let Some(row) = d.item_of(held).and_then(|_| d.source(held)) else {
-                                    return [f32::NAN; 2];
-                                };
-                                row as usize
-                            }
-                        };
-                        self.terms.each_ref().map(|t| t.value(&columns, row))
-                    })
-                    .collect();
-            }
+            let changed = block.refresh_terms(b, width, layout, &columns, &self.terms, moved || regather);
             let mut reduce = |stroke: &[Option<FitRead>], fill: &[Option<FitRead>]| {
                 // Align groups with the published ring. A pan replaces only the boundary groups.
                 const GROUP: usize = 64;
