@@ -240,7 +240,11 @@ fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
     let pkg = format!("{output}/pkg");
     for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs")] {
         let wasm = format!("target/wasm32-unknown-unknown/{profile}/{crate_name}.wasm");
-        run("wasm-bindgen", &[wasm.as_str(), "--target", "web", "--weak-refs", "--out-dir", &pkg, "--out-name", name])?;
+        let mut args = vec![wasm.as_str(), "--target", "web", "--weak-refs", "--out-dir", &pkg, "--out-name", name];
+        if !dev {
+            args.push("--remove-name-section");
+        }
+        run("wasm-bindgen", &args)?;
     }
     run("node", &["npm/build.mjs", "compile", output])?;
     Ok(shaders)
