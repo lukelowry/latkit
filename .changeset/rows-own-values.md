@@ -18,7 +18,7 @@ Changed
 - A view whose `at` moves to frames its tiles have yet to fetch draws the frames it showed until they land. Every field then changes in one frame, and `fallback` draws only where nothing is recorded. `View.waiting` reports the wait.
 - A view that plays through time tiles fetches the next span ahead, and a seek in a long recording asks for the span its index places it in with the first request.
 - A fetch for a span the view moved on from gives its place to one the view wants now.
-- A live recording's reader keeps the spans a publication releases, at every level, for the fields its views read, within `Budget.tiles`. A view that seeks back reads them without fetching.
+- A live recording's reader keeps the entries a publication archives while they fit within `maxPendingBytes`, and releases the earliest first. A view that seeks back, was hidden, or opens later reads them without fetching.
 - A comet covers its stroke out to half a pixel past its edge, and its tail keeps the head's width and fades. A comet in the ground's color cuts its stroke cleanly.
 
 Removed

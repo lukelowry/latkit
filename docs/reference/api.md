@@ -20,8 +20,8 @@ For scene options and return types, see [Scene and result types](types.md).
 {.signature}
 `function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
 
-Loads the rendering bindings once per page. GPU creation occurs when a device is requested.
-Concurrent calls share the load. Later calls can omit options or repeat the original values.
+Loads the rendering bindings once per page. While the WebAssembly loads, it makes the WebGL2
+context of the first GPU, which opens sooner for it. Concurrent calls share the load. Later calls can omit options or repeat the original values.
 Conflicting options and failed loads reject with an `io` error. Failed loads can be retried.
 
 Assets default to the bundled files. When passing a `wasm` URL, also supply `jobs` from the
@@ -38,8 +38,9 @@ await load({ signal: AbortSignal.timeout(10_000) });
 
 {#load-rendering .member}
 **`rendering`**`?: boolean` [¶](#load-rendering){.headerlink}
-: Set to false to load only the jobs module for recording from a serialized base.
-  A later call with rendering enabled can supply the renderer's WebAssembly asset.
+: Set to false to load only the jobs module for recording from a serialized base. It makes
+  no WebGL2 context. A later call with rendering enabled can supply the renderer's
+  WebAssembly asset.
 
 {#load-wasm .member}
 **`wasm`**`?: string | URL | WebAssembly.Module` [¶](#load-wasm){.headerlink}
@@ -376,8 +377,9 @@ The recorded fields an update listener takes (see [`TileWriter.on()`](#tilewrite
 {.signature}
 `type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
 
-Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries not yet
-archived of the fields its feed delivers, within the recording's `maxPendingBytes`.
+Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries of the
+fields its feed delivers within the recording's `maxPendingBytes`: those not yet archived, and
+archived ones while they fit, the earliest released first. Views read those without fetching.
 
 (liveupdate)=
 
@@ -387,27 +389,6 @@ archived of the fields its feed delivers, within the recording's `maxPendingByte
 `type LiveUpdate =` [`LiveFrames`](#liveframes) `|` [`LivePublished`](#livepublished)
 
 What a recording's feed delivers.
-
-(tilestore)=
-
-### `TileStore`
-
-{.signature}
-`interface TileStore`
-
-A recording's directory, which one writer owns. Paths are relative to it.
-
-{#tilestore-read .member}
-**`read`**`(path: string): Promise<`[`ByteSource`](#bytesource)`>` [¶](#tilestore-read){.headerlink}
-: Reads a file.
-
-{#tilestore-put .member}
-**`put`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-put){.headerlink}
-: Writes a file that never changes. Writing the same bytes again must succeed.
-
-{#tilestore-publish .member}
-**`publish`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-publish){.headerlink}
-: Replaces an index at once, after every file it names is readable.
 
 (tilewriteroptions)=
 
@@ -434,10 +415,49 @@ Options for [`TileWriter.create()`](#tilewriter-create).
 
 {#tilewriteroptions-maxpendingbytes .member}
 **`maxPendingBytes`**`?: number` [¶](#tilewriteroptions-maxpendingbytes){.headerlink}
-: The most bytes of entries not yet archived, for the writer and every reader. An append past it
-  waits for the archive. Each field reserves one span of every level of it when it joins, and
+: The most bytes of entries not yet archived that the writer holds, and of entries a reader
+  holds, archived or not. An append past it waits for the archive. Each field reserves one span of every level of it when it joins, and
   the append a field finds no room with fails as `limit`. It stays the recording's, resumed or
   not. Defaults to 256 MiB.
+
+(tilestore)=
+
+### `TileStore`
+
+{.signature}
+`abstract class TileStore`
+
+A recording's directory, which one writer owns. Paths are relative to it. Any object with these
+three methods is a store.
+
+```{rubric} Methods
+```
+
+{#tilestore-read .member}
+`abstract` **`read`**`(path: string): Promise<`[`ByteSource`](#bytesource)`>` [¶](#tilestore-read){.headerlink}
+: Reads a file.
+
+{#tilestore-put .member}
+`abstract` **`put`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-put){.headerlink}
+: Writes a file that never changes. Writing the same bytes again must succeed.
+
+{#tilestore-publish .member}
+`abstract` **`publish`**`(path: string, bytes: Uint8Array): Promise<void>` [¶](#tilestore-publish){.headerlink}
+: Replaces an index at once, after every file it names is readable.
+
+{#tilestore-opfs .member}
+`static` **`opfs`**`(path: string, wait?:` [`Wait`](#wait)`): Promise<TileStore>` [¶](#tilestore-opfs){.headerlink}
+: Opens directory `path` of the origin private file system (OPFS) as a store, creating it if it
+  is not there. A worker writes the files, so the store also works where a page has no writable
+  streams, as in Safari before 26. There an index is rewritten in place, not replaced at once.
+  Opening writes a file, replaces it, and reads it back, to check that the browser keeps the
+  bytes it is given. Rejects with an `unsupported` error where the browser gives no file
+  system, as a private window may, or has no workers, and with an `io` error if the check fails.
+
+  ```ts
+  const store = await TileStore.opfs('runs/42');
+  const writer = await TileWriter.create(grid, { store });
+  ```
 
 (data)=
 
@@ -1597,9 +1617,9 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 
 {#gpu-create .member}
 `static` **`create`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-create){.headerlink}
-: Requests a WebGL2 device, with `budget` set before any view draws. Create another for views that should not share memory with the
-  rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
-  the browser has no WebGL2 device.
+: Requests a WebGL2 device, with `budget` set before any view draws. Create another for views
+  that should not share memory with the rest. Loading and the request wait within `signal`.
+  Rejects with an `unsupported` error when the browser has no WebGL2 device.
 
 {#gpu-shared .member}
 `static` **`shared`**`(options?:` [`GpuOptions`](#gpuoptions)`): Promise<Gpu>` [¶](#gpu-shared){.headerlink}
@@ -1707,8 +1727,8 @@ playhead.play(); // one axis unit per second
 
 {#playhead-rate .member}
 `readonly` **`rate`**`: number` [¶](#playhead-rate){.headerlink}
-: Axis units per second it moves while it plays, backward when negative. While live, the rate the
-  end of its span moves.
+: Requested playback rate in axis units per second, backward when negative. While live, the
+  measured rate of the span's end. Playback can slow as it approaches a growing end.
 
 {#playhead-playing .member}
 `readonly` **`playing`**`: boolean` [¶](#playhead-playing){.headerlink}

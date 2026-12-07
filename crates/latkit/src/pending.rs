@@ -147,11 +147,6 @@ impl<T> Future for Pending<T> {
 pub(crate) struct Watchers(Mutex<Vec<(u64, Waker)>>);
 
 impl Watchers {
-    /// The ids of everything watching.
-    pub(crate) fn ids(&self) -> Vec<u64> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(id, _)| *id).collect()
-    }
-
     /// Registers `waker` for watcher `id`, replacing its previous one.
     #[cfg(feature = "gpu")]
     pub(crate) fn watch(&self, id: u64, waker: &Waker) {

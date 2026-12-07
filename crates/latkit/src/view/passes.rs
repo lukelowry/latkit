@@ -14,7 +14,6 @@ use super::still::Cut;
 use super::sync::Source;
 use super::variants::{Draw, MarkVariants, Stage};
 use super::{Frame, View};
-use crate::data::Field;
 use crate::expr::compile::{Deps, Reads};
 use crate::expr::cpu::Rows;
 use crate::gpu::Inner;
@@ -903,39 +902,44 @@ impl View {
     /// table the camera shows. Each is cached by the stamp of its inputs, so a camera move refits
     /// none.
     fn data_domains(&mut self, i: usize) -> Vec<u32> {
-        let shown = &self.marks[i];
-        let Some(compiled) = &shown.compiled else { return Vec::new() };
-        let count = compiled.program.domains.len();
-        let fitted: Vec<(u64, [u32; 2])> =
-            (0..count).map(|d| self.domain_on_cpu(i, d, shown.fitted.get(d).copied()).unwrap_or((0, [0, 0]))).collect();
-        let words = fitted.iter().flat_map(|(_, w)| *w).collect();
-        self.marks[i].fitted = fitted;
-        words
+        (0..self.marks[i].fitted.len()).flat_map(|d| self.fit_domain(i, d).unwrap_or_default()).collect()
+    }
+
+    /// The words of fitted domain `d` of mark `i`, fitted on the CPU and kept until its inputs
+    /// change.
+    pub(super) fn fit_domain(&mut self, i: usize, d: usize) -> Option<[u32; 2]> {
+        let fit = self.domain_on_cpu(i, d, self.marks[i].fitted[d]);
+        self.marks[i].fitted[d] = fit;
+        fit.map(|(_, words)| words)
     }
 
     /// Fitted domain `d` of mark `i`, computed on the CPU over every row of its table, as
     /// `lib/reduce.wesl` keeps it, with the stamp of its inputs. `kept` is the last such fit, which
     /// is reused while the stamp holds. `None` while the mark's table is missing.
-    pub(super) fn domain_on_cpu(&self, i: usize, d: usize, kept: Option<(u64, [u32; 2])>) -> Option<(u64, [u32; 2])> {
+    fn domain_on_cpu(&self, i: usize, d: usize, kept: Option<(u64, [u32; 2])>) -> Option<(u64, [u32; 2])> {
         let shown = &self.marks[i];
         let program = &shown.compiled.as_ref()?.program;
         let (reads, input) = (program.domains.get(d)?, program.fitted.get(d)?);
         let source = Source::of(shown.mark.style(), &self.snapshots, &self.derived)?;
         let table = source.table;
-        let versions: Vec<Option<crate::data::Version>> = (0..program.columns.len())
+        let shown_at = |data: &crate::Name| self.derived.tiles.shown(data, self.at);
+        let versions: Vec<_> = (0..program.columns.len())
             .filter(|&c| reads.columns & Reads::column(c) != 0)
             .map(|c| {
                 let column = &program.columns[c];
-                source.table_of(column, &self.snapshots)?.1.field_named(&column.name).map(Field::version)
+                let (data, table) = source.table_of(column, &self.snapshots)?;
+                let version = table.field_named(&column.name)?.version();
+                Some((table.structure, version, column.sampled.then(|| shown_at(data).to_bits())))
             })
             .collect();
-        // A tiled dataset shows the coordinate it holds frames around.
-        let at = self.derived.tiles.shown(&shown.mark.style().data, self.at);
-        let sampled = reads.deps.intersects(Deps::SAMPLES).then_some(at.to_bits());
-        let stamp = stamp_of((versions, table.structure, sampled));
+        let stamp = stamp_of((versions, table.structure));
         match kept {
             Some((kept, words)) if kept == stamp => Some((stamp, words)),
-            _ => Some((stamp, fit(&Rows::new(table, &self.snapshots).at(at), input))),
+            _ => {
+                let rows =
+                    Rows::new(table, &self.snapshots).at(Some(shown_at(&shown.mark.style().data))).joined_at(&shown_at);
+                Some((stamp, fit(&rows, input)))
+            }
         }
     }
 

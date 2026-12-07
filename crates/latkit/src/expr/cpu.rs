@@ -10,17 +10,31 @@ use rustc_hash::FxHashMap;
 use super::{Binary, Domain, Expr, FieldRef, Node, Unary};
 use crate::Kind;
 use crate::data::Name;
-use crate::data::{Field, Geometry, Snapshot, Table, Value};
+use crate::data::{Field, Geometry, Reference, SamplePoint, Samples, Snapshot, Table, Value};
+
+/// One way rows read a sampled field: its samples, the coordinate's bits, and the lag and step of
+/// the read.
+#[derive(Hash, PartialEq, Eq)]
+struct SampleRead {
+    field: *const Samples,
+    at: Option<u64>,
+    lag: u64,
+    step: bool,
+}
 
 /// The rows an expression reads: a table, and every dataset its joins may name.
 pub(crate) struct Rows<'a> {
     pub(crate) table: &'a Table,
     pub(crate) all: &'a [Snapshot],
-    /// The axis coordinate at which sampled fields are read. Defaults to infinity, which reads
-    /// their last frame.
-    at: f64,
-    /// Fitted domains already computed, keyed by their input node.
-    fitted: RefCell<FxHashMap<*const Node, [f64; 2]>>,
+    /// The axis coordinate at which sampled fields are read. Without one, each is read at its own
+    /// last frame.
+    at: Option<f64>,
+    /// The coordinate at which a joined dataset's sampled fields are read, where it differs.
+    joined_at: Option<&'a dyn Fn(&Name) -> f64>,
+    /// Where each read samples its field, found once for every row.
+    points: RefCell<FxHashMap<SampleRead, SamplePoint>>,
+    /// Extents already computed, keyed by their input node and whether they cover its history.
+    fitted: RefCell<FxHashMap<(*const Node, bool), [f64; 2]>>,
     /// The texts `contains` looks for, lowercased once.
     lowered: RefCell<FxHashMap<Arc<str>, Arc<str>>>,
     /// The dataset that holds `table`, found the first time a field is read through a reference.
@@ -32,7 +46,9 @@ impl<'a> Rows<'a> {
         Rows {
             table,
             all,
-            at: f64::INFINITY,
+            at: None,
+            joined_at: None,
+            points: RefCell::default(),
             fitted: RefCell::default(),
             lowered: RefCell::default(),
             home: OnceCell::new(),
@@ -44,9 +60,18 @@ impl<'a> Rows<'a> {
         self.lowered.borrow_mut().entry(text.clone()).or_insert_with(|| text.to_lowercase().into()).clone()
     }
 
-    /// These rows, with sampled fields read at axis coordinate `at`.
-    pub(crate) fn at(mut self, at: f64) -> Rows<'a> {
+    /// These rows, with sampled fields read at axis coordinate `at`, or without one, each at its
+    /// own last frame.
+    pub(crate) fn at(mut self, at: Option<f64>) -> Rows<'a> {
         self.at = at;
+        self
+    }
+
+    /// These rows, with the sampled fields of each joined dataset read at the coordinate `shown`
+    /// gives for it. A view of tiles shows each dataset at the coordinate it holds frames around.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn joined_at(mut self, shown: &'a dyn Fn(&Name) -> f64) -> Self {
+        self.joined_at = Some(shown);
         self
     }
 
@@ -101,11 +126,8 @@ impl<'a> Rows<'a> {
         (*self.home.get_or_init(|| self.all.iter().find(holds)))?.table(name)
     }
 
-    /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id,
-    /// from the row that its `of` reference names, or with both, from the joined table's row with
-    /// the id the reference names. A sampled field is read its lag behind the coordinate.
-    fn value(&self, f: &FieldRef, row: usize) -> Option<Value> {
-        let at = self.at - f.lag;
+    /// The table field `f` is read from, and the reference its `of` names, if any.
+    fn source(&self, f: &FieldRef) -> Option<(&'a Table, Option<&'a Reference>)> {
         let reference = match &f.of {
             Some(reference) => match self.table.field_named(reference)? {
                 Field::Reference(reference) => Some(reference),
@@ -113,16 +135,30 @@ impl<'a> Rows<'a> {
             },
             None => None,
         };
-        let value = match (&f.from, reference) {
-            (None, None) => self.table.value(row, &f.name, at)?,
-            (Some((data, table)), reference) => {
-                let other = self.all.iter().find(|d| d.name() == data)?.table(table)?;
-                other.value(other.row(self.table.join_key(row, reference)?)?, &f.name, at)?
-            }
-            (None, Some(reference)) => {
-                self.beside(&reference.to)?.value(reference.target(row)? as usize, &f.name, at)?
-            }
+        let table = match (&f.from, reference) {
+            (Some((data, table)), _) => self.all.iter().find(|d| d.name() == data)?.table(table)?,
+            (None, Some(reference)) => self.beside(&reference.to)?,
+            (None, None) => self.table,
         };
+        Some((table, reference))
+    }
+
+    /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id,
+    /// from the row that its `of` reference names, or with both, from the joined table's row with
+    /// the id the reference names. A sampled field is read its lag behind the coordinate.
+    fn value(&self, f: &FieldRef, row: usize) -> Option<Value> {
+        let (table, reference) = self.source(f)?;
+        let row = match (&f.from, reference) {
+            (Some(_), _) => table.row(self.table.join_key(row, reference)?)?,
+            (None, Some(reference)) => reference.target(row)? as usize,
+            (None, None) => row,
+        };
+        let value = table.field_named(&f.name)?.value(row, |samples| {
+            let at = f.from.as_ref().zip(self.joined_at).map(|((data, _), shown)| shown(data)).or(self.at);
+            let key = SampleRead { field: samples, at: at.map(f64::to_bits), lag: f.lag.to_bits(), step: f.step };
+            let point = *self.points.borrow_mut().entry(key).or_insert_with(|| samples.point(at, f.lag, f.step));
+            point.value(samples, row)
+        })?;
         Some(match (value, f.component) {
             (Value::Point(p), Some(k)) => Value::Number(p[usize::from(k.min(1))]),
             (value, _) => value,
@@ -166,7 +202,9 @@ impl<'a> Rows<'a> {
                 // The curve keeps the order of values, so a fit's ends are those of its extent.
                 let [lo, hi] = match mapping.domain {
                     Domain::Fixed(ends) => ends.map(|v| curve.apply(v)),
-                    Domain::Fit | Domain::All => curve.ends(self.fit(&mapping.input).map(|v| curve.apply(v))),
+                    Domain::Fit | Domain::All => {
+                        curve.ends(self.fit(&mapping.input, mapping.domain == Domain::All).map(|v| curve.apply(v)))
+                    }
                 };
                 let span = hi - lo;
                 let t = if span == 0.0 { 0.5 } else { (x - lo) / span };
@@ -176,13 +214,28 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// The extent of `input` over every row, as a fitted domain computes it. `[0, 1]` when no row
-    /// has a value.
-    fn fit(&self, input: &Expr) -> [f64; 2] {
-        let key = Arc::as_ptr(&input.0);
+    /// The extent of `input` over every row, as a fitted domain computes it, or with `history`,
+    /// of a sampled field over every frame too. `[0, 1]` when it has no value.
+    fn fit(&self, input: &Expr, history: bool) -> [f64; 2] {
+        let key = (Arc::as_ptr(&input.0), history);
         if let Some(&extent) = self.fitted.borrow().get(&key) {
             return extent;
         }
+        let extent = if history
+            && let Node::Field(f) = &*input.0
+            && let Some((table, _)) = self.source(f)
+            && let Some(Field::Sampled(samples, _)) = table.field_named(&f.name)
+        {
+            table.history_extent(&f.name, samples).unwrap_or([0., 1.]).map(f64::from)
+        } else {
+            self.row_extent(input)
+        };
+        self.fitted.borrow_mut().insert(key, extent);
+        extent
+    }
+
+    /// The extent of `input` over every row. `[0, 1]` when no row has a value.
+    fn row_extent(&self, input: &Expr) -> [f64; 2] {
         let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
         for row in 0..self.table.len() {
             let x = self.eval(input, row);
@@ -193,7 +246,6 @@ impl<'a> Rows<'a> {
         if extent[0] > extent[1] {
             extent = [0.0, 1.0];
         }
-        self.fitted.borrow_mut().insert(key, extent);
         extent
     }
 }
@@ -246,6 +298,24 @@ fn binary(op: Binary, a: f64, b: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::{Ids, Table, field, when};
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_joined_sample_uses_its_own_datasets_shown_coordinate() {
+        let all = ["home", "other"].map(|name| {
+            let data = crate::Data::new(name);
+            data.apply(crate::Patch::new().set(Table::new("T", Ids::count(1))).append(
+                "T",
+                [0., 1.],
+                [("w", [0., 10.])],
+            ))
+            .unwrap();
+            data.snapshot()
+        });
+        let rows = Rows::new(all[0].table("T").unwrap(), &all).at(Some(0.25)).joined_at(&|_| 0.75);
+        let difference = field("w").from_table("other", "T") - field("w");
+        assert_eq!(rows.number(&difference, 0), Some(5.));
+    }
 
     #[test]
     fn cpu_evaluation_matches_the_gpu() {

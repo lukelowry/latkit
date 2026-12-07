@@ -12,21 +12,12 @@ import {
   Tiles,
   type TilesOptions,
 } from './data.js';
-import {
-  bytesOf,
-  due,
-  emit,
-  heard,
-  thrown,
-  waited,
-  wasm,
-  type ByteSource,
-  type Wait,
-} from './internal.js';
+import { bytesOf, due, emit, heard, thrown, waited, wasm, type Wait } from './internal.js';
 import { archiveWrites, stagedInputs, Ingest, LostArchive } from './ingest.js';
 import type { Batch, Release, FileBytes } from './recording-session.js';
 import { load } from './load.js';
 import { frameBytes, type Patch } from './patch.js';
+import type { TileStore } from './store.js';
 
 /** Where a reader is in a recording's feed. */
 export interface LiveCursor {
@@ -72,19 +63,10 @@ export interface LivePublished {
 /** What a recording's feed delivers. */
 export type LiveUpdate = LiveFrames | LivePublished;
 
-/** A recording's directory, which one writer owns. Paths are relative to it. */
-export interface TileStore {
-  /** Reads a file. */
-  read(path: string): Promise<ByteSource>;
-  /** Writes a file that never changes. Writing the same bytes again must succeed. */
-  put(path: string, bytes: Uint8Array): Promise<void>;
-  /** Replaces an index at once, after every file it names is readable. */
-  publish(path: string, bytes: Uint8Array): Promise<void>;
-}
-
 /**
- * Options for opening a recording with {@link Tiles.live}. A reader holds the entries not yet
- * archived of the fields its feed delivers, within the recording's `maxPendingBytes`.
+ * Options for opening a recording with {@link Tiles.live}. A reader holds the entries of the
+ * fields its feed delivers within the recording's `maxPendingBytes`: those not yet archived, and
+ * archived ones while they fit, the earliest released first. Views read those without fetching.
  */
 export type LiveTilesOptions = TilesOptions & Wait;
 
@@ -112,8 +94,8 @@ export interface TileWriterOptions {
    */
   chunk?: number;
   /**
-   * The most bytes of entries not yet archived, for the writer and every reader. An append past it
-   * waits for the archive. Each field reserves one span of every level of it when it joins, and
+   * The most bytes of entries not yet archived that the writer holds, and of entries a reader
+   * holds, archived or not. An append past it waits for the archive. Each field reserves one span of every level of it when it joins, and
    * the append a field finds no room with fails as `limit`. It stays the recording's, resumed or
    * not. Defaults to 256 MiB.
    */
@@ -133,6 +115,13 @@ interface Frontier {
   fields: Listed[];
   archived: Ends;
   last: (number | null)[];
+  /** Per-field indexes produced and read by the recording module. */
+  indexes: ({
+    domain: [number, number] | null;
+    stride: number;
+    anchors: number[];
+    last: number | null;
+  } | null)[];
   final: boolean;
 }
 interface Checkpoint extends Frontier {
@@ -687,6 +676,7 @@ export class TileWriter {
       data: recording + '/base.latk',
       fields,
       last: [],
+      indexes: [],
       archived: [],
       final: false,
     };

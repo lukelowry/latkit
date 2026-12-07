@@ -212,7 +212,8 @@ test(
       if (update.kind === 'frames') following = update;
     });
     await writers[0].append(batch(70));
-    assert.equal(new TextDecoder().decode(following.bytes.subarray(0, 4)), 'LR04');
+    assert.equal(following.seq, writers[0].cursor.seq);
+    assert.ok(following.bytes.byteLength > 0);
     await Promise.all(writers.map((writer) => writer.finish()));
     assert.equal(workers.size, 0);
     assert.equal((await writers[1].source()).name, 'grid');

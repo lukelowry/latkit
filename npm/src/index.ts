@@ -21,9 +21,9 @@ export {
   type LiveSelection,
   type LiveTilesOptions,
   type LiveUpdate,
-  type TileStore,
   type TileWriterOptions,
 } from './live.js';
+export { TileStore } from './store.js';
 export { load } from './load.js';
 export {
   Handle,

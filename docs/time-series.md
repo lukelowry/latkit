@@ -157,12 +157,16 @@ can stage alone. When a recovery journal fills, its writer captures its accepted
 continues from that checkpoint. Each active recording also retains its own base or latest
 recovery checkpoint, unpublished entries and latest durable frontier.
 
-For a browser store backed by the origin private file system (OPFS), resolve each write after
-`close()` commits it. Main-thread `createWritable()` shipped in
-[Safari 26](https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes).
-Check the store in the recording's browser context by writing, closing, replacing, and reading
-a temporary file. Earlier Safari versions can open the OPFS directory even when writable streams
-are unavailable.
+`TileStore.opfs(path)` opens a directory of the browser's origin private file system (OPFS) as a
+store:
+
+```ts
+const store = await TileStore.opfs('runs/42');
+const writer = await TileWriter.create(grid, { store });
+```
+
+A worker writes its files, so it needs no writable streams on the page. Safari before 26 has
+none, and rewrites an index in place there.
 
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
 new name: the rows of one never change.
@@ -186,6 +190,10 @@ An update a reader already took does nothing. After a gap, replay from its curso
 publication may arrive before the batches it covers. A reader installs the prepared frames directly. Its views can draw the archive after the final publication. New readers open
 the checkpoint written by `writer.checkpoint()`, so the feed may forget the batches before it.
 A publication can cover only part of its batch, so keep replaying from the checkpoint's cursor.
+
+A reader keeps the entries a publication archives while they fit within `maxPendingBytes`, and
+releases the earliest first. A view that seeks back, was hidden, or opens later reads those from
+memory. It fetches only the spans the reader released.
 
 For a network that only needs bus voltage, name the fields its feed carries:
 

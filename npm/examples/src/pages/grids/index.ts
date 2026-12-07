@@ -4,7 +4,7 @@
  * OpenStreetMap. Color buses by voltage level, load, or generation, raise them by their voltage, or
  * lay the grid out by its topology instead of its geography and watch every bus ease to its place.
  */
-import { field, when, zoom, type Mark, type Scene } from 'latkit';
+import { field, when, zoom, type Expr, type Mark, type Scene } from 'latkit';
 import { choice, page, toggle } from '../../shell/page.js';
 import { extent, loadCase, megabytes, type Case } from './cases.js';
 import { CONTINENTS, continent } from './continent.js';
@@ -91,7 +91,7 @@ export default page({
       });
       // On the earth, height is in degrees of arc: 765 kV stands about 1.1°, 120 km high. Laid out
       // by topology, it is in the layout's units.
-      const height = s.height === 'kv' ? field('kv').mul(geography ? 1.43e-3 : 0.15) : 0;
+      const raised = (kv: Expr) => (s.height === 'kv' ? kv.mul(geography ? 1.43e-3 : 0.15) : 0);
       const where = geography ? { position: ['$lon', '$lat'] as ['$lon', '$lat'] } : {};
       const marks: Mark[] = [
         ...(geography ? map.marks : []),
@@ -110,7 +110,7 @@ export default page({
         {
           vertices: data.table('Bus'),
           ...where,
-          elevation: height,
+          elevation: raised(field('kv')),
           priority: '$level',
           color:
             s.color === 'level'
@@ -138,11 +138,12 @@ export default page({
             : {}),
         },
       ];
+      // A machine draws at its bus, and stands as high.
       if (geography && grid.machines)
         marks.push({
           vertices: data.table('Machine'),
-          position: ['$lon', '$lat'],
-          elevation: height,
+          position: [field('lon').of('bus'), field('lat').of('bus')],
+          elevation: raised(field('kv').of('bus')),
           marker: 'diamond',
           color: '#ebf0f7',
           radius: field('power')

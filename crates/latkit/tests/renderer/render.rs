@@ -777,8 +777,10 @@ fn sampled_fields_read_at_the_shown_coordinate() {
     assert!(fitted > 250, "a fitted domain reaches from its center to the value shown: {fitted}");
     let curved = shown(gray(field("v")).exponent(0.5).into(), 2.5);
     assert!(curved.abs_diff(100) <= 3, "an exponent of a half maps a quarter to the middle: {curved}");
-    let lagged = shown(gray(field("v").lag(5.0)).into(), 10.0);
-    assert!(lagged.abs_diff(100) <= 3, "a lag reads that far behind the coordinate shown: {lagged}");
+    for at in [10.0, f64::INFINITY] {
+        let lagged = shown(gray(field("v").lag(5.0)).into(), at);
+        assert!(lagged.abs_diff(100) <= 3, "a lag reads that far behind the coordinate shown: {lagged}");
+    }
 }
 
 #[test]

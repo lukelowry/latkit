@@ -703,6 +703,34 @@ impl Filling {
     }
 }
 
+/// Where a sampled field is read at one coordinate: the frame shown there, if held, and how far
+/// toward the next frame the coordinate lies, from 0 to 1.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SamplePoint {
+    pub(crate) frame: Option<u64>,
+    pub(crate) t: f32,
+}
+
+impl SamplePoint {
+    /// The coordinate a read `lag` behind `at` samples. Without `at`, or at positive infinity,
+    /// which a view shows for the latest, the lag counts from `last`, the coordinate of the
+    /// field's last frame. `None` when that is not known.
+    pub(crate) fn coordinate(at: Option<f64>, lag: f64, last: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        Some(at.filter(|&at| at != f64::INFINITY).or_else(last)? - lag)
+    }
+
+    /// The value of `row` here: its frame's, mixed toward the next frame's where both have one.
+    pub(crate) fn value(self, samples: &Samples, row: usize) -> Option<f64> {
+        let frame = self.frame?;
+        let a = samples.value(row, frame)?;
+        if self.t == 0.0 {
+            return Some(a);
+        }
+        let t = f64::from(self.t);
+        Some(samples.value(row, frame + 1).map_or(a, |b| a + (b - a) * t))
+    }
+}
+
 impl Samples {
     /// Writes `run`'s coordinates, then each row block's values and extents, side by side, for
     /// [`install_level`](Samples::install_level) to read.
@@ -1759,9 +1787,26 @@ impl Samples {
         self.held(0, frame).then_some(frame)
     }
 
+    /// Where a read `lag` behind `at` samples the field, the same for every row (see
+    /// [`SamplePoint::coordinate`]). A read that steps mixes toward no next frame.
+    pub(crate) fn point(&self, at: Option<f64>, lag: f64, step: bool) -> SamplePoint {
+        let Some(at) = SamplePoint::coordinate(at, lag, || {
+            #[cfg(feature = "gpu")]
+            if let Some(([_, last], _)) = self.recorded {
+                return Some(last);
+            }
+            self.end.checked_sub(1).and_then(|f| self.at(f)).or_else(|| self.span().map(|s| s[1]))
+        }) else {
+            return SamplePoint::default();
+        };
+        let frame = self.frame_at(at);
+        let t = if step { 0.0 } else { frame.map_or(0.0, |f| self.t(f, at)) };
+        SamplePoint { frame, t }
+    }
+
     /// How far `at` lies from `frame` toward the next frame, in `0..=1`. 0 if the next frame is
     /// missing.
-    pub(crate) fn t(&self, frame: u64, at: f64) -> f32 {
+    fn t(&self, frame: u64, at: f64) -> f32 {
         match (self.at(frame), self.at(frame + 1)) {
             (Some(a), Some(b)) if b > a => ((at - a) / (b - a)).clamp(0.0, 1.0) as f32,
             _ => 0.0,

@@ -14,7 +14,6 @@ mod sets;
 mod tiling;
 mod vector;
 
-use std::collections::VecDeque;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,48 +79,11 @@ pub struct Tiles {
     pub(crate) live: Option<Arc<Mutex<Live>>>,
 }
 
-/// The most handoffs a live recording keeps for its sets. A set that draws no frames while more
-/// publications land fetches what the oldest released, as it fetches any archived span.
-const HANDOFFS: usize = 4;
-
-/// A live recording's tiles: the recording, its span template, and the handoff of each publication
-/// that released entries, oldest first, with the sets yet to take it. A view drawing those entries
-/// finds them even when publications came before its frame.
+/// A live recording's tiles: the recording, which keeps the archived entries that fit its limit
+/// for every view to read, and its span template.
 pub(crate) struct Live {
     pub(crate) recording: crate::RecordingHead,
-    handoffs: VecDeque<(Arc<Handoff>, Vec<u64>)>,
-    /// How many publications released entries.
-    published: u64,
     pub(crate) template: String,
-}
-
-impl Live {
-    /// The handoffs some set has yet to take, oldest first.
-    pub(crate) fn handoffs(&self) -> Vec<Arc<Handoff>> {
-        self.handoffs.iter().map(|(handoff, _)| handoff.clone()).collect()
-    }
-
-    /// Notes that set `set` took `handoffs`, once it drew what their publications released, or
-    /// with `None`, stopped drawing. Once every set that drew the recording when a publication
-    /// landed has taken its handoff, the head before it is dropped, freeing the entries the
-    /// publication released.
-    pub(crate) fn took(&mut self, set: u64, handoffs: Option<&[Arc<Handoff>]>) {
-        for (handoff, waiting) in &mut self.handoffs {
-            if handoffs.is_none_or(|taken| taken.iter().any(|taken| Arc::ptr_eq(taken, handoff))) {
-                waiting.retain(|&id| id != set);
-            }
-        }
-        self.handoffs.retain(|(_, waiting)| !waiting.is_empty());
-    }
-}
-
-/// A recording's head before a publication, which publication it was, counted from 1, and the
-/// entries it archived: for each field, by file, and level, from `before` up to `after`.
-pub(crate) struct Handoff {
-    seq: u64,
-    head: crate::Snapshot,
-    before: Vec<(u32, Vec<u64>)>,
-    after: Vec<(u32, Vec<u64>)>,
 }
 
 /// Fetches a tile source's files in place of the host.
@@ -145,10 +107,11 @@ impl Tiles {
         Tiles { name: name.into(), url: url.into(), fetch: None, refreshes: Arc::default(), live: None }
     }
 
-    /// The tiles of `recording`, drawn as dataset `name`. Every view shares its pages, and fetches
-    /// the archived spans it needs at `template`, resolved against `url`, which names `{field}`,
-    /// `{level}`, and `{index}` as a manifest's does. A field draws from the batch it joins the
-    /// recording with.
+    /// The tiles of `recording`, drawn as dataset `name`. Every view shares its pages. Archived
+    /// entries stay in memory while all it holds fits the recording's limit, the earliest released
+    /// first. A view fetches the archived spans it needs that were released at `template`,
+    /// resolved against `url`, which names `{field}`, `{level}`, and `{index}` as a manifest's
+    /// does. A field draws from the batch it joins the recording with.
     pub fn live(
         name: impl Into<Name>,
         url: impl Into<Arc<str>>,
@@ -156,8 +119,7 @@ impl Tiles {
         template: String,
     ) -> Self {
         let mut tiles = Self::new(name, url);
-        let live = Live { recording, handoffs: VecDeque::new(), published: 0, template };
-        tiles.live = Some(Arc::new(Mutex::new(live)));
+        tiles.live = Some(Arc::new(Mutex::new(Live { recording: recording.keeping(), template })));
         tiles
     }
 
@@ -185,26 +147,11 @@ impl Tiles {
         Ok(taken)
     }
 
-    /// Releases the entries a publication archived, and wakes every view drawing it. A view
-    /// showing them keeps drawing them. Returns whether the publication was taken whole (see
-    /// [`RecordingHead::publish`](crate::RecordingHead::publish)).
+    /// Marks the entries a publication archived, and wakes every view drawing the recording. A
+    /// view showing entries that leave memory keeps drawing them. Returns whether the publication
+    /// was taken whole (see [`RecordingHead::publish`](crate::RecordingHead::publish)).
     pub fn publish(&self, seq: u64, ends: &[Vec<u64>], terminal: bool) -> crate::Result<bool> {
-        let mut state = self.recording_state()?;
-        let head = state.recording.snapshot();
-        let before = state.recording.coverage();
-        let taken = state.recording.publish(seq, ends, terminal)?;
-        // Only the sets drawing the recording now may hold none of what it released.
-        let waiting = self.refreshes.views.ids();
-        if head != state.recording.snapshot() && !waiting.is_empty() {
-            state.published += 1;
-            let after = state.recording.coverage();
-            if state.handoffs.len() == HANDOFFS {
-                state.handoffs.pop_front();
-            }
-            let handoff = Handoff { seq: state.published, head, before, after };
-            state.handoffs.push_back((Arc::new(handoff), waiting));
-        }
-        drop(state);
+        let taken = self.recording_state()?.recording.publish(seq, ends, terminal)?;
         self.refreshes.views.wake_all();
         Ok(taken)
     }

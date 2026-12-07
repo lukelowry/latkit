@@ -106,14 +106,37 @@ mod live {
             let pace = (1.0 + (gap - trail) / (3.0 * trail)).clamp(0.0, 2.0);
             let speed = (self.rate * pace).min(gap.max(0.0) / EASED);
             let moved = (at + speed * step).min(end);
-            // Within rounding of the end, it is there, so it stops.
-            if end - moved <= 1e-9 * end.abs().max(1.0) { end } else { moved }
+            if end - moved <= trail * 1e-9 {
+                // Within rounding of the end, it is there, so it stops.
+                end
+            } else if moved == at && speed * step > 0.0 {
+                // A step too small for a large coordinate to hold still moves it.
+                at.next_up()
+            } else {
+                moved
+            }
         }
     }
 
     #[cfg(test)]
     mod tests {
         use super::Live;
+
+        #[test]
+        fn approaching_the_end_is_independent_of_the_axis_origin() {
+            for origin in [0.0, 1_700_000_000.0] {
+                let mut live = Live::default();
+                live.heard(origin, 0.0);
+                live.heard(origin + 0.125, 0.125);
+                let end = origin + 0.125;
+                let mut at = live.next(origin, end, 1.0 / 60.0);
+                assert!(at > origin && at < end);
+                for _ in 0..600 {
+                    at = live.played(at, 1.0, end, 1.0 / 60.0);
+                }
+                assert_eq!(at, end);
+            }
+        }
 
         #[test]
         fn a_live_playhead_plays_an_uneven_feed_at_an_even_pace() {

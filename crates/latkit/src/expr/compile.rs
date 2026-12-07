@@ -116,11 +116,6 @@ impl ColumnUse {
         (self.through.is_none() || self.by_id).then_some((from, self.through))
     }
 
-    /// The coordinate a sampled column reads when the view shows `at`.
-    pub(crate) fn read_at(&self, at: f64) -> f64 {
-        at - f64::from_bits(self.lag)
-    }
-
     /// The derived field `name`, read as `words`.
     fn derived(name: impl Into<Name>, words: Words) -> ColumnUse {
         ColumnUse { derived: true, ..ColumnUse::own(name, words) }
@@ -152,6 +147,8 @@ pub(crate) struct TextUse {
 pub(crate) struct Program {
     pub(crate) code: Vec<[u32; 4]>,
     pub(crate) constants: Vec<u32>,
+    /// Where the domain record of the mapping the mark's legend shows starts in `constants`.
+    pub(crate) legend_domain: Option<usize>,
     /// Op ranges of every channel, then of every reduction.
     pub(crate) ranges: Vec<[u32; 2]>,
     pub(crate) channels: Vec<Channel>,
@@ -215,6 +212,13 @@ pub(crate) struct Channel {
 }
 
 impl Program {
+    /// The fitted domain the legend shows, by its place among the reductions, when the legend's
+    /// mapping fits its input.
+    pub(crate) fn legend_fit(&self) -> Option<usize> {
+        let at = self.legend_domain?;
+        (self.constants[at] & wgsl::DOMAIN_FITTED != 0).then(|| self.constants[at + 3] as usize)
+    }
+
     /// The kinds of input all channels read together.
     pub(crate) fn reads(&self) -> Deps {
         self.channels.iter().fold(Deps::default(), |all, c| all | c.reads.deps)
@@ -289,6 +293,8 @@ const NONE: u32 = wgsl::NONE;
 
 pub(crate) struct Compiler<'a> {
     fields: &'a dyn Fields,
+    /// The mapping the mark's legend shows, found by address as the color compiles.
+    legend: Option<&'a Mapping>,
     program: Program,
     depth: u32,
     deps: Deps,
@@ -309,9 +315,10 @@ fn invalid(reason: impl Into<std::borrow::Cow<'static, str>>) -> Error {
 }
 
 impl<'a> Compiler<'a> {
-    pub(crate) fn new(fields: &'a dyn Fields) -> Compiler<'a> {
+    pub(crate) fn new(fields: &'a dyn Fields, legend: Option<&'a Mapping>) -> Compiler<'a> {
         Compiler {
             fields,
+            legend,
             program: Program::default(),
             depth: 0,
             deps: Deps::default(),
@@ -750,28 +757,33 @@ impl<'a> Compiler<'a> {
                 self.op(wgsl::OP_SCALE, d, r, 0, 1, 1)?;
                 Ok(Ty::Number)
             }
-            Node::Colormap(mapping, colormap) => {
-                // A map with values bins rows by which of them each equals.
-                let binned = mapping.input.binned(colormap.category_values());
-                let input = binned.unwrap_or_else(|| mapping.input.clone());
-                // A categorical map bins values by their integer part, so it has nothing to fit and
-                // no curve.
-                let mapping = if colormap.kind() == ColormapKind::Categorical {
-                    let domain = match mapping.domain {
-                        Domain::Fit | Domain::All => Domain::Fixed([0.0, f64::from(colormap.count())]),
-                        fixed @ Domain::Fixed(_) => fixed,
-                    };
-                    Mapping { input, domain, curve: Curve::default() }
-                } else {
-                    Mapping { input, ..*mapping }
-                };
-                let d = self.mapped(&mapping)?;
-                let at = self.program.code.len() as u32;
-                self.program.colormaps.push((at, colormap.clone()));
-                self.op(wgsl::OP_COLORMAP, colormap.kind().code() << 16, d, colormap.count(), 1, 1)?;
-                Ok(Ty::Color)
-            }
+            Node::Colormap(mapping, colormap) => self.colormap(mapping, colormap),
         }
+    }
+
+    /// Emits `mapping`'s input mapped through `colormap`.
+    fn colormap(&mut self, mapping: &Mapping, colormap: &Colormap) -> Result<Ty> {
+        // A map with values bins rows by which of them each equals.
+        let input = mapping.input.binned(colormap.category_values()).unwrap_or_else(|| mapping.input.clone());
+        // A categorical map bins values by their integer part, so it has nothing to fit and no
+        // curve.
+        let mapped = if colormap.kind() == ColormapKind::Categorical {
+            let domain = match mapping.domain {
+                Domain::Fit | Domain::All => Domain::Fixed([0.0, f64::from(colormap.count())]),
+                fixed @ Domain::Fixed(_) => fixed,
+            };
+            Mapping { input, domain, curve: Curve::default() }
+        } else {
+            Mapping { input, ..*mapping }
+        };
+        let domain = self.mapped(&mapped)?;
+        if self.legend.is_some_and(|selected| std::ptr::eq(selected, mapping)) {
+            self.program.legend_domain = Some(domain as usize);
+        }
+        let at = self.program.code.len() as u32;
+        self.program.colormaps.push((at, colormap.clone()));
+        self.op(wgsl::OP_COLORMAP, colormap.kind().code() << 16, domain, colormap.count(), 1, 1)?;
+        Ok(Ty::Color)
     }
 
     fn field(&mut self, f: &FieldRef) -> Result<Ty> {

@@ -120,6 +120,15 @@ pub(crate) struct Resolved {
 }
 
 impl Field {
+    /// The value of `row`. A sampled field's is what `sample` reads of its samples.
+    pub(crate) fn value(&self, row: usize, sample: impl FnOnce(&Samples) -> Option<f64>) -> Option<Value> {
+        match self {
+            Field::Values(column, _) => column.get(row),
+            Field::Reference(reference) => reference.ids.get(row),
+            Field::Sampled(samples, _) => sample(samples).map(Value::Number),
+        }
+    }
+
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Field::Values(column, _) => column.kind(),
@@ -439,11 +448,7 @@ impl Table {
     }
 
     pub(crate) fn value(&self, row: usize, field: &str, at: f64) -> Option<Value> {
-        match self.field_named(field)? {
-            Field::Values(column, _) => column.get(row),
-            Field::Reference(reference) => reference.ids.get(row),
-            Field::Sampled(samples, _) => samples.value(row, samples.frame_at(at)?).map(Value::Number),
-        }
+        self.field_named(field)?.value(row, |samples| samples.value(row, samples.frame_at(at)?))
     }
 
     /// A table of the given `rows` of this one, in that order, with every field. Used to remove

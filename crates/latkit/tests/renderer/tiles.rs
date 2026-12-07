@@ -25,24 +25,27 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let reads = Arc::new(Mutex::new(Vec::new()));
     let miss = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let tiles = Tiles::live("signals", "live.json", (*state).clone(), "{field}/{level}/{index}.latk".into()).fetch({
-        let (files, reads) = (files.clone(), reads.clone());
-        let miss = miss.clone();
-        move |request| {
-            reads.lock().unwrap().push(request.url.to_string());
-            if request.url.ends_with("0/0/0.latk") && miss.load(std::sync::atomic::Ordering::Relaxed) {
-                return Pending::ready(Ok(Vec::new()));
-            }
-            Pending::ready(
-                files
-                    .lock()
-                    .unwrap()
-                    .get(&*request.url)
-                    .cloned()
-                    .ok_or_else(|| latkit::Error::Io(request.url.to_string().into())),
-            )
-        }
-    });
+    // A reader of the recording as `state` holds it, which fetches its archive from `files`.
+    let live = |state: &latkit::Recording| {
+        let (files, reads, miss) = (files.clone(), reads.clone(), miss.clone());
+        Tiles::live("signals", "live.json", (**state).clone(), "{field}/{level}/{index}.latk".into()).fetch(
+            move |request| {
+                reads.lock().unwrap().push(request.url.to_string());
+                if request.url.ends_with("0/0/0.latk") && miss.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Pending::ready(Ok(Vec::new()));
+                }
+                Pending::ready(
+                    files
+                        .lock()
+                        .unwrap()
+                        .get(&*request.url)
+                        .cloned()
+                        .ok_or_else(|| latkit::Error::Io(request.url.to_string().into())),
+                )
+            },
+        )
+    };
+    let tiles = live(&state);
     let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(Lines::of("signals", "Signal").trace("v"));
     let open = |source: Source, x| {
         let mut view = View::new(&gpu, scene.clone());
@@ -83,21 +86,19 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
         assert_eq!(gpu.work().uploaded, uploaded, "a peer borrows the already uploaded pages");
         assert!(common::settle(&gpu, &mut view).pixels() == drawn, "publishing leaves visible pixels in place");
     }
-    // A late view finds the frames the recording released while views drew it.
+    // A view that opens after every publication reads the archived frames the reader kept.
     reference.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
     let expected = common::settle(&gpu, &mut reference).pixels();
     let mut late = open(tiles.clone().into(), [2., 12.]);
-    assert!(common::settle(&gpu, &mut late).pixels() == expected, "a late view draws the released frames");
-    assert!(reads.lock().unwrap().is_empty(), "a view fetched what its GPU kept of the recording");
-    // Another GPU kept none of them, and reads the archive.
+    assert!(common::settle(&gpu, &mut late).pixels() == expected, "a late view draws the archived frames");
+    assert!(reads.lock().unwrap().is_empty(), "the reader kept the frames its publications archived");
+    // A reader that opens now holds only what is not yet archived, and reads the archive.
     miss.store(true, std::sync::atomic::Ordering::Relaxed);
-    let other = common::gpu();
-    let mut history = View::new(&other, scene.clone());
-    history.set_sources([tiles.clone()]).unwrap();
-    history.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
+    let opened = live(&state);
+    let mut history = open(opened.clone().into(), [2., 12.]);
     let mut reported = false;
     for _ in 0..SETTLE {
-        step(&other, &mut history);
+        step(&gpu, &mut history);
         if failures(&mut history).is_some_and(|errors| !errors.is_empty()) {
             reported = true;
             break;
@@ -105,9 +106,10 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     }
     assert!(reported, "a missing durable span is a retryable failure");
     miss.store(false, std::sync::atomic::Ordering::Relaxed);
-    tiles.refresh();
-    assert!(common::settle(&other, &mut history).pixels() == expected, "archived spans draw as the data does");
-    assert!(!reads.lock().unwrap().is_empty(), "a view on another GPU reads archived spans");
+    opened.refresh();
+    assert!(common::settle(&gpu, &mut history).pixels() == expected, "archived spans draw as the data does");
+    assert!(!reads.lock().unwrap().is_empty(), "a reader that opens later reads archived spans");
+    drop((history, opened));
     reads.lock().unwrap().clear();
     check_live_detail(&gpu, &mut view, &tiles, &data, &mut state, &files, open);
     assert!(reads.lock().unwrap().is_empty(), "automatic detail changes reuse the locally archived summaries");

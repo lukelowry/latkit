@@ -1,26 +1,28 @@
 /** The synthetic producer runs outside the measured reader or writer, as a network feed would. */
 import { Patch } from 'latkit';
-import { readFile } from './opfs.ts';
 
 export interface EncodedBatch {
   patch: Uint8Array;
   encodeMs: number;
 }
 
+/** The updates a writer gave its readers, one file per batch, for the producer to deliver again. */
+export interface Captured {
+  updates: Blob[];
+}
+
 let at: Float64Array | undefined;
 let values: Float32Array | undefined;
-let replay: FileSystemDirectoryHandle | undefined;
-globalThis.onmessage = async ({
-  data,
-}: MessageEvent<[number, number, number] | FileSystemDirectoryHandle>) => {
+let captured: Blob[] | undefined;
+globalThis.onmessage = async ({ data }: MessageEvent<[number, number, number] | Captured>) => {
   if (!Array.isArray(data)) {
-    replay = data;
+    captured = data.updates;
     return;
   }
   const [rows, batch, frames] = data;
-  if (replay) {
+  if (captured) {
     try {
-      const patch = await readFile(replay, 'feed/' + batch);
+      const patch = new Uint8Array(await captured[batch]!.arrayBuffer());
       globalThis.postMessage({ patch, encodeMs: 0 } satisfies EncodedBatch, {
         transfer: [patch.buffer],
       });

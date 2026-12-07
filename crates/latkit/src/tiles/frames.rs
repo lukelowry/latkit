@@ -38,9 +38,6 @@ const MAX_REFINEMENTS: u32 = u64::BITS + 2 + MAX_LEVEL;
 /// base was opened. For a live recording, its tiles.
 pub(crate) struct Fetched {
     live: Option<Arc<Mutex<super::Live>>>,
-    /// Per field, by file, the last publication whose archived entries were kept as spans (see
-    /// `live::remember`), 0 for none.
-    promoted: Vec<u64>,
     manifest: Manifest,
     /// The spans' URL template, and the base's URL, resolved against the manifest's URL.
     url: String,
@@ -70,16 +67,7 @@ impl Fetched {
         let base = Base::Landed(Snapshot::new(state.recording.snapshot().name().clone()));
         let url = crate::url::resolve(url, &state.template);
         drop(state);
-        Self {
-            promoted: Vec::new(),
-            fields: Vec::new(),
-            manifest,
-            base,
-            live: Some(live),
-            url,
-            base_url: String::new(),
-            opened: 0,
-        }
+        Self { fields: Vec::new(), manifest, base, live: Some(live), url, base_url: String::new(), opened: 0 }
     }
     /// Opens the fields that `manifest`, fetched from `url`, lists. Their base dataset is fetched
     /// immediately.
@@ -87,7 +75,6 @@ impl Fetched {
         let base_url = crate::url::resolve(url, &manifest.data);
         Fetched {
             live: None,
-            promoted: Vec::new(),
             url: crate::url::resolve(url, &manifest.url),
             base: Base::Fetching(jobs.fetch(&Request::new(base_url.clone())), None),
             base_url,
@@ -247,19 +234,20 @@ impl Drawing {
             // Drawn spans may locate the window more precisely, which may need finer spans. Repeat
             // until the wanted spans stop changing, so a placeholder is never mistaken for data.
             let (mut asked, mut last) = (Vec::new(), None);
-            let seeks = Seeks::of(reading, shown, name, listed);
             for _ in 0..=MAX_REFINEMENTS {
-                let wanted = listed.wanted(sampled(data, listed), reads, reading, &seeks.all);
+                let samples = sampled(data, listed);
+                let seeks = Seeks::of(reading, shown, name, listed, samples);
+                let wanted = listed.wanted(samples, reads, reading, &seeks.all);
                 if wanted == asked {
                     break;
                 }
                 let drawn =
                     tiling.update(set, &wanted, 0, &mut At { url: url.as_str(), field: k, archive: None }, jobs);
                 updated.changed |= draw(drawn_spans, tiling, &drawn.keys, listed, data);
-                last = Some(drawn);
+                last = Some((drawn, seeks));
                 asked = wanted;
             }
-            if let Some(drawn) = &last {
+            if let Some((drawn, seeks)) = &last {
                 updated.add(drawn);
                 updated.seeking |= drawn.standing_in && !seeks.landed(listed, sampled(data, listed));
             }
@@ -278,11 +266,28 @@ pub(super) struct Seeks {
 
 impl Seeks {
     /// The seeks of field `listed` of dataset `name`, for a set showing coordinate `shown`.
-    pub(super) fn of(reading: &Reading, shown: Option<f64>, name: &Name, listed: &Listed) -> Seeks {
-        let at = reading.sampled_at(reading.at, name, &listed.table, &listed.field);
+    pub(super) fn of(
+        reading: &Reading,
+        shown: Option<f64>,
+        name: &Name,
+        listed: &Listed,
+        samples: Option<&Samples>,
+    ) -> Seeks {
+        let lags = reading.lags(name, &listed.table, &listed.field);
+        let last =
+            || listed.index.as_ref().and_then(|i| i.last).or_else(|| samples?.at(listed.frames.end.checked_sub(1)?));
+        let sampled_at = |at| {
+            lags.clone()
+                .map(move |lag| crate::data::SamplePoint::coordinate(Some(at), lag, last).unwrap_or(f64::INFINITY))
+        };
+        let at: Vec<_> = sampled_at(reading.at).collect();
         let mut all = at.clone();
         if let Some(shown) = shown.filter(|shown| shown.to_bits() != reading.at.to_bits()) {
-            all.extend(reading.sampled_at(shown, name, &listed.table, &listed.field));
+            all.extend(sampled_at(shown));
+        }
+        if !all.is_empty() && listed.index.is_none() && (reading.at == f64::INFINITY || shown == Some(f64::INFINITY)) {
+            // Without an index, the last frame tells the coordinate the lags count from.
+            all.push(f64::INFINITY);
         }
         Seeks { at, all }
     }
@@ -481,9 +486,9 @@ fn wanted(
     wanted
 }
 
-/// Finds the raw tile containing the last timestamp at or before `at`, and asks for it and the one
+/// Finds the raw tile containing the last coordinate at or before `at`, and asks for it and the one
 /// after, so a view playing through never waits at a tile's last frame. Each probe compares the
-/// exact first timestamp of a tile, which an aligned summary also stores. Keep the probed spans
+/// exact first coordinate of a tile, which an aligned summary also stores. Keep the probed spans
 /// while seeking so a cold read resumes the same binary search as they land. With the first probe
 /// it asks for the tile the index places `at` in, as if the frames between two anchors were
 /// evenly spaced. Where they are, a cold seek takes one round.
@@ -497,6 +502,10 @@ fn seek(
     wanted: &mut Vec<Span>,
 ) {
     let last = (frames.end - 1) / chunk;
+    if at == f64::INFINITY {
+        wanted.push(Span { level: 0, index: last });
+        return;
+    }
     let around = |tile: u64| (tile..=(tile + 1).min(last)).map(|index| Span { level: 0, index });
     // During playback the current raw tile usually already holds both sides. It is enough to
     // keep those tiles; the summaries used to find them can leave the cache.
@@ -612,6 +621,30 @@ impl Pieces<Span> for At<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lagged_read_of_the_latest_seeks_from_the_fields_last_coordinate() {
+        let name = Name::from("d");
+        let mut listed =
+            Listed { table: "t".into(), field: "v".into(), chunk: 8, levels: 0, frames: 0..24, index: None };
+        let reading = Reading {
+            at: f64::INFINITY,
+            lags: vec![(name.clone(), listed.table.clone(), listed.field.clone(), 20_f64.to_bits())],
+            ..Reading::default()
+        };
+        let samples = FieldReads { sample: true, ..FieldReads::default() };
+        let cold = Seeks::of(&reading, None, &name, &listed, None);
+        assert_eq!(listed.wanted(None, samples, &reading, &cold.all), [Span { level: 0, index: 2 }]);
+        let mut tail = Samples::default();
+        tail.insert(&Run { level: 0, entries: 23..24 }, &[23.], &[0.], 1).unwrap();
+        let warm = Seeks::of(&reading, None, &name, &listed, Some(&tail));
+        assert_eq!(warm.at, [3.]);
+        assert!(warm.all.contains(&f64::INFINITY));
+        listed.index =
+            Some(Arc::new(FieldIndex { domain: None, stride: 1, anchors: vec![0., 8., 16.], last: Some(23.) }));
+        let indexed = Seeks::of(&reading, None, &name, &listed, None);
+        assert_eq!(indexed.all, [3.]);
+    }
 
     #[test]
     fn a_trace_fetches_the_one_level_it_draws_from() {

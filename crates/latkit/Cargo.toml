@@ -106,6 +106,7 @@ web-sys = { workspace = true, optional = true, features = [
     "WorkerNavigator",
     "WebGl2RenderingContext",
     "WebGlBuffer",
+    "WebGlContextAttributes",
     "WebGlTexture",
     "WebGlRenderbuffer",
     "WebGlFramebuffer",

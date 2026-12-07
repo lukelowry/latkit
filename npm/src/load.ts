@@ -14,6 +14,8 @@ interface Configured {
 let configured: Configured | undefined;
 let loading: Promise<void> | undefined;
 let rendererInstantiated = false;
+/** The context a rendering load made, until the first device takes its canvas. */
+let made: WebGL2RenderingContext | undefined;
 
 /** The jobs assets shared by writers and views, also usable before the renderer is loaded. */
 let runtime: ReturnType<typeof jobsRuntime> | undefined;
@@ -35,8 +37,8 @@ export function recordingRuntime() {
 }
 
 /**
- * Loads the rendering bindings once per page. GPU creation occurs when a device is requested.
- * Concurrent calls share the load. Later calls can omit options or repeat the original values.
+ * Loads the rendering bindings once per page. While the WebAssembly loads, it makes the WebGL2
+ * context of the first GPU, which opens sooner for it. Concurrent calls share the load. Later calls can omit options or repeat the original values.
  * Conflicting options and failed loads reject with an `io` error. Failed loads can be retried.
  *
  * Assets default to the bundled files. When passing a `wasm` URL, also supply `jobs` from the
@@ -53,8 +55,9 @@ export function recordingRuntime() {
  */
 export function load(
   options: {
-    /** Set to false to load only the jobs module for recording from a serialized base.
-     * A later call with rendering enabled can supply the renderer's WebAssembly asset. */
+    /** Set to false to load only the jobs module for recording from a serialized base. It makes
+     * no WebGL2 context. A later call with rendering enabled can supply the renderer's
+     * WebAssembly asset. */
     rendering?: boolean;
     /**
      * The URL of this version's `latkit/wasm` asset, or that asset compiled. It carries the
@@ -132,10 +135,15 @@ function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
 /**
  * Instantiates the bindings, installs the jobs and the video encoder where
  * the browser has one. The jobs module and its workers load when there is a first job. A worker
- * on another origin is fetched meanwhile. GPU creation is lazy.
+ * on another origin is fetched meanwhile.
  */
 async function initialize(options: Configured) {
-  await init(options.wasm === undefined ? undefined : { module_or_path: options.wasm });
+  const instantiated = init(
+    options.wasm === undefined ? undefined : { module_or_path: options.wasm },
+  );
+  // The WebAssembly streams and compiles off this thread, so the context is made meanwhile.
+  made ??= context();
+  await instantiated;
   // wasm-bindgen keeps this instance even if the subsequent worker download fails.
   rendererInstantiated = true;
   bindings.onStop(stop);
@@ -143,6 +151,36 @@ async function initialize(options: Configured) {
   bindings.setJobs(jobs(module, await worker()));
   if (typeof VideoEncoder === 'function') bindings.setEncoder(encoder);
   loaded(bindings);
+}
+
+/**
+ * A WebGL2 context for the first device, where an `OffscreenCanvas` makes one. Its options are
+ * those the device checks: `OPTIONS` in `crates/latkit/src/gpu/browser.rs`, which says why.
+ */
+function context(): WebGL2RenderingContext | undefined {
+  try {
+    const context = new OffscreenCanvas(1, 1).getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    return context ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * @internal The canvas of the context a rendering load made, for the first device, which takes
+ * it. None once taken, where the browser made none, or when the context was lost meanwhile.
+ */
+export function surface(): OffscreenCanvas | undefined {
+  const context = made;
+  made = undefined;
+  return context && !context.isContextLost() ? (context.canvas as OffscreenCanvas) : undefined;
 }
 
 /**

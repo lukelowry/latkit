@@ -239,6 +239,37 @@ fn comets_and_named_categories_match_builders() {
     assert_eq!(mixed.theme.flow, Theme::default().flow, "both lengths reset to the theme's");
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
+    use crate::{Data, Ids, Patch, Table, when};
+    let all = ["home", "joined"].map(|name| {
+        let data = Data::new(name);
+        data.apply(Patch::new().set(Table::new("T", Ids::count(1)).field("x", vec![2.])).append(
+            "T",
+            [0.],
+            [("v", [1.])],
+        ))
+        .unwrap();
+        data.snapshot()
+    });
+    let home = field("v").colormap(Colormap::BALANCE).domain_all();
+    let joined = field("v").from_table("joined", "T").colormap(Colormap::VIRIDIS).domain_all();
+    let color = when(field("x").gt(1.0)).then(home).otherwise(joined);
+    let draw = |color: Expr| {
+        let scene = Scene::new(Plane::default()).draw(Vertices::of("home", "T").color(color).legend("value"));
+        let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+        assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
+        compiled.program
+    };
+    let program = draw(color);
+    assert_eq!(program.histories.len(), 2);
+    let history = program.histories.iter().find(|h| Some(h.constant as usize) == program.legend_domain).unwrap();
+    assert_eq!(program.columns[history.column as usize].from, Some(("joined".into(), "T".into())));
+    let fitted = draw(field("x").colormap(Colormap::VIRIDIS).domain_all().into());
+    assert_eq!(fitted.legend_fit(), Some(0));
+}
+
 #[test]
 fn themes_read_a_base_and_options_over_it() {
     let theme = |json: &str| serde_json::from_str::<Theme>(json).expect("a theme");

@@ -132,6 +132,27 @@ impl Table {
         TableDescription { name: self.name.clone(), rows: self.len(), fields: fields.collect() }
     }
 
+    /// The least and greatest value sampled field `field` holds in any row and frame: those
+    /// recorded for a field of time tiles, else read from its frames, or from its coarsest levels
+    /// where it does not hold them all.
+    pub(crate) fn history_extent(&self, field: &str, samples: &super::Samples) -> Option<[f32; 2]> {
+        #[cfg(feature = "gpu")]
+        if let Some((_, domain)) = samples.recorded {
+            return domain;
+        }
+        let frames = samples.start()..samples.end();
+        if samples.contains_run(&super::samples::Run { level: 0, entries: frames.clone() }) {
+            let extent = samples.value_extent(frames);
+            if extent.iter().all(|v| v.is_finite()) {
+                return Some(extent);
+            }
+        }
+        let envelope = self.envelope(field, samples.span()?, 1, None).ok()?;
+        let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
+        let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
+        Some([least, most])
+    }
+
     /// Each row's least and greatest value of sampled field `field` over `spans` equal spans of the
     /// axis from `range[0]` to `range[1]`. See [`Snapshot::envelope`].
     pub(crate) fn envelope(&self, field: &str, range: [f64; 2], spans: usize, ids: Option<&Ids>) -> Result<Envelope> {

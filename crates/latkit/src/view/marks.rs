@@ -90,12 +90,8 @@ pub(crate) struct Shown {
     pub(crate) holding: Option<Holding>,
     /// How far its paged table's tiles have faded in or out, from 0 to 1.
     pub(crate) reveal: f32,
-    /// For a paged table, each fitted domain computed on the CPU over every row: the stamp of its
-    /// inputs, and its words.
-    pub(crate) fitted: Vec<(u64, [u32; 2])>,
-    /// The domain its legend shows when its colormap fits its values: fitted on the CPU over every
-    /// row, with the stamp of its inputs.
-    pub(crate) legend: Option<(u64, [u32; 2])>,
+    /// One slot per compiled reduction. Paged marks and legends share each CPU fit over all rows.
+    pub(crate) fitted: Vec<Option<(u64, [u32; 2])>>,
     /// Its per-row words, in pages of the arena.
     pub(crate) words: Words,
     /// The index of its first fitted domain in the domains buffer.
@@ -221,7 +217,6 @@ impl Shown {
             holding: None,
             reveal: 1.0,
             fitted: Vec::new(),
-            legend: None,
             words: Words::default(),
             domains: 0,
             dirty: 0,
@@ -647,9 +642,11 @@ impl Shown {
         }
         self.tables.release(gpu);
         self.compiled = None;
+        self.fitted.clear();
         self.packed = false;
         self.failures = match compile::compile(&self.mark, all, context) {
             Ok(Some(mut compiled)) => {
+                self.fitted.resize(compiled.program.domains.len(), None);
                 self.code.clone_from(&compiled.program.code);
                 self.constants.clone_from(&compiled.program.constants);
                 self.histories.clear();

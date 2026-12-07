@@ -537,21 +537,12 @@ impl View {
     /// fields it reads change.
     pub(super) fn fit_legends(&mut self) {
         for i in 0..self.marks.len() {
-            let style = self.marks[i].mark.style();
-            let Some((colormap, mapping)) =
-                style.legend.as_ref().and(style.color.as_ref()).and_then(crate::Expr::colormap_of)
-            else {
-                continue;
-            };
-            if mapping.domain != Domain::Fit {
-                continue;
+            let shown = &self.marks[i];
+            let fitted =
+                shown.compiled.as_ref().and_then(|c| c.program.legend_fit()).filter(|&d| shown.reads_only_data(d));
+            if let Some(d) = fitted {
+                self.fit_domain(i, d);
             }
-            let (shown, curved) = (&self.marks[i], mapping.curved());
-            let fitted = (colormap.kind() != ColormapKind::Categorical)
-                .then(|| shown.compiled.as_ref()?.program.fitted.iter().position(|f| *f == curved))
-                .flatten()
-                .filter(|&d| shown.reads_only_data(d));
-            self.marks[i].legend = fitted.and_then(|d| self.domain_on_cpu(i, d, self.marks[i].legend));
         }
     }
 
@@ -568,21 +559,21 @@ impl View {
             Domain::Fit | Domain::All if colormap.kind() == ColormapKind::Categorical => {
                 Some([0.0, f64::from(colormap.count())])
             }
-            Domain::All => {
+            Domain::Fit | Domain::All => {
                 let shown = self.marks.get(i)?;
                 let program = &shown.compiled.as_ref()?.program;
-                let name = mapping.input.field_name()?;
-                let named = |column: u32| program.columns[column as usize].name == *name;
-                let at =
-                    program.histories.iter().find(|domain| domain.curve == curve && named(domain.column))?.constant;
-                let word = |k: u32| shown.constants.get((at + k) as usize).map(|&w| f64::from(f32::from_bits(w)));
-                Some([word(1)?, word(2)?].map(|end| curve.invert(end)))
-            }
-            Domain::Fit => {
-                let (_, [least, most]) = self.marks.get(i)?.legend?;
-                let decode = |word: u32| f64::from(crate::order::from_number32(word));
-                (least != 0 || most != 0)
-                    .then(|| curve.ends([decode(!least), decode(most)]).map(|end| curve.invert(end)))
+                let ends = if let Some(d) = program.legend_fit() {
+                    let (_, [least, most]) = shown.fitted[d]?;
+                    if least == 0 && most == 0 {
+                        return None;
+                    }
+                    curve.ends([!least, most].map(|w| f64::from(crate::order::from_number32(w))))
+                } else {
+                    let at = program.legend_domain?;
+                    let words = shown.constants.get(at + 1..=at + 2)?;
+                    [words[0], words[1]].map(|w| f64::from(f32::from_bits(w)))
+                };
+                Some(ends.map(|end| curve.invert(end)))
             }
         }
     }

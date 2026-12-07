@@ -1659,15 +1659,6 @@ fn page_ends(blocks: &[(Samples, usize)], run: &Run) -> Vec<u64> {
     ends
 }
 
-/// Where sampled `column` reads `samples` at axis coordinate `at`: the frame shown there, and how
-/// far toward the next one it is (0 for a column that steps).
-fn shown_frame(samples: &Samples, column: &ColumnUse, at: f64) -> (Option<u64>, f32) {
-    let at = column.read_at(at);
-    let frame = samples.frame_at(at);
-    let t = if column.step { 0.0 } else { frame.map_or(0.0, |f| samples.t(f, at)) };
-    (frame, t)
-}
-
 /// A column descriptor with `flags`, reading no low parts and no join.
 fn descriptor(flags: u32) -> [u32; WORDS] {
     let mut d = [0; WORDS];
@@ -1702,8 +1693,8 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
             Stamp::Trace(*version, TraceWindow::new(samples, inputs.window))
         }
         Some(Field::Sampled(samples, version)) => {
-            let (frame, t) = shown_frame(samples, column, inputs.at_of(data));
-            Stamp::Sampled(*version, frame, t.to_bits())
+            let point = samples.point(Some(inputs.at_of(data)), f64::from_bits(column.lag), column.step);
+            Stamp::Sampled(*version, point.frame, point.t.to_bits())
         }
         Some(Field::Reference(reference)) => {
             Stamp::Field(reference.version, inputs.rank_of(column, reference).map_or(0, Order::id))
@@ -1957,9 +1948,9 @@ impl<'g> Builder<'g> {
     fn sampled(&mut self, d: &mut [u32; WORDS], column: &ColumnUse, samples: &Samples, at: f64) -> Option<u64> {
         self.pages = None;
         d[wgsl::COLUMN_FLAGS as usize] |= wgsl::SAMPLED | if column.step { wgsl::STEP } else { 0 };
-        let (frame, t) = shown_frame(samples, column, at);
-        d[wgsl::COLUMN_T as usize] = t.to_bits();
-        frame
+        let point = samples.point(Some(at), f64::from_bits(column.lag), column.step);
+        d[wgsl::COLUMN_T as usize] = point.t.to_bits();
+        point.frame
     }
 
     /// A paged table's column: one page packed in the table's order per slot, cached under

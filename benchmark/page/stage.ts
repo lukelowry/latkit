@@ -17,11 +17,11 @@
  */
 import {
   Data,
+  Gpu,
   Patch,
   Tiles,
   View,
   type Camera,
-  type Gpu,
   type LatkitError,
   type Scene,
   type Work,
@@ -147,10 +147,9 @@ export class Stage {
    * to a new one and drew everything again. */
   recover(): Promise<Cost> {
     return this.#phase(false, async (drawn) => {
-      // `lose` and `recover` are internal to latkit, for tests of the move.
-      const gpu = this.gpu as unknown as { lose(): void; recover(): Promise<void> };
-      gpu.lose();
-      await gpu.recover();
+      this.gpu.lose();
+      // The stage draws with the page's GPU, which resolves once it moved.
+      await Gpu.shared({ signal: AbortSignal.timeout(DEADLINE) });
       await this.#settle(drawn, true, true);
     });
   }

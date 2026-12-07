@@ -42,13 +42,12 @@ struct Declared {
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
     fields: Vec<Declared>,
-    #[serde(default)]
     chunk: u32,
     max_pending_bytes: u64,
     seq: String,
     archived: Vec<Vec<String>>,
     last: Vec<Option<f64>>,
-    indexes: Option<Vec<Option<Arc<FieldIndex>>>>,
+    indexes: Vec<Option<Arc<FieldIndex>>>,
     #[serde(rename = "final")]
     finished: bool,
 }
@@ -72,8 +71,9 @@ fn counters(rows: Vec<Vec<String>>) -> Result<Vec<Vec<u64>>> {
 /// [`archive`](Recording::archive) encodes the spans completed since the last publication, and
 /// [`publish`](RecordingHead::publish), once they are readable, releases their entries from
 /// memory. Unarchived entries stay within `limit` bytes. Its checkpoint is a dataset holding the
-/// entries not yet archived. [`Tiles::live`](crate::Tiles::live) draws it, fetching archived
-/// entries a view needs again.
+/// entries not yet archived. [`Tiles::live`](crate::Tiles::live) draws it. Its head keeps archived
+/// entries while all it holds fits `limit`, and a view fetches the ones released that it needs
+/// again.
 ///
 /// ```
 /// use latkit::{Data, Ids, Patch, Recording, Table};
@@ -111,6 +111,8 @@ struct Recorded {
     last: Option<f64>,
     /// The end of the entries archived at each level, from level 0.
     archived: [u64; STORED],
+    /// The first entry held at each level, at most `archived`.
+    kept: [u64; STORED],
 }
 
 /// The accepted pages and publication frontier shared by a recording and its readers.
@@ -127,6 +129,8 @@ pub struct RecordingHead {
     seq: u64,
     published: u64,
     limit: u64,
+    /// Whether archived entries stay in memory while all it holds fits `limit` (see `make_room`).
+    keeps: bool,
     finished: bool,
 }
 
@@ -135,13 +139,13 @@ fn entry_bytes(rows: usize) -> u64 {
     (rows as u64 * 4 + 8).saturating_mul(1 + 2 * u64::from(LEVELS))
 }
 
-/// The bytes of a field's entries from `archived` up to frame `end`, for `rows` rows.
-fn pending(rows: usize, archived: &[u64; STORED], end: u64) -> u64 {
+/// The bytes of a field's entries from `first`, per level, up to frame `end`, for `rows` rows.
+fn pending(rows: usize, first: &[u64; STORED], end: u64) -> u64 {
     let width = rows as u64 * 4 + 8;
     (0..=LEVELS)
         .map(|l| {
             (end / bucket_frames(l))
-                .saturating_sub(archived[l as usize])
+                .saturating_sub(first[l as usize])
                 .saturating_mul(width)
                 .saturating_mul(sides(l) as u64)
         })
@@ -247,6 +251,7 @@ impl Recording {
             seq: 0,
             published: 0,
             limit,
+            keeps: false,
             finished: false,
         }))
     }
@@ -285,7 +290,7 @@ fn ordered(fields: &[Recorded]) -> Option<Vec<usize>> {
 
 impl RecordingHead {
     /// Opens checkpoint `bytes` with `metadata`, the JSON of its `fields` (each a `table`, `field`,
-    /// and `chunk`), `chunk`, `maxPendingBytes`, `seq`, `archived`, `last`, and `final`.
+    /// and `chunk`), `chunk`, `maxPendingBytes`, `seq`, `archived`, `last`, `indexes`, and `final`.
     pub fn open(bytes: &[u8], metadata: &str) -> Result<Self> {
         let index: Bootstrap = serde_json::from_str(metadata).map_err(|e| Error::invalid(e.to_string()))?;
         let mut head = Snapshot::from_bytes(bytes)?;
@@ -293,16 +298,16 @@ impl RecordingHead {
         let chunk = (index.chunk != 0).then_some(index.chunk);
         if index.archived.len() != count
             || index.last.len() != count
-            || index.indexes.as_ref().is_some_and(|indexes| indexes.len() != count)
+            || index.indexes.len() != count
             || index.last.iter().flatten().any(|t| !t.is_finite())
             || chunk.is_some_and(|chunk| !chunks(chunk))
         {
             return Err(Error::invalid("invalid recording checkpoint"));
         }
-        let mut indexes = index.indexes.map(Vec::into_iter);
         let mut fields = Vec::with_capacity(count);
         let mut reserved = 0u64;
-        for (file, Declared { table, field, chunk }) in index.fields.into_iter().enumerate() {
+        for (file, (Declared { table, field, chunk }, index)) in index.fields.into_iter().zip(index.indexes).enumerate()
+        {
             let rows = head.table(&table).ok_or_else(|| Error::invalid("unknown table").at(&table))?;
             if rows.field_named(&field).is_some_and(|f| !matches!(f, Field::Sampled(..))) {
                 return Err(Error::invalid("not a sampled field").at(&field).at(&table));
@@ -315,13 +320,10 @@ impl RecordingHead {
                 head.sampled(&table, &field, |_| true);
             }
             let samples = Self::sample(&head, &table, &field).expect("declared");
-            let index = match &mut indexes {
-                Some(indexes) => indexes.next().expect("counted"),
-                None => FieldIndex::build(samples, chunk).map(Arc::new),
-            };
             // At batch zero the base may already hold frames, without a separately recorded last.
             let last = samples.end().checked_sub(1).and_then(|f| samples.at(f));
-            fields.push(Recorded { table, field, file: file as u32, chunk, index, last, archived: [0; STORED] });
+            let (archived, kept) = ([0; STORED], [0; STORED]);
+            fields.push(Recorded { table, field, file: file as u32, chunk, index, last, archived, kept });
         }
         if ordered(&fields).is_none() {
             return Err(Error::invalid("duplicate recording field"));
@@ -338,6 +340,7 @@ impl RecordingHead {
             seq: counter(&index.seq)?,
             published: 0,
             limit: index.max_pending_bytes,
+            keeps: false,
             finished: false,
         };
         let mut last = index.last;
@@ -386,10 +389,12 @@ impl RecordingHead {
         &self.fields[i].archived
     }
 
-    /// The file of each field held, with the end of the entries archived at each of its levels.
+    /// This head as a reader holds it for its views: archived entries stay in memory while they
+    /// fit `limit`.
     #[cfg(feature = "gpu")]
-    pub(crate) fn coverage(&self) -> Vec<(u32, Vec<u64>)> {
-        self.fields.iter().map(|f| (f.file, f.archived.to_vec())).collect()
+    pub(crate) fn keeping(mut self) -> Self {
+        self.keeps = true;
+        self
     }
 
     /// Decodes each field's archived entry ends, per level, written as decimal strings.
@@ -422,7 +427,8 @@ impl RecordingHead {
         self.seq
     }
 
-    /// Takes the pages of `batch`, an append to the recording this head was cloned from.
+    /// Takes the pages of `batch`, an append to the recording this head was cloned from. The
+    /// archived entries it kept stay.
     #[cfg(feature = "gpu")]
     pub(crate) fn advance(&mut self, batch: &Appended<'_>) -> Result<()> {
         if self.origin != batch.head.origin
@@ -433,7 +439,24 @@ impl RecordingHead {
         {
             return Err(Error::invalid("batch does not follow this recording head"));
         }
-        self.clone_from(batch.head);
+        let before = std::mem::replace(self, batch.head.clone());
+        self.keeps = before.keeps;
+        for (field, held) in self.fields.iter_mut().zip(&before.fields) {
+            let kept = std::mem::replace(&mut field.kept, held.kept);
+            if kept == held.kept {
+                continue;
+            }
+            let source = before.samples(held);
+            self.head.sampled(&field.table, &field.field, |samples| {
+                for (level, (&from, to)) in held.kept.iter().zip(kept).enumerate() {
+                    if from < to {
+                        samples.borrow_run(source, &Run { level: level as u32, entries: from..to });
+                    }
+                }
+                true
+            });
+        }
+        self.make_room();
         Ok(())
     }
 
@@ -515,6 +538,7 @@ impl RecordingHead {
         }
         self.fields = fields;
         self.seq = seq;
+        self.make_room();
         Ok(true)
     }
 
@@ -559,7 +583,8 @@ impl RecordingHead {
                 return None;
             }
             let rows = rows.len();
-            (Some(Recorded { table, field, file, chunk, index, last, archived }), rows, archived, end, None)
+            let head = Recorded { table, field, file, chunk, index, last, archived, kept: archived };
+            (Some(head), rows, archived, end, None)
         };
         let width = rows.checked_mul(4)?.checked_add(rows.div_ceil(PAGE_ROWS).checked_mul(8)?)?;
         let entries = body.rest();
@@ -670,6 +695,7 @@ impl RecordingHead {
             index: FieldIndex::build(samples, chunk).map(Arc::new),
             last: samples.end().checked_sub(1).and_then(|f| samples.at(f)),
             archived: [0; STORED],
+            kept: [0; STORED],
         };
         Self::whole(&joined, samples, joined.last)?;
         Ok(joined)
@@ -911,17 +937,18 @@ impl Iterator for Archive {
 }
 
 impl RecordingHead {
-    /// Marks the entries before `ends` archived after batch `seq`, releasing them from memory.
+    /// Marks the entries before `ends` archived after batch `seq`, and releases them from memory.
+    /// The head of [`Tiles::live`](crate::Tiles::live) keeps them while all it holds fits its limit.
     /// `ends` lists, by file, the end of the entries archived at each level. A field without a row
     /// keeps what it holds, and a row of a field this head does not hold is passed over. Fails,
     /// changing nothing, unless each row lies between the entries archived and those publishable,
     /// at whole multiples of the field's `chunk`, or for a `terminal` publication of the last
     /// batch, at every entry of every field.
     ///
-    /// Returns whether the publication was taken whole. One of a batch past the head's last
-    /// releases the whole spans the head holds of it and returns false: offer it again after each
-    /// batch. A publication older than the last does nothing, and fails if it covers more than is
-    /// archived.
+    /// Returns whether the publication was taken whole. A publication of a batch the head has yet
+    /// to install takes only the whole spans the head holds, and returns false: offer it again
+    /// after each batch. A publication older than the last does nothing, and fails if it covers
+    /// more than is archived.
     pub fn publish(&mut self, seq: u64, ends: &[Vec<u64>], terminal: bool) -> Result<bool> {
         let ahead = seq > self.seq;
         let terminal = terminal && !ahead;
@@ -945,21 +972,72 @@ impl RecordingHead {
             next.push(to.ok_or_else(|| Error::invalid("invalid durable entry ranges"))?);
         }
         for (field, to) in self.fields.iter_mut().zip(next) {
-            if to != field.archived {
-                let from = std::mem::replace(&mut field.archived, to);
-                self.head.sampled(&field.table, &field.field, |s| {
-                    for (level, (&n, old)) in to.iter().zip(from).enumerate() {
-                        if n > old {
-                            s.release_level(level as u32, n);
-                        }
-                    }
-                    true
-                });
-            }
+            field.archived = to;
         }
+        self.make_room();
         self.published = self.published.max(seq.min(self.seq));
         self.finished |= terminal;
         Ok(!ahead)
+    }
+
+    /// Releases the archived entries the head has no room to keep. A writer keeps none. A reader
+    /// keeps them for its views, and releases those at the earliest coordinate first, a span at a
+    /// time, until what it holds fits `limit`. The entries not yet archived always fit.
+    fn make_room(&mut self) {
+        if !self.keeps {
+            for i in 0..self.fields.len() {
+                self.release(i, self.fields[i].archived);
+            }
+            return;
+        }
+        while self.held() > self.limit {
+            let Some((i, to)) = self.earliest_kept() else { return };
+            self.release(i, to);
+        }
+    }
+
+    /// The bytes of the entries held: those not yet archived, and the archived ones kept.
+    fn held(&self) -> u64 {
+        (self.fields.iter()).map(|f| pending(self.rows(f), &f.kept, self.samples(f).end())).fold(0, u64::saturating_add)
+    }
+
+    /// The place of the field that keeps the archived entry at the earliest coordinate, and where
+    /// releasing it leaves the field: past one span of the finest level that keeps any, and past
+    /// the coarser spans that end by there.
+    fn earliest_kept(&self) -> Option<(usize, [u64; STORED])> {
+        let (_, i, level) = (self.fields.iter().enumerate())
+            .filter_map(|(i, field)| {
+                let level = (0..STORED).find(|&level| field.kept[level] < field.archived[level])?;
+                let at = self.samples(field).coordinate(level as u32, field.kept[level], 0);
+                Some((at.unwrap_or(f64::NEG_INFINITY), i, level))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let field = &self.fields[i];
+        let chunk = u64::from(field.chunk);
+        let mut to = field.kept;
+        to[level] = ((to[level] / chunk + 1) * chunk).min(field.archived[level]);
+        for above in level + 1..STORED {
+            let whole = (to[level] >> (3 * (above - level))) / chunk * chunk;
+            to[above] = whole.min(field.archived[above]).max(to[above]);
+        }
+        Some((i, to))
+    }
+
+    /// Drops the entries the field at place `i` holds before `to`, per level.
+    fn release(&mut self, i: usize, to: [u64; STORED]) {
+        let field = &mut self.fields[i];
+        let from = std::mem::replace(&mut field.kept, to);
+        if from == to {
+            return;
+        }
+        self.head.sampled(&field.table, &field.field, |samples| {
+            for (level, (&to, from)) in to.iter().zip(from).enumerate() {
+                if to > from {
+                    samples.release_level(level as u32, to);
+                }
+            }
+            true
+        });
     }
 
     /// Takes `last` as each field's last coordinate once the head holds what it should (see
@@ -1149,17 +1227,29 @@ mod tests {
     fn release_bounds_every_level_through_a_ten_minute_recording() {
         const CHUNK: u64 = 64;
         let mut rec = Recording::new(base(3), Some(CHUNK as u32), 1 << 20).unwrap();
+        let mut reader = RecordingHead { keeps: true, ..(*rec).clone() };
         for i in 0..600 {
             let first = i * 100;
             let at = (first..first + 100).map(|f| f as f64 / 100.).collect::<Vec<_>>();
-            rec.append(i + 1, Patch::new().append("Bus", at, [("v", vec![1f32; 300])])).unwrap();
+            let batch = rec.append(i + 1, Patch::new().append("Bus", at, [("v", vec![1f32; 300])])).unwrap().encode();
+            reader.install(i + 1, &batch, None).unwrap();
             let ends = rec.publishable(false);
             rec.publish(i + 1, &ends, false).unwrap();
+            reader.publish(i + 1, &ends, false).unwrap();
             let samples = rec.samples(&rec.fields[0]);
             for run in samples.runs() {
                 assert!(run.entries.start >= rec.archived()[0][run.level as usize]);
                 assert!(run.entries.end - run.entries.start < CHUNK);
             }
+            assert!(reader.held() <= reader.limit);
+        }
+        // A reader keeps the latest archived entries of every level that fit its limit.
+        let (kept, samples) = (reader.fields[0].kept, reader.samples(&reader.fields[0]));
+        assert!(kept[0] > 0 && kept[0].is_multiple_of(CHUNK) && reader.held() > reader.limit / 2);
+        for (level, &first) in kept.iter().enumerate() {
+            let entries = first..60_000 / bucket_frames(level as u32);
+            assert!(first == entries.end || samples.contains_run(&Run { level: level as u32, entries }));
+            assert_eq!(first / CHUNK, (kept[0] >> (3 * level)) / CHUNK, "levels leave together");
         }
         assert_eq!(rec.samples(&rec.fields[0]).end(), 60_000);
         assert_eq!(rec.last(), [Some(599.99)]);

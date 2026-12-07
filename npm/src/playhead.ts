@@ -49,8 +49,8 @@ export class Playhead extends Handle {
   }
 
   /**
-   * Axis units per second it moves while it plays, backward when negative. While live, the rate the
-   * end of its span moves.
+   * Requested playback rate in axis units per second, backward when negative. While live, the
+   * measured rate of the span's end. Playback can slow as it approaches a growing end.
    */
   get rate(): number {
     return playhead(this).rate;

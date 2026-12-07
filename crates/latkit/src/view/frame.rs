@@ -960,18 +960,5 @@ fn history(
     }
     seen.retain(|(c, _)| *c != constant);
     seen.push((constant, version));
-    if let Some((_, domain)) = samples.recorded {
-        return domain;
-    }
-    let frames = samples.start()..samples.end();
-    if samples.contains_run(&crate::data::Run { level: 0, entries: frames.clone() }) {
-        let extent = samples.value_extent(frames);
-        if extent.iter().all(|v| v.is_finite()) {
-            return Some(extent);
-        }
-    }
-    let envelope = table.envelope(field, samples.span()?, 1, None).ok()?;
-    let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
-    let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
-    Some([least, most])
+    table.history_extent(field, samples)
 }

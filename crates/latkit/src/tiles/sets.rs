@@ -57,12 +57,18 @@ impl Reading {
         self.lags.dedup();
     }
 
-    /// The coordinates at which marks sample this field when the view shows `at`: `at` less each
-    /// lag they read it with.
-    pub(crate) fn sampled_at(&self, at: f64, data: &Name, table: &Name, field: &Name) -> Vec<f64> {
+    /// How far behind the playhead each mark samples this field.
+    pub(super) fn lags<'a>(
+        &'a self,
+        data: &'a Name,
+        table: &'a Name,
+        field: &'a Name,
+    ) -> impl Iterator<Item = f64> + Clone + 'a {
         let first = self.lags.partition_point(|(d, t, f, _)| (d, t, f) < (data, table, field));
-        let lags = self.lags[first..].iter().take_while(|(d, t, f, _)| (d, t, f) == (data, table, field));
-        lags.map(|lag| at - f64::from_bits(lag.3)).collect()
+        self.lags[first..]
+            .iter()
+            .take_while(move |(d, t, f, _)| (d, t, f) == (data, table, field))
+            .map(|lag| f64::from_bits(lag.3))
     }
 
     /// All the uses of this field, including joins from other datasets.
@@ -183,9 +189,6 @@ impl TileSet {
     /// Stops drawing, so the source's pieces it claimed may be evicted.
     fn release(&self, cache: &mut Cache) {
         self.tiles.refreshes.views.unwatch(self.id);
-        if let Some(live) = &self.tiles.live {
-            live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).took(self.id, None);
-        }
         cache.release(&self.tiles, self.id);
     }
 

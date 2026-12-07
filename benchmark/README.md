@@ -72,25 +72,11 @@ how a phase is measured in `page/stage.ts`.
 `node benchmark/live.ts rows chunk updates pace mode` records a live feed into a plot of a fixed 60
 seconds in Chrome, after a release wasm build: `rows` signals, `chunk` entries a span, and
 `updates` batches of ten frames at 100 Hz, `pace` milliseconds apart (0 for none). Mode `writer`,
-the default, records through a `TileWriter` to the page's files. `reader` follows the same feed
-with `Tiles.live` using captured producer updates from OPFS. Its byte count includes the prepared entries, and `data` appends to a `Data`. The two archive modes check that the page can
-write, close, replace, and read a binary OPFS file before timing starts. The data mode uses memory.
-Results in `target/bench/live-*.json` include the producer worker's patch encoding time
-(`encodeMs` and `encodeP95`, including `toBytes()`), main-thread time, append time, GPU time,
-bytes sent, archive reads, uploads, and memory. For writers,
-`archiveMs` is the median time from an append to durable storage of all its raw frames,
-including the final partial span.
-
-To compare a local build to an installed 0.15.x release, pass the prior package directory and
-the number of trial pairs (four by default).
-
-```sh
-node benchmark/live.ts 10000 64 160 30 paired /path/to/0.15/node_modules/latkit 4
-```
-
-Each trial opens a fresh Chrome context. Both readers take identical signal values from the same
-OPFS delivery worker. The 0.15 reader takes raw append patches and the current reader takes the
-writer's prepared frames. Both receive publications when a complete span becomes available and at
-the end of the feed. The driver checks the publication schedule across runs, alternates which
-build goes first in successive pairs, and saves the individual measurements and per-build medians
-in `target/bench/live-*-paired.json`. Set `LATKIT_PACKAGE` to measure another built candidate.
+the default, records through a `TileWriter` to a `TileStore.opfs` store. `reader` follows the same
+feed with `Tiles.live`: a writer records the whole feed first, the store keeps each update it gave
+its readers, and a worker delivers them again, with a publication when a batch completes a span
+and at the end of the feed. Its byte count includes the prepared entries. `data` appends to a
+`Data` in memory. Results in `target/bench/live-*.json` include the producer worker's patch
+encoding time (`encodeMs` and `encodeP95`, including `toBytes()`), main-thread time, append time,
+GPU time, bytes sent, archive reads, uploads, and memory. For writers, `archiveMs` is the median
+time from an append to durable storage of all its raw frames, including the final partial span.

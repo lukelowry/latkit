@@ -184,6 +184,13 @@ impl Sink {
     }
 }
 
+/// The options of the shared canvas's context. The canvas is opaque, like the native surface, and a
+/// copy source that is never presented: every copy replaces its source rectangle, so the clear a
+/// browser makes after presenting would be wasted. The package makes its first context ahead with
+/// the same options (`context` in `npm/src/load.ts`).
+const OPTIONS: [(&str, bool); 5] =
+    [("alpha", false), ("antialias", false), ("depth", false), ("stencil", false), ("preserveDrawingBuffer", true)];
+
 /// The shared canvas a GPU draws through, and its context. Its WebGL2 device reports the context's
 /// loss.
 pub(crate) struct Browser {
@@ -211,18 +218,17 @@ impl Browser {
         Self::on(Canvas::Element(canvas))
     }
 
-    fn on(canvas: Canvas) -> Result<(wgpu::Instance, Self)> {
+    /// Draws through `canvas` and its WebGL2 context, made here unless the canvas has one.
+    pub(crate) fn on(canvas: Canvas) -> Result<(wgpu::Instance, Self)> {
         let options = js_sys::Object::new();
-        for (key, value) in [("alpha", false), ("antialias", false), ("depth", false), ("stencil", false)] {
-            js_sys::Reflect::set(&options, &key.into(), &value.into())
-                .map_err(|_| Error::Unsupported("WebGL2 context options failed".into()))?;
+        let set = |key: &str, value: JsValue| {
+            js_sys::Reflect::set(&options, &key.into(), &value)
+                .map_err(|_| Error::Unsupported("WebGL2 context options failed".into()))
+        };
+        for (key, value) in OPTIONS {
+            set(key, value.into())?;
         }
-        // This canvas is a shared copy source, never a presented surface. Every copy replaces
-        // its source rectangle explicitly, so automatic post-presentation clears are wasted.
-        js_sys::Reflect::set(&options, &"preserveDrawingBuffer".into(), &true.into())
-            .map_err(|_| Error::Unsupported("WebGL2 context options failed".into()))?;
-        js_sys::Reflect::set(&options, &"powerPreference".into(), &"high-performance".into())
-            .map_err(|_| Error::Unsupported("WebGL2 context options failed".into()))?;
+        set("powerPreference", "high-performance".into())?;
         let context = match &canvas {
             Canvas::Element(c) => c.get_context_with_context_options("webgl2", &options),
             Canvas::Offscreen(c) => c.get_context_with_context_options("webgl2", &options),
@@ -231,6 +237,16 @@ impl Browser {
         .ok_or_else(|| Error::Unsupported("WebGL2 is unavailable".into()))?
         .dyn_into::<web_sys::WebGl2RenderingContext>()
         .map_err(|_| Error::Unsupported("WebGL2 is unavailable".into()))?;
+        // A canvas that has a context returns it whatever the options asked, so they are checked. A
+        // lost context tells none, and its device reports the loss.
+        let differs = context.get_context_attributes().is_some_and(|made| {
+            OPTIONS.iter().any(|&(key, value)| {
+                js_sys::Reflect::get(&made, &key.into()).ok().and_then(|made| made.as_bool()) != Some(value)
+            })
+        });
+        if differs {
+            return Err(Error::Unsupported("the canvas has a WebGL2 context made with other options".into()));
+        }
         // Size the canvas now, while the GPU process has nothing queued (see Canvas::reserve).
         canvas.fit(screen(&context), &context);
         let instance = super::gl::instance(context.clone())?;

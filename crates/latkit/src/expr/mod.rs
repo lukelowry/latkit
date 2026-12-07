@@ -563,12 +563,19 @@ impl Expr {
         }
     }
 
-    /// The field's name, when the expression is a plain field of the mark's own table.
-    pub(crate) fn field_name(&self) -> Option<&Name> {
+    /// The field, when the expression is a whole field of the mark's own table, read with any lag
+    /// or step.
+    pub(crate) fn own_field(&self) -> Option<&FieldRef> {
         match &*self.0 {
-            Node::Field(f) if f.from.is_none() && f.of.is_none() && f.component.is_none() => Some(&f.name),
+            Node::Field(f) if f.from.is_none() && f.of.is_none() && f.component.is_none() => Some(f),
             _ => None,
         }
+    }
+
+    /// The field's name, when the expression is a plain field of the mark's own table.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn field_name(&self) -> Option<&Name> {
+        self.own_field().filter(|f| f.lag == 0.0 && !f.step).map(|f| &f.name)
     }
 
     /// The first colormap the expression maps through, with its mapping. A legend shows it. A

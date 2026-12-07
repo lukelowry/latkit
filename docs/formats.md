@@ -112,6 +112,7 @@ names spans as a `frames.json` does, and its row in each list of `archived` ends
     "seq": "12",
     "fields": [{ "table": "Bus", "field": "voltage", "chunk": 64 }],
     "last": [138],
+    "indexes": [{ "domain": [0.9, 1.1], "stride": 1, "anchors": [0, 64, 128], "last": 138 }],
     "archived": [["128", "0", "0", "0", "0", "0", "0"]],
     "final": false
   },
@@ -130,18 +131,18 @@ per field, the end of the entries archived at levels 0 through 6. Level 0 counts
 `k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of the field's
 `chunk`. The top-level `chunk` is the span size the writer gives every field, or 0 for each
 field's own: the most entries from 8 to 256 that keep one span of its frames under 1 MiB.
-`maxPendingBytes` is the most bytes of entries not yet archived that the writer and every reader
-hold. `checkpoint.data` holds the entries not yet archived at batch `seq` of the checkpoint's
-`fields`, and `last` the coordinate of each one's last frame. A field that joined after the
+`maxPendingBytes` is the most bytes of entries not yet archived that the writer holds. A reader
+holds as many bytes of entries, archived or not. `checkpoint.data` holds the entries not yet
+archived at batch `seq` of the checkpoint's `fields`, and `last` the coordinate of each one's last frame. A field that joined after the
 checkpoint is listed in the top-level `fields` before its first span is written. Each checkpoint
 is a file under `checkpoints/`. `published` may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
 the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
 directory also holds a `frames.json` of the whole recording.
 
-An indexed field in `frames.json` carries its whole-recording value `domain`, final timestamp
-and up to 128 `anchors`. Anchor `i` is the first timestamp in raw tile `i * stride`. When the
-directory fills, the stride doubles. A seek first searches those timestamps, then uses exact
-timestamp boundaries from the immutable tile pyramid inside that interval. Checkpoints persist
+An indexed field in `frames.json` carries its whole-recording value `domain`, its `last`
+coordinate, and up to 128 `anchors`. Anchor `i` is the first coordinate in raw tile `i * stride`.
+When the directory fills, the stride doubles. A seek first searches the anchors, then the exact
+first coordinates of tiles in the pyramid inside that interval. Checkpoints persist
 the same per-field indexes beside the live frontier. Readers use the tile pyramid for fields
 without an index.
 

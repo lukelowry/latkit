@@ -709,7 +709,7 @@ const api = new Map();
 const schemaTypes = new Map();
 const topics = [
   ['Loading, errors, and lifetimes', ['load', 'internal']],
-  ['Data and patches', ['data', 'patch', 'live']],
+  ['Data and patches', ['data', 'patch', 'live', 'store']],
   ['Expressions', ['scene', 'colormap']],
   ['Views', ['view', 'canvas', 'playhead', 'gpu']],
   ['Pictures and video', ['shot']],
