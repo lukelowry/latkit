@@ -1,14 +1,16 @@
-//! Camera motion. A gesture moves the camera at once, about the point under the pointer. The wheel,
-//! the keys, and a released drag add pending motion about such a point. The following frames apply
-//! it with exponential decay, so a fling coasts and a wheel notch glides by the same rule. A flight
-//! eases over a set time, and an orbit turns steadily. All of it runs on the view's clock.
+//! Camera motion. Every gesture moves the camera about a point on screen: the ground under that
+//! point goes where the gesture's pan takes it, and turns and zooms in place (see
+//! [`Camera::moved`]). A drag and a pinch move it at once. The wheel, the keys, and a released drag
+//! or pinch add pending motion about such a point, and the following frames apply it with
+//! exponential decay, so a fling coasts and a wheel notch glides by the same rule. A flight eases
+//! over a set time, and an orbit turns steadily. All of it runs on the view's clock.
 //!
-//! The camera stays within its zoom and pan limits (`Limits`): what the space allows for the area
-//! the camera frames, narrowed by fits. Every move is clamped to these limits: gestures, pending
-//! motion, flights, orbits, fits, and the setter. The limits change with the view's size and
-//! insets, its space, and fits, so each frame clamps the camera again before it moves.
+//! Gestures stay within the camera's zoom and pan limits (`Limits`): what the space allows for the
+//! area the camera frames, narrowed by fits. They slow into a limit instead of stopping at it. The
+//! limits bind nothing else: a camera that is set, flown, or fitted goes where it is told, and one
+//! the limits no longer hold, as after the view changes size, stays where it is.
 
-use super::camera::{Bounds, Camera, Limits};
+use super::camera::{Bounds, Camera, Limits, Move};
 use super::{Event, View};
 
 /// Time constants, in seconds, for applying pending motion: a fling's pan and turn coast longer
@@ -18,12 +20,10 @@ const GLIDE: f64 = 0.1;
 
 #[derive(Default)]
 pub(crate) struct Rig {
-    /// The point pending motion moves about.
-    anchor: [f64; 3],
-    /// Pending motion: CSS pixels of pan, degrees of bearing and pitch, and levels of zoom.
-    pan: [f64; 2],
-    turn: [f64; 2],
-    zoom: f64,
+    /// The screen point pending motion moves about, in CSS pixels from the top left.
+    about: [f64; 2],
+    /// Pending motion.
+    owed: Move,
     flight: Option<Flight>,
     /// Degrees of bearing per second.
     pub(crate) orbit: f64,
@@ -47,35 +47,30 @@ struct Flight {
 impl Rig {
     /// Whether the camera is easing to rest: a flight or pending motion. An orbit never settles.
     pub(crate) fn easing(&self) -> bool {
-        self.flight.is_some() || self.owed()
-    }
-
-    fn owed(&self) -> bool {
-        self.pan != [0.0; 2] || self.turn != [0.0; 2] || self.zoom != 0.0
+        self.flight.is_some() || self.owed != Move::default()
     }
 
     /// Drops pending motion and any flight, as when a gesture takes the camera.
     pub(crate) fn hold(&mut self) {
-        self.pan = [0.0; 2];
-        self.turn = [0.0; 2];
-        self.zoom = 0.0;
+        self.owed = Move::default();
         self.flight = None;
     }
 
-    /// Adds `pan`, `turn`, and `zoom` to the pending motion, now about `anchor`, and cancels any
-    /// flight.
-    pub(crate) fn owe(&mut self, anchor: [f64; 3], pan: [f64; 2], turn: [f64; 2], zoom: f64) {
+    /// Adds `by` to the pending motion, now about screen point `about`, and cancels any flight.
+    pub(crate) fn owe(&mut self, about: [f64; 2], by: Move) {
         self.flight = None;
-        self.anchor = anchor;
-        self.pan = [self.pan[0] + pan[0], self.pan[1] + pan[1]];
-        self.turn = [self.turn[0] + turn[0], self.turn[1] + turn[1]];
-        self.zoom += zoom;
+        self.about = about;
+        let Move { pan, turn, zoom } = &mut self.owed;
+        *pan = [pan[0] + by.pan[0], pan[1] + by.pan[1]];
+        *turn = [turn[0] + by.turn[0], turn[1] + by.turn[1]];
+        *zoom += by.zoom;
     }
 
-    /// Adds the coasting motion of a drag released with velocities `pan` and `turn`: each velocity
-    /// times the coasting time constant.
-    pub(crate) fn fling(&mut self, anchor: [f64; 3], pan: [f64; 2], turn: [f64; 2]) {
-        self.owe(anchor, pan.map(|v| v * COAST), turn.map(|v| v * COAST), 0.0);
+    /// Adds the coasting motion of a drag or pinch released while moving at `per_second`: what
+    /// each part would cover in its time constant, so the camera leaves the hand at the speed it had.
+    pub(crate) fn fling(&mut self, about: [f64; 2], per_second: Move) {
+        let Move { pan, turn, zoom } = per_second;
+        self.owe(about, Move { pan: pan.map(|v| v * COAST), turn: turn.map(|v| v * COAST), zoom: zoom * GLIDE });
     }
 
     /// Flies from `from` to `to` over `seconds`, beginning at `start` on the view's clock.
@@ -91,20 +86,26 @@ impl Rig {
 }
 
 impl View {
-    /// The camera's zoom and pan limits: the space's limits for the area the camera frames,
-    /// narrowed by the box fits have framed, as far as the scene's `controls.reach` says. Until a
-    /// frame gives the view its size, only fits set limits.
-    pub(super) fn limits(&self) -> Limits {
+    /// The zoom and pan limits gestures keep the camera within: the space's limits for the area the
+    /// camera frames, narrowed by the box fits have framed, as far as the scene's `controls.reach`
+    /// says. Until a frame gives the view its size, only fits set limits.
+    fn limits(&self) -> Limits {
         let area = self.edges();
         let room = self.sized().then(|| [area[2] - area[0], area[3] - area[1]]);
         Limits::new(&self.scene.space, room, self.rig.bounds, self.scene.controls.reach)
     }
 
-    /// Clamps the camera to its zoom and pan limits, which may have changed since the last frame.
-    /// Then applies the share of pending motion due for the `dt` seconds the clock moved, advances
-    /// a flight, and orbits. Notes when the camera last moved by anything but an orbit.
+    /// Moves the camera as a gesture does: by `by` about screen point `about`, within its limits.
+    pub(super) fn steer(&mut self, about: [f64; 2], by: Move) {
+        if by != Move::default() {
+            let camera = self.camera.moved(&self.projected(), about, by, &self.limits());
+            self.move_camera(camera);
+        }
+    }
+
+    /// Advances a flight, applies the share of pending motion due for the `dt` seconds the clock
+    /// moved, and orbits. Notes when the camera last moved by anything but an orbit.
     pub(super) fn advance(&mut self, dt: f64) {
-        self.move_camera(self.camera);
         if let Some(flight) = &self.rig.flight {
             let eased = self.clock.eased(flight.start, flight.seconds);
             let camera = flight.from.ease(&flight.to, eased, &self.scene.space);
@@ -113,23 +114,21 @@ impl View {
             }
             self.move_camera(camera);
         }
-        if dt > 0.0 && self.rig.owed() {
+        if dt > 0.0 && self.rig.owed != Move::default() {
             // When motion is disabled, pending motion applies at once.
             let moves = self.moves();
             let coast = if moves { 1.0 - (-dt / COAST).exp() } else { 1.0 };
             let glide = if moves { 1.0 - (-dt / GLIDE).exp() } else { 1.0 };
-            let (pan, turn, zoom) =
-                (self.rig.pan.map(|v| v * coast), self.rig.turn.map(|v| v * coast), self.rig.zoom * glide);
-            let anchor = self.rig.anchor;
-            let view = self.projected();
-            let mut camera = self.camera.panned(&view, anchor, pan);
-            camera = camera.turned(&self.projected_with(&camera), anchor, turn);
-            camera = camera.zoomed(&self.projected_with(&camera), anchor, zoom, &self.limits());
-            let settle = |v: f64, least: f64| if v.abs() < least { 0.0 } else { v };
-            self.rig.pan = [settle(self.rig.pan[0] - pan[0], 0.05), settle(self.rig.pan[1] - pan[1], 0.05)];
-            self.rig.turn = [settle(self.rig.turn[0] - turn[0], 0.01), settle(self.rig.turn[1] - turn[1], 0.01)];
-            self.rig.zoom = settle(self.rig.zoom - zoom, 1e-4);
-            self.move_camera(camera);
+            let Move { pan, turn, zoom } = self.rig.owed;
+            let due = Move { pan: pan.map(|v| v * coast), turn: turn.map(|v| v * coast), zoom: zoom * glide };
+            // What is left settles to nothing once too small to see.
+            let left = |owed: f64, due: f64, least: f64| Some(owed - due).filter(|v| v.abs() >= least).unwrap_or(0.0);
+            self.rig.owed = Move {
+                pan: [left(pan[0], due.pan[0], 0.05), left(pan[1], due.pan[1], 0.05)],
+                turn: [left(turn[0], due.turn[0], 0.01), left(turn[1], due.turn[1], 0.01)],
+                zoom: left(zoom, due.zoom, 1e-4),
+            };
+            self.steer(self.rig.about, due);
         }
         // An orbit is motion of the view's own, which comets ride through (see `View::comets_travel`).
         if self.rig.rested.is_some_and(|rested| rested != self.camera) {
@@ -137,31 +136,35 @@ impl View {
         }
         if dt > 0.0
             && self.rig.orbit != 0.0
-            && let Camera::Map { center, .. } = self.camera
+            && let Camera::Map { center, zoom, pitch, bearing } = self.camera
             && self.moves()
         {
-            let view = self.projected();
-            let camera = self.camera.turned(&view, center, [self.rig.orbit * dt, 0.0]);
-            self.move_camera(camera);
+            let bearing = (bearing + self.rig.orbit * dt).rem_euclid(360.0);
+            self.move_camera(Camera::Map { center, zoom, pitch, bearing });
         }
         self.rig.rested = Some(self.camera);
     }
 
-    /// Moves the camera for a gesture, a fit, or an animation, or back within limits that changed,
-    /// and emits a `Camera` event if it moved.
+    /// Moves the camera for a gesture, a fit, or an animation, and emits a `Camera` event if it
+    /// moved.
     pub(super) fn move_camera(&mut self, camera: Camera) {
         if self.place_camera(camera) {
             self.events.tell(Event::Camera(self.camera));
         }
     }
 
-    /// Moves the camera to `camera`, clamped to its zoom and pan limits, and dirties the channels
+    /// Moves the camera to `camera`, as near as the view can show it, and dirties the channels
     /// that read the camera or the pointer. Returns whether it moved.
     pub(super) fn place_camera(&mut self, camera: Camera) -> bool {
         // A plot's range that follows the shown coordinate goes where that is, whatever placed it.
-        let camera = camera.following(self.at).within(&self.limits());
+        let camera = camera.following(self.at).valid(&self.scene.space);
         if camera == self.camera {
             return false;
+        }
+        // A plot that gives up its value range shows it until its traces are measured.
+        if let (Camera::Plot { y: Some(shown), .. }, Camera::Plot { y: None, .. }) = (self.camera, camera) {
+            self.plot_y = Some(shown);
+            self.fitting.plot_fresh = true;
         }
         self.camera = camera;
         self.fitting.plot_due = true;

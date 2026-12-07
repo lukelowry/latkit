@@ -21,7 +21,8 @@ fn globe_amount() -> f32 {
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318531;
 const MAX_LATITUDE: f32 = 85.05113;
-// Depth is reversed: the near plane is at 1 and the far plane at 0, for precision far away.
+// Depth is reversed: the near plane is at 1, and depth falls toward 0 with distance and never
+// reaches it, so nothing lies too far to draw.
 const NEAR_Z: f32 = 1.0;
 const FAR_Z: f32 = 0.0;
 

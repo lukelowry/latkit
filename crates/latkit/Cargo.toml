@@ -33,7 +33,7 @@ bytemuck.workspace = true
 # JSON: scenes, data, shots, and view state, with the schema of what is read and the path to what
 # could not be; GeoJSON and tiles' metadata. Gzip-compressed bytes.
 serde = { workspace = true }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_path_to_error.workspace = true
 schemars.workspace = true
 flate2.workspace = true

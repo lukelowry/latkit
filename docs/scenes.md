@@ -55,7 +55,8 @@ point on each marker. An edge inherits its endpoint colors unless you set its co
 Use `flow` to show direction along a stroke. Negative speeds reverse the comets. Set their
 spacing, length, and width in `theme.flow`. For a net that connects several vertices, use
 `joins: [table, reference]`. On a plot, use `trace` to draw a sampled field over time.
-For example, `trace: field('vm').mul(100)` converts per-unit voltage to percent.
+For example, `trace: field('vm').mul(100)` converts per-unit voltage to percent, and
+`trace: field('vm').sub(field('nominal'))` draws each row's change from a number it holds.
 
 Set `label` to a text field or an expression. Missing values hide the label.
 When labels overlap, the row drawn on top takes priority. For a live numeric label, use

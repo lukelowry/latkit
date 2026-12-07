@@ -80,6 +80,7 @@ pub(crate) struct Shown {
     pub(crate) key: Key,
     pub(crate) compiled: Option<Compiled>,
     pub(crate) tables: Tables,
+    pub(super) trace_fit: Option<Box<super::trace_fit::RowFit>>,
     /// Rows the mark draws, as of the last published tables.
     pub(crate) rows: u32,
     /// Rows that left and are fading out, held after the live rows.
@@ -211,6 +212,7 @@ impl Shown {
             mark,
             compiled: None,
             tables: Tables::default(),
+            trace_fit: None,
             rows: 0,
             exits: 0,
             before: 0,
@@ -494,10 +496,10 @@ impl Shown {
     }
 
     /// A bit mask of the channels that place its rows and labels: row position, size, and
-    /// visibility, and label text.
+    /// visibility, a trace's scale and offset, and label text.
     pub(crate) fn placing_channels(&self) -> u32 {
         let sizes = ["radius", "width", "height", "atLeast", "atMost"];
-        self.channels_named(&["position", "elevation", "visible", "text"]) | self.channels_named(&sizes)
+        self.channels_named(&["position", "elevation", "visible", "trace", "text"]) | self.channels_named(&sizes)
     }
 
     /// A bit mask of the channels that set where its rows draw and how they are stroked: those
@@ -642,10 +644,14 @@ impl Shown {
         }
         self.tables.release(gpu);
         self.compiled = None;
+        self.trace_fit = None;
         self.fitted.clear();
         self.packed = false;
         self.failures = match compile::compile(&self.mark, all, context) {
             Ok(Some(mut compiled)) => {
+                if compiled.failures.is_empty() {
+                    self.trace_fit = super::trace_fit::RowFit::for_mark(&self.mark, all).map(Box::new);
+                }
                 self.fitted.resize(compiled.program.domains.len(), None);
                 self.code.clone_from(&compiled.program.code);
                 self.constants.clone_from(&compiled.program.constants);
@@ -689,7 +695,8 @@ impl Shown {
 
     /// How each word of a row blends while the mark eases toward what its channels evaluate. Stored
     /// numbers and colors interpolate, a position's high words move by their offset, and other
-    /// stored words snap to the new value. A word no channel stores keeps its value.
+    /// stored words snap to the new value, as does the number of a channel that does not ease. A
+    /// word no channel stores keeps its value.
     fn blends(&self) -> Vec<u32> {
         let mut blends = vec![wgsl::BLEND_KEEP; self.width() as usize];
         let mut set = |word: u32, blend: u32| {
@@ -697,9 +704,12 @@ impl Shown {
                 *b = blend;
             }
         };
-        for &[op, word, ..] in &self.code {
+        let program = self.compiled.as_ref().map(|compiled| &compiled.program);
+        let channels = || program.into_iter().flat_map(|program| program.channels.iter().zip(&program.ranges));
+        let eases = |at: usize| !channels().any(|(c, &[start, end])| !c.eases && (start..end).contains(&(at as u32)));
+        for (at, &[op, word, ..]) in self.code.iter().enumerate() {
             match op {
-                wgsl::OP_STORE => set(word, wgsl::BLEND_NUMBER),
+                wgsl::OP_STORE if eases(at) => set(word, wgsl::BLEND_NUMBER),
                 wgsl::OP_STORE_COLOR => set(word, wgsl::BLEND_COLOR),
                 wgsl::OP_STORE_POSITION | wgsl::OP_POSITION => {
                     set(word, wgsl::BLEND_POSITION);
@@ -708,7 +718,9 @@ impl Shown {
                     set(word + 3, wgsl::BLEND_SNAP);
                     set(word + wgsl::VERTEX_FLAGS - wgsl::VERTEX_POSITION, wgsl::BLEND_SNAP);
                 }
-                wgsl::OP_STORE_FLAG | wgsl::OP_STORE_CODE | wgsl::OP_STORE_RANGE => set(word, wgsl::BLEND_SNAP),
+                wgsl::OP_STORE | wgsl::OP_STORE_FLAG | wgsl::OP_STORE_CODE | wgsl::OP_STORE_RANGE => {
+                    set(word, wgsl::BLEND_SNAP);
+                }
                 _ => {}
             }
         }

@@ -1,8 +1,6 @@
 // Geometry shared by raster hover and queries.
 import package::lib::types::{
-    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, PROBE_KEY, PROBE_INSTANCE, PROBE_DEPTH, PROBE_X, PROBE_Y,
-    PROBE_UNDER, PROBE_ROW, PROBE_SEGMENT, PROBE_LOCATE_X, PROBE_LOCATE_Y, PROBE_LOCATED,
-    HIT_WORDS, WordStep,
+    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, WordStep,
 };
 import package::lib::bind::{frame, eye, mark, word};
 import package::lib::state::row_at;
@@ -253,19 +251,6 @@ fn shown(r: Reach) -> bool {
     let size = vec2f(textureDimensions(depth));
     let texel = vec2i(clamp(r.point * eye.pixel_ratio, vec2f(0.0), size - 1.0));
     return drawn_depth(texel) <= r.drawn * 1.01 + 1e-7;
-}
-
-// The nearest depth drawn around the probe.
-fn under() -> f32 {
-    let size = vec2i(textureDimensions(depth));
-    let at = vec2i(frame.probe * eye.pixel_ratio);
-    var nearest = 0.0;
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            nearest = max(nearest, drawn_depth(clamp(at + vec2i(dx, dy), vec2i(0), size - 1)));
-        }
-    }
-    return nearest;
 }
 
 // Instances of the mark's primitive: rows, a stroke's segments, or triangles.

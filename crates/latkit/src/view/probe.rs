@@ -1,4 +1,4 @@
-//! Probes: the nearest row and the nearest drawn depth under a point.
+//! Probes: the nearest row under a point.
 //!
 //! Raster passes run over what the frame drew, and its result is read back a frame or two later.
 //! One probe is in flight at a time, and a newer point waits for it. The answer is decoded against
@@ -30,12 +30,9 @@ pub(crate) struct Probed {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Answer {
     pub(crate) hit: Option<Probed>,
-    /// The nearest depth drawn around the point. 0 where nothing was drawn.
-    pub(crate) under: f32,
 }
 
-/// A record of what a frame drew, for decoding answers about it: each mark's held rows, and the
-/// frame's camera.
+/// The marks' held rows and the camera of the frame that answered a probe.
 #[derive(Clone)]
 pub(crate) struct Drew {
     marks: Arc<[Held]>,
@@ -43,40 +40,32 @@ pub(crate) struct Drew {
 }
 
 /// One mark as its frame drew it: its dataset, table, and name, whether selection picks its rows,
-/// the rows its state held, and, for a line tracing a field, the field, the scale and offset it
-/// draws values at, and its trace plan.
+/// the rows its state held, and, for a trace, its field and plan.
 struct Held {
     data: Name,
     table: Name,
     name: Option<Name>,
     selects: bool,
     holding: Option<Holding>,
-    traced: Option<(Name, [f64; 2], Arc<Plan>)>,
+    traced: Option<(Name, Arc<Plan>)>,
 }
 
 impl Drew {
-    /// The row at held row `held` of mark `i`, and its index in its table.
-    pub(super) fn row(&self, i: usize, held: u32) -> Option<(Row, usize)> {
+    /// The row at held row `held` of mark `i`.
+    pub(super) fn row(&self, i: usize, held: u32) -> Option<Row> {
         let mark = self.marks.get(i)?;
         let holding = mark.holding.as_ref()?;
         let r = holding.source_row(held)?;
         let id = holding.table.ids.id(r as usize)?;
-        Some((Row { data: mark.data.clone(), table: mark.table.clone(), id }, r as usize))
+        Some(Row { data: mark.data.clone(), table: mark.table.clone(), id })
     }
 
-    /// The hit at held row `held` of mark `i` as the frame drew it: at screen `point` and `depth`,
-    /// `distance` 1/64 CSS pixels from where it was asked, on `part` (a segment's index along its
-    /// path). `None` when the frame held no such row.
-    pub(super) fn hit(
-        &self,
-        i: usize,
-        held: u32,
-        point: [f32; 2],
-        depth: f32,
-        distance: u32,
-        part: u32,
-    ) -> Option<Hit> {
-        let (row, at) = self.row(i, held)?;
+    /// Decodes the same eight-word hit record for a pick, hover, or keyboard step.
+    pub(super) fn hit(&self, i: usize, entry: &[u32; wgsl::HIT_WORDS as usize]) -> Option<Hit> {
+        let [held, distance, part, x, y, depth, value, offset] = *entry;
+        let row = self.row(i, held)?;
+        let point = [x, y].map(f32::from_bits);
+        let depth = f32::from_bits(depth);
         Some(Hit {
             row,
             mark: self.marks.get(i)?.name.clone(),
@@ -84,7 +73,7 @@ impl Drew {
             point,
             position: self.projected.position(self.projected.unproject(point.map(f64::from), f64::from(depth))),
             distance: distance as f32 / 64.0,
-            sample: self.sample(i, at, part),
+            sample: self.sample(i, part, offset, f32::from_bits(value)),
         })
     }
 
@@ -93,24 +82,20 @@ impl Drew {
         self.marks.get(i).is_some_and(|m| m.selects)
     }
 
-    /// The sample that point `point` of row `row`'s traced path shows, on mark `i` tracing a field,
-    /// with its value as drawn.
-    fn sample(&self, i: usize, row: usize, point: u32) -> Option<Sample> {
+    /// Resolves the entry the GPU drew to its absolute frame and coordinate.
+    fn sample(&self, i: usize, point: u32, offset: u32, value: f32) -> Option<Sample> {
+        if !value.is_finite() {
+            return None;
+        }
         let mark = self.marks.get(i)?;
-        let (field, [scale, offset], plan) = mark.traced.as_ref()?;
-        let (level, entries, side) = plan.entries(point)?;
+        let (field, plan) = mark.traced.as_ref()?;
+        let (level, _, entries, _) = plan.identity(point)?;
+        let index = entries.start.checked_add(u64::from(offset)).filter(|i| entries.contains(i))?;
         let table = &mark.holding.as_ref()?.table;
         let crate::data::Field::Sampled(samples, _) = table.field_named(field)? else { return None };
-        // A point shows the least or the greatest of the entries it reads. A frame stores one
-        // value, which is both.
-        let stored = side.min(crate::data::sides(level) - 1);
-        let held = entries.filter_map(|index| Some((index, samples.entry(row, level, stored, index)?)));
-        let (index, value) =
-            held.reduce(|a, b| if (side == 1 && b.1 > a.1) || (side == 0 && b.1 < a.1) { b } else { a })?;
         // A bucket shows its middle frame.
         let span = crate::data::bucket_frames(level);
-        let value = value * scale + offset;
-        Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value })
+        Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value: f64::from(value) })
     }
 }
 
@@ -222,7 +207,7 @@ impl View {
     }
 
     /// The area where a hover at `point` reads depth: its radius around the point, and two target
-    /// pixels more for the pixels read around each place.
+    /// pixels more for rounding.
     pub(super) fn hover_area(&self, point: [f32; 2]) -> super::camera::Area {
         let reach = f64::from(self.probe_radius()) + 2.0 / f64::from(self.pixel_ratio);
         let [x, y] = point.map(f64::from);
@@ -300,10 +285,11 @@ impl View {
             .iter()
             .map(|shown| {
                 let style = shown.mark.style();
-                let traced = match (&shown.mark, &shown.compiled) {
-                    (crate::Mark::Lines(lines), Some(compiled)) => {
-                        shown.tables.plan().map(|plan| (lines.traced(), compiled.drawing.scale, plan.clone()))
-                    }
+                let traced = match &shown.mark {
+                    crate::Mark::Lines(lines) => lines
+                        .trace
+                        .as_ref()
+                        .and_then(|trace| Some((trace.field()?.clone(), shown.tables.plan()?.clone()))),
                     _ => None,
                 };
                 Held {
@@ -331,54 +317,15 @@ impl View {
             Probe::Hover(_) => {}
         }
     }
-
-    /// The position gestures pivot on under screen point `point`: what the frame drew there, or
-    /// else the ground level the camera looks at, or else a point as far away as the camera's
-    /// center.
-    pub(super) fn anchor(&self, point: [f32; 2], answer: Option<&Answer>) -> [f64; 3] {
-        let view = self.projected();
-        let p = point.map(f64::from);
-        let drawn = answer.and_then(|a| if a.under > 0.0 { Some(a.under) } else { a.hit.as_ref().map(|h| h.depth) });
-        // The globe's depth lies behind its ground: it hides by the plane through its visible
-        // edge. So what the frame drew counts there only where it lies nearer than the ground.
-        let ground = if view.globe >= 0.5 { view.ground(p) } else { None };
-        let away = |w: glam::DVec3| (w - view.eye).length_squared();
-        let nearer = drawn
-            .map(|depth| view.unproject(p, f64::from(depth)))
-            .filter(|&w| ground.is_none_or(|ground| away(w) <= away(ground)));
-        if let Some(w) = nearer {
-            return view.position(w);
-        }
-        let Camera::Map { center, .. } = self.camera else {
-            return view.on_plane(p, 0.0).map_or([0.0; 3], |w| view.position(w));
-        };
-        let reach = 50.0 * (view.eye - view.world(center)).length();
-        let level = if view.globe >= 0.5 { view.ground(p) } else { view.on_plane(p, view.height(center[2])) };
-        if let Some(w) = level.filter(|w| view.grazing(p) > 0.1 && (*w - view.eye).length() < reach) {
-            view.position(w)
-        } else {
-            let depth = view.screen(view.world(center)).map_or(0.5, |s| s[2]);
-            view.position(view.unproject(p, depth))
-        }
-    }
 }
 
 /// Decodes a probe's words against what its frame drew.
 fn answer(words: &[u32], drew: &Drew) -> Answer {
-    let word = |i: u32| words.get(i as usize).copied().unwrap_or(0);
-    Answer { hit: hit(&word, drew), under: f32::from_bits(word(wgsl::PROBE_UNDER)) }
-}
-
-fn hit(word: &impl Fn(u32) -> u32, drew: &Drew) -> Option<Probed> {
-    let key = word(wgsl::PROBE_KEY);
-    if key == wgsl::NONE || word(wgsl::PROBE_INSTANCE) == 0 {
-        return None;
-    }
-    let depth = f32::from_bits(word(wgsl::PROBE_DEPTH));
-    let point = [f32::from_bits(word(wgsl::PROBE_X)), f32::from_bits(word(wgsl::PROBE_Y))];
-    let part = word(wgsl::PROBE_SEGMENT);
-    let hit = drew.hit(word(wgsl::PROBE_MARK) as usize, word(wgsl::PROBE_ROW), point, depth, key, part)?;
-    Some(Probed { hit, depth, end: part })
+    let Some(words) = words.first_chunk::<{ wgsl::PROBE_WORDS as usize }>() else { return Answer::default() };
+    let hit = drew
+        .hit(words[wgsl::PROBE_MARK as usize] as usize, words.first_chunk().expect("hit record"))
+        .map(|hit| Probed { hit, depth: f32::from_bits(words[5]), end: words[2] });
+    Answer { hit }
 }
 
 impl super::marks::Shown {

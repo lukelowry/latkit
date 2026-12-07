@@ -109,6 +109,15 @@ test('fields join a recording as they are appended, and a listener that adds one
     { code: 'invalid' },
     'entries of a field the reader does not hold',
   );
+  // Frames end a field's history: `q` joins with its two frames, and more move it on.
+  const ending = (first, at, values) => new Patch().frames('Bus', 'q', { first, at, values });
+  await writer.append(ending(0, [0, 1], [1, 2, 3, 4]));
+  await writer.append(ending(1, [1, 2], [3, 4, 5, 6]));
+  await assert.rejects(
+    writer.append(ending(3, [3], [7, 8]).append('Bus', [4], { q: [9, 9] })),
+    { code: 'invalid' },
+    'appends or frames',
+  );
   const final = await writer.finish();
   await late.apply(final);
   for (const [reader, i] of [
@@ -116,7 +125,7 @@ test('fields join a recording as they are appended, and a listener that adds one
     [named, 1],
     [late, 1],
   ]) {
-    await reader.apply(received[i][2]);
+    for (const event of received[i].slice(2)) await reader.apply(event);
     await reader.apply(final);
     assert.deepEqual(reader.cursor, writer.cursor);
   }
@@ -126,11 +135,13 @@ test('fields join a recording as they are appended, and a listener that adds one
     [
       ['v', 8, [1, 17]],
       ['p', 8, [1, 1]],
+      ['q', 8, [1, 6]],
     ],
   );
   assert.deepEqual(text('live.json').fields, [
     { table: 'Bus', field: 'v', chunk: 8 },
     { table: 'Bus', field: 'p', chunk: 8 },
+    { table: 'Bus', field: 'q', chunk: 8 },
   ]);
   assert.deepEqual((await open()).cursor, writer.cursor);
 });
@@ -234,7 +245,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const frames = (start, n) =>
     new Patch('grid').append(
       'Bus',
-      Float64Array.from({ length: n }, (_, i) => start + i),
+      Float64Array.from({ length: n }, (_, i) => (start + i) / 240),
       { v: new Float32Array(n * 2).fill(start) },
     );
   writes.length = 0;
@@ -320,6 +331,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   await assert.rejects(late.apply(batch(4n)), { code: 'invalid' });
   const archive = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
   assert.deepEqual(archive.frames[0].frames, [0, 12]);
+  assert.equal(archive.frames[0].index.last, 11 / 240);
   assert.deepEqual(await reader.describe(), {
     attribution: null,
     zooms: null,

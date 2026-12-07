@@ -1,8 +1,9 @@
-import package::lib::types::{WordStep, NONE, STROKES, PATH_TRACE};
+import package::lib::types::{WordStep, NONE, MISSING, STROKES, PATH_TRACE};
 import package::lib::bind::{frame, mark};
-import package::lib::probe::{seen, reach, shown, allowed, instances, under, boxed};
+import package::lib::probe::{seen, reach, shown, allowed, instances, boxed};
 import package::lib::mark::PRIMITIVE;
 import package::lib::path::PATH;
+import package::lib::trace::{trace_cursor, trace_entry};
 import package::lib::words::{word_quad, word_read, word_index, fullscreen};
 @group(2) @binding(18) var source: texture_2d_array<u32>;
 @group(2) @binding(20) var details: texture_2d_array<u32>;
@@ -65,15 +66,17 @@ fn probe(@builtin(position) p: vec4f) -> @location(0) vec4u {
     }
     if boxing { return vec4u(u32(boxed(s)), s.row, 0u, 0u); }
     let r = reach(s, select(frame.probe, frame.query.xy, hits));
-    if gather {
-        if (record & 1u) != 0u {
-            return vec4u(r.row, min(u32(r.distance * 64.0), 0xffffffu), r.segment, bitcast<u32>(r.point.x));
+    if gather || describe {
+        let first = select(record == 0u, (record & 1u) != 0u, gather);
+        if first {
+            let distance = select(~best.x, min(u32(r.distance * 64.0), 0xffffffu), gather);
+            return vec4u(r.row, distance, r.segment, bitcast<u32>(r.point.x));
         }
-        return vec4u(bitcast<u32>(r.point.y), bitcast<u32>(r.depth), 1u, 0u);
-    }
-    if describe {
-        if word_index(p, params.layer) == 0u { return vec4u(r.row, ~best.x, r.segment, bitcast<u32>(r.point.x)); }
-        return vec4u(bitcast<u32>(r.point.y), bitcast<u32>(r.depth), 1u, 0u);
+        var sample = vec2u(MISSING, 0u);
+        if PATH == PATH_TRACE {
+            sample = trace_entry(trace_cursor(r.row), r.segment, mark.trace_head).zw;
+        }
+        return vec4u(bitcast<u32>(r.point.y), bitcast<u32>(r.depth), sample);
     }
     if hits { return vec4u(u32(r.distance <= frame.query.z && shown(r)), 0u, 0u, 0u); }
     if !(r.distance <= frame.probe_radius) || !shown(r) || !allowed(r) { return vec4u(0u); }
@@ -86,7 +89,7 @@ fn finish(@builtin(position) p: vec4f) -> @location(0) vec4u {
     let a = word_quad(details, best.w * 8u);
     let b = word_quad(details, best.w * 8u + 4u);
     let at = word_index(p, params.layer);
-    if at == 0u { return vec4u(select(NONE, ~best.x, best.z != 0u), best.z, b.y, a.w); }
-    if at == 4u { return vec4u(b.x, bitcast<u32>(under()), a.x, a.z); }
-    return vec4u(0u, 0u, 0u, best.y - 1u);
+    if at == 0u { return a; }
+    if at == 4u { return b; }
+    return vec4u(0u, 0u, 0u, select(NONE, best.y - 1u, best.z != 0u));
 }

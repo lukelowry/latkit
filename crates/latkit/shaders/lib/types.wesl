@@ -392,13 +392,16 @@ const LABEL_PLACE_SHIFT: u32 = 14u;
 // SIZE_RANGE: the CSS pixels a vertex's half size or a stroke's width stays within, packed (see
 // `pack_range`). FLOW_WIDTH, FLOW_LENGTH: a comet's head width and tail length. BLEND_FROM,
 // BLEND_TO: the fractions of a path where its color starts and ends changing. GLOW_OPACITY: the
-// glow's opacity.
+// glow's opacity. TRACE_SCALE, TRACE_OFFSET: what a line on a plot draws its field's values at,
+// each times the scale plus the offset.
 const VALUE_SIZE_RANGE: u32 = 0u;
 const VALUE_FLOW_WIDTH: u32 = 1u;
 const VALUE_FLOW_LENGTH: u32 = 2u;
 const VALUE_BLEND_FROM: u32 = 3u;
 const VALUE_BLEND_TO: u32 = 4u;
 const VALUE_GLOW_OPACITY: u32 = 5u;
+const VALUE_TRACE_SCALE: u32 = 6u;
+const VALUE_TRACE_OFFSET: u32 = 7u;
 const VALUES: u32 = 8u;
 
 // The draws that bind a copy of a mark's uniform. ROWS: its rows, and every pass but the draws.
@@ -432,26 +435,17 @@ const LIT: u32 = 27u;
 // markers keep at any zoom.
 const EXTENT_WORDS: u32 = 8u;
 
-// Probe buffer words. KEY: the least hit key (distance, then the mark drawn last). INSTANCE: the
-// hit instance plus one. DEPTH, X, Y: where the hit lies. UNDER: the nearest depth drawn around the
-// probe. ROW, SEGMENT: the hit's held row and part.
-const PROBE_KEY: u32 = 0u;
-const PROBE_INSTANCE: u32 = 1u;
-const PROBE_DEPTH: u32 = 2u;
-const PROBE_X: u32 = 3u;
-const PROBE_Y: u32 = 4u;
-const PROBE_UNDER: u32 = 5u;
-const PROBE_ROW: u32 = 6u;
-const PROBE_SEGMENT: u32 = 7u;
-// Where a located row lies on screen, and whether it shows. Query results follow the probe's
-// `PROBE_WORDS` words.
+// A hover returns the same hit record as a pick, then four words that end with the mark (NONE
+// for no hit). A locate query writes the three before it: where a located row lies on screen, and
+// whether it shows. Query results follow the probe's `PROBE_WORDS` words.
 const PROBE_LOCATE_X: u32 = 8u;
 const PROBE_LOCATE_Y: u32 = 9u;
 const PROBE_LOCATED: u32 = 10u;
 const PROBE_MARK: u32 = 11u;
 const PROBE_WORDS: u32 = 12u;
 
-// Words per query hit: held row, distance in 1/64 CSS pixel, part, screen x and y, and depth.
+// Words per hit: held row, distance in 1/64 CSS pixel, part, screen x and y, depth,
+// transformed trace value, and the contributing entry's offset within its planned point.
 const HIT_WORDS: u32 = 8u;
 
 // Overlay sprites.

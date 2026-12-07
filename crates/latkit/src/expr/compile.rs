@@ -207,7 +207,8 @@ impl Reads {
 pub(crate) struct Channel {
     pub(crate) name: Name,
     pub(crate) reads: Reads,
-    /// Whether its value eases when it changes. A label's text changes at once.
+    /// Whether its value eases when it changes. A label's text changes at once, and so do a
+    /// trace's scale and offset.
     pub(crate) eases: bool,
 }
 
@@ -495,30 +496,20 @@ impl<'a> Compiler<'a> {
         Ok(column)
     }
 
-    /// Compiles channel `name`, which stores at `word` the number label text `expr` writes. A
-    /// missing number stays missing, so it draws no label.
-    pub(crate) fn number(&mut self, name: &str, expr: &Expr, word: u32) -> Result<()> {
-        self.stored(name, expr, Store::Number { word, fallback: None })
-    }
-
-    /// The column of sampled field `name` that a line traces over the axis, drawing each value times
-    /// `scale[0]` plus `scale[1]`. Those are the program's first two constants, which
-    /// `lib/trace.wesl` reads, so a trace compiles before any channel. Errors if `name` is not a
-    /// sampled field.
-    pub(crate) fn trace(&mut self, name: &str, scale: [f64; 2]) -> Result<u32> {
-        if self.fields.kind(None, name) != Some(Kind::Sampled) {
-            return Err(invalid("not a sampled field").at(name));
+    /// Compiles channel `name`, which stores at `word` the number `expr` gives: the one a label
+    /// writes, which `eases`, or a trace's scale or offset, which changes at once as its samples
+    /// do. A missing number stays missing, so its row draws no label, or no trace.
+    pub(crate) fn number(&mut self, name: &str, expr: &Expr, word: u32, eases: bool) -> Result<()> {
+        self.stored(name, expr, Store::Number { word, fallback: None })?;
+        if let Some(channel) = self.program.channels.last_mut() {
+            channel.eases = eases;
         }
-        debug_assert!(self.program.constants.is_empty(), "a trace's scale is its program's first constants");
-        self.program.constants.extend(scale.map(|k| (k as f32).to_bits()));
-        let use_ = ColumnUse { sampled: true, trace: true, ..ColumnUse::own(name, Words::Values) };
-        self.deps |= Deps::SAMPLES;
-        Ok(self.column(use_))
+        Ok(())
     }
 
-    /// The column of sampled field `name` that a line on a plot fills to, planned and drawn as its
-    /// trace is, at the trace's scale. Errors if `name` is not a sampled field.
-    pub(crate) fn fill(&mut self, name: &str) -> Result<u32> {
+    /// The column of sampled field `name` read at every frame in view: the one a line on a plot
+    /// traces over the axis, or fills to. Errors if `name` is not a sampled field.
+    pub(crate) fn traced(&mut self, name: &str) -> Result<u32> {
         if self.fields.kind(None, name) != Some(Kind::Sampled) {
             return Err(invalid("not a sampled field").at(name));
         }

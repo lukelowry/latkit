@@ -81,6 +81,6 @@ export default function (): Picture {
         { edges: land.table('Edge'), ends: ['from', 'to'], width: 0.65, pick: false },
       ],
     },
-    camera: { center: [0, -20, 30], zoom: -0.9, pitch: 56, bearing: 22 },
+    camera: { center: [16.7, 21.2], zoom: -0.93, pitch: 56, bearing: 22 },
   };
 }

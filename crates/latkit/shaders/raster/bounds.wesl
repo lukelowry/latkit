@@ -17,7 +17,7 @@ import package::lib::points::{placed, vertex_half};
 import package::lib::path::{PATH, segment, segment_ends, stroke_style, stroke_instances, path_position};
 import package::lib::triangles::{area_source, area_bits, triangle_instances};
 import package::lib::drawn::held_row;
-import package::lib::trace::{trace_cursor, trace_read};
+import package::lib::trace::{trace_cursor, trace_read, trace_fill};
 import package::lib::read::missing_bits;
 
 import package::lib::words::{fullscreen, word_index};
@@ -93,6 +93,13 @@ fn trace(i: u32) {
     let cursor = trace_cursor(row);
     trace_position(trace_read(cursor, point));
     if point + 1u == mark.per_row { trace_position(trace_read(cursor, point + 1u)); }
+    if mark.fill != NONE || !missing_bits(bitcast<u32>(mark.fill_value)) {
+        for (var side = 0u; side < 2u; side++) {
+            let sample = trace_fill(cursor, point, side != 0u);
+            trace_position(sample.xyz);
+            trace_position(vec3u(sample.xy, sample.w));
+        }
+    }
 }
 
 fn stroke(i: u32) {

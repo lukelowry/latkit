@@ -21,7 +21,8 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").replace(Table::new("Signal", Ids::count(2)))).unwrap();
-    let mut state = latkit::Recording::new(data.snapshot(), Some(8), 1 << 20).unwrap();
+    let base = data.snapshot();
+    let mut state = latkit::Recording::new(base.clone(), Some(8), 1 << 20).unwrap();
     let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let reads = Arc::new(Mutex::new(Vec::new()));
     let miss = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -113,6 +114,47 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     reads.lock().unwrap().clear();
     check_live_detail(&gpu, &mut view, &tiles, &data, &mut state, &files, open);
     assert!(reads.lock().unwrap().is_empty(), "automatic detail changes reuse the locally archived summaries");
+    check_frames_end_a_history(&gpu, base, &mut state, &files, live, open, &expected);
+    assert!(reads.lock().unwrap().iter().any(|path| path == "0/0/0.latk"), "its past comes from the store");
+}
+
+/// A recording that takes a field as frames, the end of the history `state` recorded and archived
+/// in `files`, draws what a reader of `state` does: when the field joins, whose first frames draw
+/// `expected`, and when frames given again move it on.
+fn check_frames_end_a_history(
+    gpu: &latkit::Gpu,
+    base: latkit::Snapshot,
+    state: &mut latkit::Recording,
+    files: &Mutex<BTreeMap<String, Vec<u8>>>,
+    live: impl Fn(&latkit::Recording) -> Tiles,
+    open: impl Fn(Source, [f64; 2]) -> View,
+    expected: &[[u8; 4]],
+) {
+    // The entries `state` has yet to archive, as frames.
+    let ending = |state: &latkit::Recording| {
+        state.archive(true).map(|(_, bytes)| Patch::from_bytes(&bytes).unwrap()).fold(Patch::new(), Patch::extend)
+    };
+    let mut joined = latkit::Recording::new(base, Some(8), 1 << 20).unwrap();
+    let late = live(&joined);
+    late.advance(&joined.append(1, ending(state)).unwrap()).unwrap();
+    let drawn = |tiles: &Tiles, x| common::settle(gpu, &mut open(tiles.clone().into(), x)).pixels();
+    assert!(drawn(&late, [2., 12.]) == expected, "a field that joins late draws its past from the store");
+    assert!(drawn(&late, [0., 1500.]) == drawn(&live(state), [0., 1500.]), "and its whole history at any detail");
+    // Frames given again move it past what the first recorded since, under a view.
+    let mut shown = open(late.clone().into(), [0., 1700.]);
+    common::settle(gpu, &mut shown);
+    let at: Vec<f64> = (1270..1500).map(f64::from).collect();
+    let values: Vec<_> = at.iter().flat_map(|x| [x.sin(), x.cos()]).collect();
+    state.append(34, Patch::new().append("Signal", at, [("v", values)])).unwrap();
+    files.lock().unwrap().extend(state.archive(false));
+    let ends = state.publishable(false);
+    state.publish(34, &ends, false).unwrap();
+    late.advance(&joined.append(2, ending(state)).unwrap()).unwrap();
+    let recorded = drawn(&live(state), [0., 1700.]);
+    assert!(drawn(&late, [0., 1700.]) == recorded, "frames given again move it on");
+    // The view that was showing it covers the same pixels, blended from the spans it held.
+    let inked = |pixels: &[[u8; 4]]| pixels.iter().map(|pixel| *pixel != pixels[0]).collect::<Vec<_>>();
+    assert!(inked(&common::settle(gpu, &mut shown).pixels()) == inked(&recorded), "under a view showing it");
 }
 
 fn check_live_detail(
@@ -288,7 +330,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     let scene = Scene::new(earth)
         .draw(Areas::of("base", "water").color(Color::hex("#ff0000").expect("hex")))
         .theme(plain_theme());
-    let camera = Camera::Map { center: [0.0, 0.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 };
+    let camera = Camera::Map { center: [0.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 };
     let tiles = Tiles::new("base", "tiles/{z}/{x}/{y}.pbf");
     let mut view = View::new(&gpu, scene.clone());
     view.set_camera(camera);
@@ -318,7 +360,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     // Zooming in needs finer tiles, which replace their ancestors in the frame where the last of
     // them arrives. The ancestors' rows stay in the dataset, not drawn, until they outnumber the
     // rows drawn.
-    view.set_camera(Camera::Map { center: [10.0, 10.0, 0.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [10.0, 10.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
     let mut loading = false;
     for _ in 0..SETTLE {
         step(&gpu, &mut view);
@@ -360,7 +402,7 @@ fn tiles_arrive_shaped_by_the_jobs_that_decode_them() {
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
     let scene = Scene::new(earth).draw(Areas::of("base", "water")).theme(plain_theme());
     let mut view = View::new(&gpu, scene);
-    let camera = |zoom| Camera::Map { center: [10.0, 10.0, 0.0], zoom, pitch: 0.0, bearing: 0.0 };
+    let camera = |zoom| Camera::Map { center: [10.0, 10.0], zoom, pitch: 0.0, bearing: 0.0 };
     view.set_camera(camera(2.0));
     view.set_sources([&Tiles::new("base", "tiles/{z}/{x}/{y}.pbf")]).expect("a source");
     frame(&gpu, &mut view);
@@ -770,7 +812,7 @@ fn geojson_draws_as_lines_and_vertices_on_the_globe() {
         .draw(Vertices::of("map", "points").radius(6.0).color(red))
         .theme(plain_theme());
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.5, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0, 0.0], zoom: 0.5, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert!(at(&pixels, C, C)[0] > 150, "the long line bends over the globe through its middle");

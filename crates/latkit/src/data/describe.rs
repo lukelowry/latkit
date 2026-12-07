@@ -140,9 +140,9 @@ impl Table {
         if let Some((_, domain)) = samples.recorded {
             return domain;
         }
-        let frames = samples.start()..samples.end();
-        if samples.contains_run(&super::samples::Run { level: 0, entries: frames.clone() }) {
-            let extent = samples.value_extent(frames);
+        let frames = super::samples::Run { level: 0, entries: samples.start()..samples.end() };
+        if samples.contains_run(&frames) {
+            let extent = samples.value_extent(&frames);
             if extent.iter().all(|v| v.is_finite()) {
                 return Some(extent);
             }

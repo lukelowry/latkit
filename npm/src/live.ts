@@ -562,7 +562,8 @@ function metadata(index: Index, frontier: Frontier) {
 
 /**
  * Records a feed of numbered batches of appends to a dataset's sampled fields. A field joins the
- * recording with its first append. Its {@link TileWriter.source} draws every batch as it arrives.
+ * recording with its first append, or with the end of a history the store holds the rest of. Its
+ * {@link TileWriter.source} draws every batch as it arrives.
  * In the background, each span of entries the batches complete is written to the store and
  * published, which frees its memory: views fetch it again when they need it. Readers elsewhere
  * follow the same feed with {@link Tiles.live}. {@link TileWriter.finish} leaves a time-tile
@@ -751,7 +752,10 @@ export class TileWriter {
 
   /**
    * Appends the next batch: appends of every row of sampled fields, at coordinates that do not
-   * decrease. A field joins the recording with its first append. Await each before the next.
+   * decrease. A field joins the recording with its first append. A batch may instead give a
+   * field {@link Patch.frames}, recorded or not: the end of its history, as each level's entries
+   * from a span boundary to its last. The store must hold the spans before them. Await each
+   * batch before the next.
    * Resolves once the writer's views can draw it, with the accepted cursor. Keep the input
    * unchanged until this call settles: writers share an allowance for copying batches into
    * workers. Waits for the archive when the entries not yet archived would pass

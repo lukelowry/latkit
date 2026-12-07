@@ -259,14 +259,14 @@ fn ease(mark: &mut wgsl::Mark, shown: &Shown, clock: &super::clock::Clock) {
 }
 
 /// Sets what `mark`, a line on a plot, fills to: the records of the field `drawing` names, where
-/// they are laid out as its trace's, or its value at the trace's scale.
+/// they are laid out as its trace's, or its value. Each row draws either at its trace's scale.
 fn fill(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
     let field = shown.tables.fill_layout(shown.offsets.columns).filter(|_| drawing.fill != wgsl::NONE);
     if let Some([records, head]) = field {
         (mark.fill, mark.fill_head) = (records, head);
     }
     if let Some(value) = drawing.fill_value {
-        mark.fill_value = (value * drawing.scale[0] + drawing.scale[1]) as f32;
+        mark.fill_value = value as f32;
     }
 }
 

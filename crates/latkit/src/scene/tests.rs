@@ -73,8 +73,8 @@ fn scenes_match_builders() {
                 .color(field("vm").colormap(Colormap::BALANCE).domain(0.95..=1.05)),
         );
     assert_eq!(scene(json), built);
-    // A trace names its field, with or without `$`, or scales it by numbers. Anything else traces
-    // nothing, and says why when the mark compiles.
+    // A trace names its field, with or without `$`, or scales it by values: numbers, or what each
+    // row holds. Anything else traces nothing, and says why when the mark compiles.
     let trace = |json: &str| -> Mark {
         serde_json::from_str(&format!(r#"{{ "lines": ["d", "t"], "trace": {json} }}"#)).expect(json)
     };
@@ -82,6 +82,20 @@ fn scenes_match_builders() {
     assert_eq!((trace(r#""vm""#), trace(r#""$vm""#)), (named.clone().into(), named.into()));
     let scaled = trace(r#"{ "add": [{ "mul": [100, { "sub": ["$vm", 1] }] }, 5] }"#);
     assert_eq!(scaled, Lines::of("d", "t").trace(field("vm") * 100.0 - 95.0).into(), "the same scale and offset");
+    let Mark::Lines(change) = trace(r#"{ "mul": [{ "sub": ["$vm", "$nominal"] }, "$gain"] }"#) else {
+        unreachable!("lines")
+    };
+    let change = change.trace.expect("a trace");
+    assert_eq!(change.field().map(|name| &**name), Some("vm"), "the first field it reads");
+    assert_eq!(change.terms(), Some(&[field("gain"), -field("nominal") * field("gain")]));
+    assert_eq!((change.scale(), Trace::from(field("vm") * field("gain")).scale()), (None, None));
+    let zero = field("vm") * 0.0;
+    for (trace, scale) in [
+        (zero.clone() * field("gain"), Expr::from(0.0) * field("gain")),
+        (zero / field("gain"), Expr::from(0.0) / field("gain")),
+    ] {
+        assert_eq!(Trace::from(trace).terms(), Some(&[scale, 0.0.into()]), "a missing gain still hides the row");
+    }
     let Mark::Lines(squared) = trace(r#"{ "mul": ["$vm", "$vm"] }"#) else { unreachable!("lines") };
     assert_eq!(squared.trace.and_then(|trace| trace.field().cloned()), None);
 }

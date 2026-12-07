@@ -261,5 +261,5 @@ pub(super) fn plane() -> Plane {
 }
 
 pub(super) fn camera() -> Camera {
-    Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 }
+    Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 }
 }

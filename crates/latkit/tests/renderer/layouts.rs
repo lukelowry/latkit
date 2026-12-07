@@ -37,7 +37,7 @@ fn scene(layout: impl Into<Layout>) -> Scene {
 
 fn view(gpu: &latkit::Gpu, scene: Scene, data: &Data) -> View {
     let mut view = View::new(gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: -2.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: -2.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([data]).expect("a source");
     frame(gpu, &mut view);
     view

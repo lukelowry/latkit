@@ -313,7 +313,7 @@ impl View {
                         while bits != 0 {
                             let index = k as u32 * 32 + bits.trailing_zeros();
                             bits &= bits - 1;
-                            if let Some((row, _)) = drew.row(f.mark, index)
+                            if let Some(row) = drew.row(f.mark, index)
                                 && seen.insert(row.clone())
                             {
                                 rows.push(row);
@@ -356,8 +356,7 @@ fn hits(found: &[Found], words: &[u32], drew: &Drew) -> Vec<Hit> {
         if !seen.insert((i, entry[0])) {
             continue;
         }
-        let point = [f32::from_bits(entry[3]), f32::from_bits(entry[4])];
-        hits.extend(drew.hit(i, entry[0], point, f32::from_bits(entry[5]), entry[1], entry[2]));
+        hits.extend(drew.hit(i, entry));
     }
     hits
 }

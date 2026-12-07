@@ -51,9 +51,9 @@ impl From<Plot> for Space {
 /// colors.
 ///
 /// A flat map shows the world once. Its ground ends at the antimeridian and at Web Mercator's
-/// latitude limit. The camera zooms out until the whole world fits the view, and pans until the
-/// world's edges meet the view's edges. On a globe, longitude wraps, and the camera zooms out until
-/// the globe spans a third of the view's shorter side.
+/// latitude limit, and the background shows past it. The camera's center stays on the world, so
+/// the world's edge can come as far as the middle of the view. On a globe, longitude wraps.
+/// Gestures zoom out until the world, or the globe, spans a third of the view's shorter side.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Earth {

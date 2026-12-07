@@ -6,10 +6,9 @@
 // the mark's slate, under its lines (see `view/slate.rs`), one sample a pixel, so its upper and
 // lower edges fade over a pixel.
 
-import package::lib::types::{NONE, TRACE_GREATEST, THEME_LINE_FILL, VISIBLE};
-import package::lib::bind::{mark, eye, theme_word, program_words};
-import package::lib::words::word_quad;
-import package::lib::trace::{trace_cursor, trace_read, trace_at, projected_sample};
+import package::lib::types::{THEME_LINE_FILL, VISIBLE};
+import package::lib::bind::{mark, eye, theme_word};
+import package::lib::trace::{trace_cursor, trace_fill, projected_sample};
 import package::lib::read::missing_bits;
 import package::lib::drawn::drawn_row;
 import package::lib::state::{row_at, line_at};
@@ -23,13 +22,6 @@ struct Varyings {
     @location(0) color: vec4f,
     // Target pixels from the area's upper edge, and from its lower one.
     @location(1) within: vec2f,
-}
-
-// Whether point `point` of the plan draws the greatest of its entries: the second of a pixel
-// column's two points.
-fn greatest(base: vec3u, point: u32) -> bool {
-    let slot = (mark.trace_head + point) & (mark.trace_capacity - 1u);
-    return (word_quad(program_words, base.x + 4u * slot).w & TRACE_GREATEST) != 0u;
 }
 
 // Where a point at coordinate `at` (high and low parts) and value bits `value` lies on screen, in
@@ -49,29 +41,12 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     if (l.flags & VISIBLE) == 0u {
         return out;
     }
-    let base = trace_cursor(drawn.row);
-    // From a pixel column's greatest point, the segment runs on to the next column's least. Its
-    // own segment, from its least to its greatest, has no width.
-    let columns = greatest(base, k);
-    if !columns & greatest(base, k + 1u) {
+    let sample = trace_fill(trace_cursor(drawn.row), k, corner >= 2u);
+    if missing_bits(sample.z) {
         return out;
     }
-    let right = corner >= 2u;
-    let end = k + u32(right);
-    // The points whose values bound the area at this end: the trace's greatest and the other
-    // field's least, where the plan holds both.
-    let place = trace_read(base, end);
-    let top = trace_read(base, select(end, end + u32(right), columns));
-    var low = bitcast<u32>(mark.fill_value);
-    if mark.fill != NONE {
-        let other = vec3u(base.x - mark.trace + mark.fill, base.yz);
-        low = trace_at(other, select(end, end - u32(!right), columns), mark.fill_head).z;
-    }
-    if missing_bits(place.z) | missing_bits(top.z) | missing_bits(low) {
-        return out;
-    }
-    let a = placed(place.xy, top.z);
-    let b = placed(place.xy, low);
+    let a = placed(sample.xy, sample.z);
+    let b = placed(sample.xy, sample.w);
     // Each edge reaches half a target pixel past its line, and fades across it.
     let half = 0.5 / eye.pixel_ratio;
     let span = abs(b.y - a.y);

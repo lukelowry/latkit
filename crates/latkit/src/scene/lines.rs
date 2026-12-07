@@ -8,10 +8,10 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use super::Interpolation;
 use super::mark::{
-    Context, Drawing, GEOMETRY, MarkKind, Stroke, StrokeWords, Style, mark, stroke_methods, style_methods,
+    Context, Drawing, GEOMETRY, MarkKind, Stroke, StrokeWords, Style, extra_word, mark, stroke_methods, style_methods,
 };
 use crate::expr::compile::{Compiler, Store};
-use crate::expr::{Binary, Node, Unary};
+use crate::expr::{Binary, Node, Unary, node};
 use crate::gpu::shaders as wgsl;
 use crate::{Error, Expr, Kind, Name, Result, Space};
 
@@ -25,6 +25,7 @@ mark!(
 /// let roads = Lines::of("city", "roads").width(2.0);
 /// let height = Lines::of("body", "Body").trace("height");
 /// let percent = Lines::of("grid", "Bus").trace(field("vm") * 100.0);
+/// let change = Lines::of("grid", "Bus").trace(field("vm") - field("nominal"));
 /// ```
 Lines("lines") + stroke {
     /// Soft light outside the row's outline.
@@ -33,9 +34,10 @@ Lines("lines") + stroke {
     /// allowed on a plot.
     geometry: Option<Name>,
     /// What each row traces across the data's axis: a sampled field's name, with or without `$`, or
-    /// an expression that multiplies the field by a number and adds one, such as
-    /// `{ "mul": ["$vm", 100] }`. Required on a plot, and allowed only there. A field with no frames
-    /// yet draws nothing until its first frame arrives.
+    /// an expression that multiplies the field by a value and adds one, such as
+    /// `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
+    /// number it holds. Required on a plot, and allowed only there. A field with no frames yet draws
+    /// nothing until its first frame arrives.
     trace: Option<Trace> as "string | ExprInput",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
@@ -69,8 +71,8 @@ impl Lines {
     }
 
     /// Sets what each row traces across the data's axis: a sampled field, or the field times a
-    /// number plus a number, such as `field("vm") * 100.0`. Plots only. Unless the mark is
-    /// [named](Lines::named), the field's name identifies it across scenes.
+    /// value plus a value, such as `field("vm") * 100.0` or `field("vm") - field("nominal")`. Plots
+    /// only. Unless the mark is [named](Lines::named), the field's name identifies it across scenes.
     #[must_use]
     pub fn trace(mut self, trace: impl Into<Trace>) -> Lines {
         self.trace = Some(trace.into());
@@ -109,16 +111,26 @@ impl Lines {
             let Some(trace) = &self.trace else {
                 return Err(Error::invalid("name the sampled field each row traces").at("trace"));
             };
-            let Some((field, scale)) = &trace.0 else {
-                return Err(Error::invalid("trace a sampled field, times a number plus a number").at("trace"));
+            let Some((field, terms)) = &trace.0 else {
+                return Err(Error::invalid("trace a sampled field, times a value plus a value").at("trace"));
             };
             drawing.trace = match c.kind(field) {
                 // Streamed data may not have its first frame yet. The mark recompiles when it
                 // arrives.
                 None => wgsl::NONE,
-                _ => c.trace(field, *scale).map_err(|e| e.at("trace"))?,
+                _ => c.traced(field).map_err(|e| e.at("trace"))?,
             };
-            drawing.scale = *scale;
+            // A number is the same for every row. Anything else is a word of each row's own.
+            for (value, term) in [wgsl::VALUE_TRACE_SCALE, wgsl::VALUE_TRACE_OFFSET].into_iter().zip(terms) {
+                let stored = if let Some(same) = number(term) {
+                    ((same as f32).to_bits(), false)
+                } else {
+                    let word = extra_word(&mut drawing);
+                    c.number("trace", term, word, false)?;
+                    (word, true)
+                };
+                drawing.values.set(value, stored);
+            }
             drawing.flags = match self.interpolation {
                 Interpolation::Linear => 0,
                 Interpolation::StepBefore => wgsl::STEP_BEFORE,
@@ -127,7 +139,7 @@ impl Lines {
             match &self.fill {
                 // Like the trace, the field may have no frame yet.
                 Some(Fill::Field(field)) if c.kind(field).is_some() && drawing.trace != wgsl::NONE => {
-                    drawing.fill = c.fill(field).map_err(|e| e.at("fill"))?;
+                    drawing.fill = c.traced(field).map_err(|e| e.at("fill"))?;
                 }
                 Some(Fill::Value(value)) => drawing.fill_value = Some(*value),
                 _ => {}
@@ -216,15 +228,17 @@ impl From<Name> for Fill {
     }
 }
 
-/// What a line traces across a plot's axis: a sampled field, or the field times a number plus a
-/// number, as in `field("vm") * 100.0` to draw per-unit values as percent, or
-/// `field("t") - 273.15` to draw kelvin as Celsius. The line, its hits, and the plot's fit all use
-/// the value drawn. A name traces that field.
+/// What a line traces across a plot's axis: a sampled field, or the field times a value plus a
+/// value. `field("vm") * 100.0` draws per-unit values as percent, and
+/// `field("vm") - field("nominal")` draws each row's change from a number it holds. A value is a
+/// number or any expression that does not read the field, and where it differs by row, each row
+/// draws at its own. A row draws nothing where one is missing. The line, its hits, and the plot's
+/// fit all use the value drawn. A name traces that field.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Trace(
-    /// The field, and the scale and offset it draws at (`value × scale + offset`), or `None` when
-    /// the expression is not that.
-    Option<(Name, [f64; 2])>,
+    /// The field, and the scale and offset each row draws it at (`value × scale + offset`), or
+    /// `None` when the expression is not that.
+    Option<(Name, [Expr; 2])>,
 );
 
 impl Trace {
@@ -232,23 +246,40 @@ impl Trace {
     pub(crate) fn field(&self) -> Option<&Name> {
         self.0.as_ref().map(|(field, _)| field)
     }
+
+    /// The scale and offset each row draws the field's values at, unless the expression traces
+    /// none.
+    pub(crate) fn terms(&self) -> Option<&[Expr; 2]> {
+        self.0.as_ref().map(|(_, terms)| terms)
+    }
+
+    /// The scale and offset, where every row draws at the same ones.
+    pub(crate) fn scale(&self) -> Option<[f64; 2]> {
+        let [scale, offset] = self.terms()?;
+        Some([number(scale)?, number(offset)?])
+    }
+
+    /// Whether rows draw at their own scale or offset.
+    pub(crate) fn by_row(&self) -> bool {
+        self.terms().is_some() && self.scale().is_none()
+    }
 }
 
 impl From<&str> for Trace {
     fn from(field: &str) -> Trace {
-        Trace(Some((field.into(), [1.0, 0.0])))
+        Trace::from(Name::from(field))
     }
 }
 
 impl From<String> for Trace {
     fn from(field: String) -> Trace {
-        Trace(Some((field.into(), [1.0, 0.0])))
+        Trace::from(Name::from(field))
     }
 }
 
 impl From<Name> for Trace {
     fn from(field: Name) -> Trace {
-        Trace(Some((field, [1.0, 0.0])))
+        Trace(Some((field, [1.0.into(), 0.0.into()])))
     }
 }
 
@@ -258,29 +289,46 @@ impl From<Expr> for Trace {
     }
 }
 
-/// `expr` as a field of the mark's own table times a number plus a number: the field, and the
-/// scale and offset. `None` for any other expression.
-fn linear(expr: &Expr) -> Option<(Name, [f64; 2])> {
+/// `expr` as a field of the mark's own table times a value plus a value: the field, and the scale
+/// and offset, each a number where the expression gives one. Where both sides of an operation
+/// read such a field, it is the first. `None` for any other expression.
+fn linear(expr: &Expr) -> Option<(Name, [Expr; 2])> {
+    if let Some(field) = expr.field_name() {
+        return Some((field.clone(), [1.0.into(), 0.0.into()]));
+    }
     match &*expr.0 {
-        Node::Field(f) if f.from.is_none() && f.of.is_none() && !f.step && f.lag == 0.0 && f.component.is_none() => {
-            Some((f.name.clone(), [1.0, 0.0]))
-        }
-        Node::Unary(Unary::Neg, a) => linear(a).map(|(f, [s, o])| (f, [-s, -o])),
+        Node::Unary(Unary::Neg, a) => linear(a).map(|(field, terms)| (field, terms.map(negated))),
         Node::Binary(op, a, b) => {
-            let (fa, fb, ka, kb) = (linear(a), linear(b), constant(a), constant(b));
-            match (op, fa, fb, ka, kb) {
-                (Binary::Add, Some((f, [s, o])), _, _, Some(k)) | (Binary::Add, _, Some((f, [s, o])), Some(k), _) => {
-                    Some((f, [s, o + k]))
-                }
-                (Binary::Sub, Some((f, [s, o])), _, _, Some(k)) => Some((f, [s, o - k])),
-                (Binary::Sub, _, Some((f, [s, o])), Some(k), _) => Some((f, [-s, k - o])),
-                (Binary::Mul, Some((f, [s, o])), _, _, Some(k)) | (Binary::Mul, _, Some((f, [s, o])), Some(k), _) => {
-                    Some((f, [s * k, o * k]))
-                }
-                (Binary::Div, Some((f, [s, o])), _, _, Some(k)) if k != 0.0 => Some((f, [s / k, o / k])),
-                _ => None,
+            // The side that reads the field, and the other as a value.
+            let ((field, [scale, offset]), value, first) =
+                linear(a).map(|trace| (trace, b, true)).or_else(|| linear(b).map(|trace| (trace, a, false)))?;
+            if value.any(&|e| e.field_name() == Some(&field)) {
+                return None;
             }
+            let value = constant(value).map_or_else(|| value.clone(), Expr::from);
+            let terms = match (op, first) {
+                (Binary::Add, _) => [scale, fold(Binary::Add, offset, value)],
+                (Binary::Sub, true) => [scale, fold(Binary::Sub, offset, value)],
+                (Binary::Sub, false) => [negated(scale), fold(Binary::Sub, value, offset)],
+                (Binary::Mul | Binary::Div, _) if *op == Binary::Mul || (first && number(&value) != Some(0.0)) => {
+                    // The scale retains a missing multiplier or divisor, even if the scale is
+                    // zero. A zero offset therefore needs no second row expression.
+                    let scale = fold(*op, scale, value.clone());
+                    let offset = if number(&offset) == Some(0.0) { offset } else { fold(*op, offset, value) };
+                    [scale, offset]
+                }
+                _ => return None,
+            };
+            Some((field, terms))
         }
+        _ => None,
+    }
+}
+
+/// `expr`, when it is a number.
+fn number(expr: &Expr) -> Option<f64> {
+    match &*expr.0 {
+        Node::Number(n) => Some(*n),
         _ => None,
     }
 }
@@ -290,17 +338,39 @@ fn constant(expr: &Expr) -> Option<f64> {
     match &*expr.0 {
         Node::Number(n) => Some(*n),
         Node::Unary(Unary::Neg, a) => constant(a).map(|n| -n),
-        Node::Binary(op, a, b) => {
-            let (a, b) = (constant(a)?, constant(b)?);
-            match op {
-                Binary::Add => Some(a + b),
-                Binary::Sub => Some(a - b),
-                Binary::Mul => Some(a * b),
-                Binary::Div => Some(a / b),
-                _ => None,
-            }
-        }
+        Node::Binary(op, a, b) => arithmetic(*op, constant(a)?, constant(b)?),
         _ => None,
+    }
+}
+
+/// `a` `op` `b`, for the arithmetic a trace takes.
+fn arithmetic(op: Binary, a: f64, b: f64) -> Option<f64> {
+    match op {
+        Binary::Add => Some(a + b),
+        Binary::Sub => Some(a - b),
+        Binary::Mul => Some(a * b),
+        Binary::Div => Some(a / b),
+        _ => None,
+    }
+}
+
+/// `a` `op` `b` as a trace's scale or offset: a number where both are, and the other side where
+/// one changes nothing.
+fn fold(op: Binary, a: Expr, b: Expr) -> Expr {
+    match (op, number(&a), number(&b)) {
+        (_, Some(x), Some(y)) if let Some(folded) = arithmetic(op, x, y) => folded.into(),
+        (Binary::Add, Some(0.0), _) | (Binary::Mul, Some(1.0), _) => b,
+        (Binary::Add | Binary::Sub, _, Some(0.0)) | (Binary::Mul | Binary::Div, _, Some(1.0)) => a,
+        (Binary::Sub, Some(0.0), _) => -b,
+        _ => node(Node::Binary(op, a, b)),
+    }
+}
+
+/// `-term`, as a number where `term` is one.
+fn negated(term: Expr) -> Expr {
+    match number(&term) {
+        Some(n) => (-n).into(),
+        None => -term,
     }
 }
 
@@ -338,7 +408,7 @@ impl JsonSchema for Trace {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let expr = generator.subschema_for::<Expr>();
         json_schema!({
-            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a number and adds one.",
+            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
             "anyOf": [{ "type": "string" }, expr],
         })
     }

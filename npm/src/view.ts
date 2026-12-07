@@ -193,7 +193,8 @@ export class View extends Handle {
    * or its space, marks, or a mark's table can't be read. The previous scene stays in place.
    *
    * A new scene draws once the pipelines its frames draw with have compiled. Until then the view
-   * goes on drawing, and answering for, the scene before, and fits wait for the new one.
+   * goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
+   * plot, a trace that replaces another shows the traces before it until its own draw whole.
    */
   get scene(): Scene {
     return this.#scene;
@@ -216,8 +217,9 @@ export class View extends Handle {
    * view draws a `Data` at its latest version from the frame after each change, a `Snapshot` as it
    * is, and `Tiles` as the pieces it needs. `Tiles` the view does not draw yet load while it goes
    * on drawing the sources before, which all swap on one frame once each new `Tiles` can draw, as
-   * a scene waits for its shaders. A mark whose dataset no longer fits it draws nothing. It is
-   * listed in `failures`, and the next frame emits an `error` event.
+   * a scene waits for its shaders. A plot's traces then show what they did until the new source's
+   * draw whole. A mark whose dataset no longer fits it draws nothing. It is listed in `failures`,
+   * and the next frame emits an `error` event.
    */
   get sources(): readonly Source[] {
     return this.#sources;
@@ -282,11 +284,10 @@ export class View extends Handle {
    * which then frames at them. Use {@link View.fly} to ease. A camera of the wrong kind for the
    * space, such as a plot camera on a map, is ignored.
    *
-   * Camera moves stay within the camera's zoom and pan limits. On the earth, the space sets the
-   * limits inside the insets, as `Earth` describes. A fit narrows them as far as the scene's
-   * `controls.reach` says: unless it says otherwise, to 3 zoom levels out from the box the fit
-   * framed, with the center near that box. When a resize, new insets, or a new space moves the
-   * camera back within its limits, a `camera` event reports it.
+   * The camera goes where it is set. Its zoom and pan limits bind only gestures, which slow into
+   * them. On the earth, the space sets the limits inside the insets, as `Earth` describes. A fit
+   * narrows them as far as the scene's `controls.reach` says: unless it says otherwise, to 3 zoom
+   * levels out from the box the fit framed, with the center near that box.
    */
   get camera(): Camera {
     return JSON.parse(view(this).camera) as Camera;
@@ -434,8 +435,8 @@ export class View extends Handle {
   /**
    * Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
    * replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
-   * moves at once. The camera stays within its limits, as {@link View.camera} describes. A camera
-   * of the wrong kind for the space is ignored.
+   * moves at once. Like {@link View.camera}, it goes where it is told. A camera of the wrong kind
+   * for the space is ignored.
    */
   fly(camera: Partial<Camera>, seconds?: number): void {
     view(this).fly(JSON.stringify(camera), seconds);

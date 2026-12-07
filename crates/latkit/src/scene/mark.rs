@@ -462,8 +462,6 @@ pub(crate) struct Drawing {
     pub(crate) values: Values,
     /// The program column a line traces, or `NONE`.
     pub(crate) trace: u32,
-    /// The scale and offset a trace draws its field's values at: `value × scale + offset`.
-    pub(crate) scale: [f64; 2],
     /// What a line on a plot fills to: the program column of a sampled field (`NONE` for none), or
     /// a value.
     pub(crate) fill: u32,
@@ -488,7 +486,6 @@ impl Drawing {
             stroke_markers: Vec::new(),
             values: Values::default(),
             trace: wgsl::NONE,
-            scale: [1.0, 0.0],
             fill: wgsl::NONE,
             fill_value: None,
             geometry: wgsl::NONE,
@@ -706,6 +703,11 @@ impl Mark {
         if let Some(glow) = self.active_glow() {
             f(&glow.opacity);
         }
+        if let Mark::Lines(lines) = self
+            && let Some(terms) = lines.trace.as_ref().and_then(super::lines::Trace::terms)
+        {
+            terms.iter().for_each(&mut *f);
+        }
         style.color.iter().chain([&style.visible]).chain(&style.priority).for_each(&mut *f);
         if let Some(label) = &style.label {
             let offset = label.offset.iter().flatten().map(|size| &size.expr);
@@ -809,7 +811,7 @@ fn compile_blend(blend: &[Expr; 2], c: &mut Compiler<'_>, drawing: &mut Drawing)
 }
 
 /// The next row word after the mark's others.
-fn extra_word(drawing: &mut Drawing) -> u32 {
+pub(super) fn extra_word(drawing: &mut Drawing) -> u32 {
     drawing.extras += 1;
     drawing.kind.stride() + drawing.extras - 1
 }
@@ -962,7 +964,7 @@ fn compile_label(label: &Label, c: &mut Compiler<'_>, context: Context<'_>, draw
     });
     let text = |c: &mut Compiler<'_>| {
         if number.is_some() {
-            c.number("text", &label.text, code)?;
+            c.number("text", &label.text, code, true)?;
             return Ok(wgsl::NONE);
         }
         c.text("text", &label.text, code)

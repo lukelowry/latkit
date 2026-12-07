@@ -242,6 +242,15 @@ impl Shown {
         self.shape = std::mem::take(&mut before.shape);
     }
 
+    /// Takes over the slate `before` drew on, as the trace that replaces it on a plot, and shows
+    /// it until its own rows draw whole (see `view/slate.rs`).
+    pub(crate) fn take_slate(&mut self, before: &mut Shown) {
+        self.slate = before.slate.take();
+        if let Some(slate) = &mut self.slate {
+            slate.pass();
+        }
+    }
+
     /// Begins a transition from the mark's current state, with rows moved as `moved` says, if they
     /// moved. `changed` lists the row blocks whose rows changed values, when only those did: the
     /// transition then eases those blocks, and the channels that read the change evaluate there

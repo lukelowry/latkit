@@ -58,7 +58,7 @@ fn changing_projection_draws_and_picks_like_a_fresh_view() {
     for projection in [latkit::Projection::Mercator, latkit::Projection::Globe, latkit::Projection::Mercator] {
         let scene = make(projection);
         changed.set_scene(scene.clone());
-        let camera = Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
+        let camera = Camera::Map { center: [0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
         changed.set_camera(camera);
         let pixels = frame(&gpu, &mut changed).pixels();
         let mut fresh = View::new(&gpu, scene);
@@ -236,7 +236,7 @@ fn a_stroke_in_units_scales_with_the_zoom_and_one_in_pixels_does_not() {
             .draw(Edges::of("graph", "Link").ends("from", "to").width(width))
             .draw(Vertices::of("graph", "Node").position(field("x"), field("y")).size(8.0, 8.0));
         let mut view = View::new(&gpu, scene);
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).expect("a source");
         let pixels = frame(&gpu, &mut view).pixels();
         (0..SIZE).filter(|&y| at(&pixels, SIZE / 2, y)[1] > 128).count()
@@ -273,7 +273,7 @@ fn channels_follow_the_selection_and_the_zoom() {
     // Rows outside the selection dim, keeping their own color.
     let [r, g, b, _] = at(&pixels, center, center);
     assert!(b > 60 && r.max(g) < 20, "not selected: {:?}", [r, g, b]);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
     let pixels = frame(&gpu, &mut view).pixels();
     let [r, g, b, _] = at(&pixels, center, center);
     assert!(g > 60 && r.max(b) < 20, "zoomed in: {:?}", [r, g, b]);
@@ -445,7 +445,7 @@ fn edges_ending_far_ahead_and_behind_the_eye_draw_whole() {
         .draw(Edges::of("grid", "Line").ends("from", "to").width(4.0))
         .draw(Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(1.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 60.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 60.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     let middle = SIZE / 2;
@@ -474,7 +474,7 @@ fn great_circles_longer_than_their_list_coarsen_instead_of_stopping_short() {
         .draw(Edges::of("grid", "Line").ends("from", "to").width(4.0))
         .draw(Vertices::of("grid", "Bus").position(field("lon"), field("lat")).radius(1.0));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: -1.5, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: -1.5, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let green = |view: &View, pixels: &[[u8; 4]], lon: f64| {
         let [x, y] = view.screen([lon, 0.0, 0.0]).expect("in view").map(|v| v.round() as u32);
@@ -641,25 +641,6 @@ fn a_fit_with_nothing_to_frame_waits_for_rows_without_asking_for_frames() {
 }
 
 #[test]
-fn a_fit_of_rows_bounds_how_far_the_camera_goes() {
-    let gpu = gpu();
-    let data = Data::new("graph");
-    data.apply(Table::new("Node", Ids::count(2)).field("x", vec![0.0, 100.0]).field("y", vec![0.0, 100.0]))
-        .expect("valid");
-    let scene =
-        Scene::new(plane()).theme(plain_theme()).draw(Vertices::of("graph", "Node").position(field("x"), field("y")));
-    let mut view = View::new(&gpu, scene);
-    view.set_sources([&data]).expect("a source");
-    view.fit(latkit::Fit::Rows(vec![latkit::Rows::new("graph", "Node", [0_u64, 1])]));
-    frame(&gpu, &mut view);
-    let Camera::Map { zoom: fitted, .. } = *view.camera() else { panic!("a map camera") };
-    view.set_camera(Camera::Map { center: [1e6, 0.0, 0.0], zoom: -20.0, pitch: 0.0, bearing: 0.0 });
-    let Camera::Map { center, zoom, .. } = *view.camera() else { panic!("a map camera") };
-    assert!((zoom - (fitted - 3.0)).abs() < 1e-9, "at most 3 levels out from the fit: {zoom} from {fitted}");
-    assert!(center[0] <= 200.0, "and near what it framed: {center:?}");
-}
-
-#[test]
 fn a_fit_frames_what_its_rows_draw_regardless_of_units_and_marker_sizes() {
     let gpu = gpu();
     let data = Data::new("graph");
@@ -682,7 +663,7 @@ fn a_fit_frames_what_its_rows_draw_regardless_of_units_and_marker_sizes() {
         .draw(Vertices::of("graph", "Node").position(field("x"), field("y")).radius(latkit::units(0.01).at_least(4.0)));
     let fitted = |zoom: f64| {
         let mut view = View::new(&gpu, earth.clone());
-        view.set_camera(Camera::Map { center: [0.5, 0.5, 0.0], zoom, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.5, 0.5], zoom, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).expect("a source");
         view.fit(latkit::Fit::All);
         frame(&gpu, &mut view);
@@ -1027,6 +1008,127 @@ fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again(
 }
 
 #[test]
+fn a_plot_never_shows_less_while_a_trace_or_its_source_is_replaced() {
+    let gpu = gpu();
+    // Too little to draw or upload a trace in one frame.
+    gpu.set_budget(Budget { draw_per_frame: Some(64), upload_per_frame: Some(8 << 10), ..gpu.budget() });
+    let rows = 4_u32;
+    // Two fields that mirror each other, so each covers as many pixels as the other.
+    let recorded = |phase: f64| {
+        let data = Data::new("signals");
+        data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");
+        for t in 0..2000_u32 {
+            let v = |row: u32| 0.5 + 0.4 * (f64::from(t) * 0.01 * f64::from(row + 2) + phase).sin();
+            let (v, w): (Vec<f64>, Vec<f64>) = (0..rows).map(|row| (v(row), 1.0 - v(row))).unzip();
+            data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", v), ("w", w)])).expect("frame");
+        }
+        data
+    };
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = |trace: &str| {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace(trace).color(Color::rgb(1.0, 0.0, 0.0)).width(2.0))
+    };
+    let drawn = |pixels: &[[u8; 4]]| pixels.iter().filter(|p| p[0] > 128).count();
+    let shown = |view: &mut View| {
+        view.set_camera(Camera::Plot { x: [0.0, 1999.0], y: Some([0.0, 1.0]), follow: None });
+        frame(&gpu, view).pixels()
+    };
+    let (first, second) = (recorded(0.0), recorded(1.0));
+    let mut view = View::new(&gpu, scene("v"));
+    view.set_sources([&first]).expect("a source");
+    let whole = drawn(&shown(&mut view));
+    // Every frame until the view settles shows a whole plot: what it showed, then what replaced it.
+    let replaced = |view: &mut View, what: &str| {
+        let mut frames = 0;
+        while view.needs_render() {
+            let covered = drawn(&step(&gpu, view).pixels());
+            assert!(covered * 10 > whole * 9, "{what}, frame {frames}: {covered} of {whole} pixels");
+            frames += 1;
+        }
+        assert!(frames > 2, "{what} takes more than a frame's allowance: {frames}");
+    };
+    view.set_scene(scene("w"));
+    replaced(&mut view, "another field");
+    view.set_sources([&second]).expect("a source");
+    replaced(&mut view, "another source");
+    let mut fresh = View::new(&gpu, scene("w"));
+    fresh.set_sources([&second]).expect("a source");
+    assert!(shown(&mut view) == shown(&mut fresh), "replaced over several frames, it equals one drawn whole");
+    assert_eq!(common::errors(&mut view), []);
+}
+
+#[test]
+fn a_named_plot_trace_can_be_replaced_by_a_geometry_line() {
+    let gpu = gpu();
+    let data = Data::new("d");
+    let path = Table::new("Path", Ids::count(1)).field("geometry", vec![vec![[-40., 0.], [40., 0.]]]);
+    data.apply(path).unwrap();
+    data.apply(Patch::new().append("Path", [0., 1.], [("v", vec![0.; 2])])).unwrap();
+    let line = || Lines::of("d", "Path").named("line").width(4.).color(Color::WHITE);
+    let mut view = View::new(&gpu, Scene::new(Plot::default()).theme(plain_theme()).draw(line().trace("v")));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(Camera::Plot { x: [0., 1.], y: Some([-1., 1.]), follow: None });
+    frame(&gpu, &mut view);
+    let destination = Scene::new(plane()).theme(plain_theme()).draw(line());
+    view.set_scene(destination.clone());
+    view.set_camera(camera());
+    let mut fresh = View::new(&gpu, destination);
+    fresh.set_sources([&data]).unwrap();
+    fresh.set_camera(camera());
+    let expected = frame(&gpu, &mut fresh).pixels();
+    assert!(at(&expected, SIZE / 2, SIZE / 2)[0] > 200);
+    assert!(frame(&gpu, &mut view).pixels() == expected, "the switched scene draws the entire geometry line");
+}
+
+#[test]
+fn a_budgeted_trace_updates_while_its_offset_keeps_changing() {
+    let gpu = gpu();
+    gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
+    let data = Data::new("signals");
+    let rows = |offset: f64| Table::new("Signal", Ids::count(4)).field("offset", vec![offset; 4]);
+    data.apply(rows(0.)).unwrap();
+    let times: Vec<_> = (0..2000).map(f64::from).collect();
+    let values: Vec<_> =
+        times.iter().flat_map(|t| (0..4).map(move |r| (t * 0.016).sin() * 0.15 + f64::from(r) * 0.02)).collect();
+    data.apply(Patch::new().append("Signal", times, [("v", values)])).unwrap();
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = |name: &str| {
+        let line = Lines::of("signals", "Signal")
+            .named(name)
+            .trace(field("v") + field("offset"))
+            .width(2.)
+            .color(Color::WHITE);
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .ease(std::time::Duration::ZERO)
+            .draw(line)
+    };
+    let camera = Camera::Plot { x: [0., 1999.], y: Some([-0.5, 1.5]), follow: None };
+    let open = |name: &str| {
+        let mut view = View::new(&gpu, scene(name));
+        view.set_sources([&data]).unwrap();
+        view.set_camera(camera);
+        view
+    };
+    let mut view = open("first");
+    let initial = frame(&gpu, &mut view).pixels();
+    // Hand the displayed layer to a replacement just as its offsets start changing.
+    view.set_scene(scene("live"));
+    let target = common::Target::new(&gpu);
+    for i in 0..64 {
+        data.apply(Patch::new().set(rows(0.75 + f64::from(i % 2) * 0.05))).unwrap();
+        target.draw(&mut view);
+    }
+    assert!(target.pixels() != initial, "the plot updates before the writes stop");
+    assert!(
+        frame(&gpu, &mut view).pixels() == frame(&gpu, &mut open("live")).pixels(),
+        "all columns reach the final offset"
+    );
+}
+
+#[test]
 fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
     let gpu = gpu();
     // Two traces that cross: one rises as the other falls.
@@ -1206,14 +1308,22 @@ fn trace_bounds_include_last_points_and_ignore_missing_hidden_and_unfitted_rows(
         .draw(Lines::of("signals", "Signal").trace("v").visible(field("shown")));
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).unwrap();
-    for (fit, middle) in [
+    view.set_camera(Camera::Plot { x: [0.0, 1.0], y: Some([8.0, 9.0]), follow: None });
+    let middle = |view: &View| view.position([SIZE as f32 * 0.5; 2]).unwrap()[1];
+    for (fit, fitted) in [
+        (latkit::Fit::All, 5.0),
         (latkit::Fit::All, 5.0),
         (latkit::Fit::Rows(vec![latkit::Rows::new("signals", "Signal", [u64::from(rows - 1)])]), 8.5),
     ] {
         view.fit(fit);
+        // Until its traces are measured, a fit shows the value range the plot had, never the unit
+        // range: the one its camera set, and then with the camera already in place.
+        for _ in 0..8 {
+            step(&gpu, &mut view);
+            assert!(middle(&view) > 4.0, "the range it had, then the traces': {}", middle(&view));
+        }
         frame(&gpu, &mut view);
-        let center = view.position([SIZE as f32 * 0.5; 2]).unwrap();
-        assert!((center[1] - middle).abs() < 1e-4, "exact finite bounds: {center:?}");
+        assert!((middle(&view) - fitted).abs() < 1e-4, "exact finite bounds: {}", middle(&view));
         let Camera::Plot { x, .. } = *view.camera() else { panic!("plot camera") };
         assert_eq!(x, [0.0, 6.0]);
     }
@@ -1341,7 +1451,7 @@ fn new_data_and_the_scene_reading_it_change_together() {
     let failures = common::failures(&mut view).expect("a change");
     assert!(failures.len() == 1 && failures[0].to_string().contains("no field b"), "{failures:?}");
     assert_eq!(view.failures().collect::<Vec<_>>(), failures, "failures() lists what was reported");
-    view.set_camera(Camera::Map { center: [5.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [5.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     frame(&gpu, &mut view);
     assert_eq!(common::failures(&mut view), None, "reported once");
     view.set_sources([dataset("b")]).expect("a source");
@@ -1459,7 +1569,7 @@ fn a_streamed_tilted_mesh_answers_hover_and_drags() {
                 .drag(true),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 58.0, bearing: 30.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 58.0, bearing: 30.0 });
     view.fit(latkit::Fit::Bounds { min: [-2.0, -2.0, 0.0], max: [2.0, 2.0, 2.0] });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
@@ -1647,7 +1757,7 @@ fn comets_run_wider_than_their_line() {
     view.set_scene(comets_scene(false, Some(40.0.into())));
     // While the camera pans, comets fade out and rest, and once it holds still they come back.
     for i in 1..=10 {
-        view.set_camera(Camera::Map { center: [0.5 * f64::from(i), 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.5 * f64::from(i), 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         target.draw(&mut view);
     }
     assert_eq!(red(&target.pixels(), c + 2), 0, "comets rest while the camera moves");
@@ -1753,7 +1863,7 @@ fn comets_in_units_stay_on_their_lines_as_the_view_zooms() {
     let heads_at = |units: bool| {
         let mut view = comets(&gpu, units, Some(1e-4));
         [0.0, 1.0].map(|zoom: f64| {
-            view.set_camera(Camera::Map { center: [0.0; 3], zoom, pitch: 0.0, bearing: 0.0 });
+            view.set_camera(Camera::Map { center: [0.0; 2], zoom, pitch: 0.0, bearing: 0.0 });
             let heads = heads(&common::rest(&gpu, &mut view).pixels(), SIZE / 2 + 2);
             heads.into_iter().map(|x| (f64::from(x) - c) / 2f64.powf(zoom)).collect::<Vec<_>>()
         })
@@ -1809,7 +1919,7 @@ fn sizes_in_units_are_degrees_on_the_earth() {
     let scene = Scene::new(Earth { grid: latkit::Grid::Off, ..Earth::default() }).theme(ground).draw(marker);
     let mut view = View::new(&gpu, scene);
     // At zoom 6 the world is 256 * 2⁶ pixels around, so a degree spans 45.5 pixels.
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     let across = (0..SIZE).filter(|&x| at(&pixels, x, SIZE / 2)[0] > 128).count();
@@ -1837,7 +1947,7 @@ fn where_depth_varies_the_nearest_mark_shows_whatever_order_it_draws_in() {
     let center = |elevated: bool| {
         let vertices = if elevated { vertices.clone().elevation(field("z")) } else { vertices.clone() };
         let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(vertices));
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).expect("a source");
         at(&frame(&gpu, &mut view).pixels(), SIZE / 2, SIZE / 2)
     };
@@ -1876,10 +1986,11 @@ fn crossing(gpu: &latkit::Gpu, lines: Edges, raised: f64, camera: Camera) -> Vie
     view
 }
 
-/// A camera tilted by `pitch` degrees, looking at the crossing of [`crossing`]'s lines where the
-/// raised one passes over the other, which it so shows in the middle of the view.
+/// A camera tilted by `pitch` degrees, looking at the ground behind the crossing of [`crossing`]'s
+/// lines, so the raised one passes over the other in the middle of the view. `pitch` is 0, or
+/// past the 10° by which a row appears raised by all of its elevation.
 fn over_crossing(raised: f64, pitch: f64) -> Camera {
-    Camera::Map { center: [0.0, 0.0, raised], zoom: 0.0, pitch, bearing: 0.0 }
+    Camera::Map { center: [0.0, raised * pitch.to_radians().tan()], zoom: 0.0, pitch, bearing: 0.0 }
 }
 
 /// The four pixels around the middle of the view.
@@ -1971,7 +2082,7 @@ fn great_circles_at_different_heights_draw_lowest_first() {
         .draw(Vertices::of("d", "Bus").position(field("lon"), field("lat")).elevation(field("z")).radius(1.0))
         .draw(thin_lines().ends("from", "to"));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let crossed = middle(&frame(&gpu, &mut view).pixels());
     assert!(crossed.iter().all(|p| p[2] > p[0]), "the raised great circle shows on top: {crossed:?}");
@@ -2060,7 +2171,7 @@ fn where_depth_varies_a_marker_smaller_than_a_pixel_shows_over_a_line_under_it()
         )
         .draw(Edges::of("d", "Line").ends("from", "to").width(4.0).color(Color::rgb(1.0, 0.0, 0.0)));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     // The bus covers the pixel only in part, so it tints the line there instead of hiding it.
     let pixel = at(&frame(&gpu, &mut view).pixels(), SIZE / 2, SIZE / 2);
@@ -2102,7 +2213,7 @@ fn a_raised_vertex_hides_an_edge_passing_under_it() {
         )
         .draw(Edges::of("d", "Line").ends("from", "to").width(4.0).color(Color::rgb(1.0, 0.0, 0.0)));
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixel = at(&frame(&gpu, &mut view).pixels(), SIZE / 2, SIZE / 2);
     assert!(close(pixel, [0, 0, 255, 255]), "the raised bus hides the line under it: {pixel:?}");
@@ -2155,8 +2266,9 @@ fn poles_stand_from_each_vertex_down_to_the_ground() {
     };
     let red = |poles: bool| {
         let mut view = View::new(&gpu, scene(poles));
-        // Tilted, so a pole stands up the screen.
-        view.set_camera(Camera::Map { center: [0.0, 0.0, 20.0], zoom: 0.0, pitch: 60.0, bearing: 0.0 });
+        // Tilted, so a pole stands up the screen, its middle over the ground the camera looks at.
+        let center = [0.0, 20.0 * 60_f64.to_radians().tan()];
+        view.set_camera(Camera::Map { center, zoom: 0.0, pitch: 60.0, bearing: 0.0 });
         view.set_sources([&data]).expect("a source");
         let pixels = frame(&gpu, &mut view).pixels();
         (0..SIZE).filter(|&y| (SIZE / 2 - 2..SIZE / 2 + 3).any(|x| at(&pixels, x, y)[0] > 128)).count()

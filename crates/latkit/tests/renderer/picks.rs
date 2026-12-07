@@ -104,7 +104,7 @@ fn a_hit_reports_the_row_and_position_from_its_frame() {
         Table::new("Node", vec![3_u64, 2, 1]).field("x", vec![-40.0, 10.0, 0.0]).field("y", vec![30.0, 0.0, 0.0]);
     data.apply(Patch::new().replace(reordered)).expect("valid");
     view.set_sources([&data]).expect("a source");
-    view.set_camera(Camera::Map { center: [500.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [500.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     let hits = answer(&gpu, &mut view, pending);
     let first = hits.first().expect("a hit");
     assert_eq!(first.row, latkit::Row::new("graph", "Node", 1_u64), "{hits:?}");
@@ -203,7 +203,7 @@ fn a_bent_parallel_edges_pick_and_anchor_use_its_unjoined_centerline() {
     let make = |zoom| {
         let mut view = View::new(&gpu, scene.clone());
         view.set_sources([&data]).unwrap();
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom, pitch: 0.0, bearing: 0.0 });
         view
     };
     let (mut near, mut far) = (make(0.0), make(-1.0));
@@ -307,6 +307,105 @@ fn picking_a_trace_returns_its_sample() {
     let sample = hits.first().and_then(|h| h.sample).expect("a sample");
     assert_eq!(sample.frame, 7);
     assert!((sample.at - 7.0).abs() < 1e-9 && (sample.value - 0.7).abs() < 1e-6, "{sample:?}");
+}
+
+#[test]
+fn a_trace_draws_each_row_at_its_own_scale_and_offset() {
+    let gpu = gpu();
+    let data = Data::new("signals");
+    let rows = |base: f64| Table::new("Signal", Ids::count(2)).field("base", vec![base, 20.0]);
+    data.apply(rows(0.0).field("gain", vec![1.0, -1.0]).field("tint", vec![0.0, 1.0])).expect("valid");
+    for t in 0..=10 {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t); 2])])).expect("frame");
+    }
+    // Both rows hold the same frames. The first draws them as they are, from 0 up to 10, and the
+    // second their change from 20, turned over: from 20 down to 10. The scene eases their colors.
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let tint = field("tint").colormap(latkit::Colormap::GRAYS).domain(0.0..=1.0);
+    let scene = |trace: latkit::Expr| {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace(trace).width(3.0).color(tint.clone()))
+    };
+    let mut view = View::new(&gpu, scene((field("v") - field("base")) * field("gain")));
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: None, follow: None });
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    // The value range shown: the values at the bottom and top of where marks draw.
+    let shown = |view: &View| {
+        let [x, y, w, h] = view.area();
+        [y + h, y].map(|y| view.position([x + 0.5 * w, y]).expect("a position")[1])
+    };
+    let [lo, hi] = shown(&view);
+    assert!(lo < 0.0 && lo > -6.0 && hi > 20.0 && hi < 26.0, "fits both: {lo}..{hi}");
+    let drawn = |view: &mut View, value: f64| {
+        let at = view.screen([7.0, value, 0.0]).expect("on the plot");
+        let pending = view.pick(at, 4.0);
+        let hits = answer(&gpu, view, pending);
+        hits.first().map(|hit| (hit.row.id.clone(), hit.sample.expect("a sample")))
+    };
+    for (row, value) in [(0_u64, 7.0), (1, 13.0)] {
+        let (id, sample) = drawn(&mut view, value).expect("a row drawn there");
+        assert_eq!((id, sample.frame), (row.into(), 7));
+        assert!((sample.value - value).abs() < 1e-6, "the value drawn: {sample:?}");
+    }
+    // Another offset moves the first row's trace by five, though it holds the frames it did.
+    data.apply(Patch::new().set(rows(-5.0))).expect("valid");
+    frame(&gpu, &mut view);
+    assert_eq!(drawn(&mut view, 7.0), None, "nothing where it drew");
+    let (id, sample) = drawn(&mut view, 12.0).expect("the row, five higher");
+    assert!(id == 0_u64.into() && (sample.value - 12.0).abs() < 1e-6, "{id:?} {sample:?}");
+    // A scale and an offset change at once, as samples do, and the value range with them: for an
+    // offset that takes the trace out of it while its color eases, and for a scene that scales
+    // each row another way.
+    data.apply(Patch::new().set(rows(-100.0).field("tint", vec![1.0, 0.0]))).expect("valid");
+    frame(&gpu, &mut view);
+    let [lo, hi] = shown(&view);
+    assert!(lo < 10.0 && hi > 110.0 && hi < 130.0, "fits both: {lo}..{hi}");
+    view.set_scene(scene(field("v") * field("gain")));
+    frame(&gpu, &mut view);
+    let [lo, hi] = shown(&view);
+    assert!(lo < -10.0 && lo > -13.0 && hi > 10.0 && hi < 13.0, "fits both: {lo}..{hi}");
+
+    data.apply(Patch::new().set(rows(0.0).field("gain", vec![f64::NAN, 2.0]))).expect("valid");
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([-1.0, 1.0]), follow: None });
+    let zero = field("v") * 0.0;
+    for trace in [zero.clone() * field("gain"), zero / field("gain")] {
+        view.set_scene(scene(trace));
+        frame(&gpu, &mut view);
+        let at = view.screen([7.0, 0.0, 0.0]).expect("on the plot");
+        let pending = view.pick(at, 4.0);
+        let hits = answer(&gpu, &mut view, pending);
+        assert_eq!(hits.len(), 1, "only the row with a gain draws at zero");
+        assert_eq!(hits[0].row.id, 1_u64.into());
+    }
+}
+
+#[test]
+fn a_trace_hit_uses_the_drawn_match_join_and_view_state() {
+    let gpu = gpu();
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1)).field("name", vec!["alpha".to_owned()])).unwrap();
+    data.apply(Patch::new().append("Signal", [0., 1., 2.], [("v", vec![1.; 3])])).unwrap();
+    let calibration = Data::new("calibration");
+    calibration.apply(Table::new("Signal", Ids::count(1)).field("offset", vec![5.])).unwrap();
+    let offset = latkit::when(field("name").contains("alpha"))
+        .then(field("offset").from_table("calibration", "Signal"))
+        .otherwise(0.);
+    let zoom = latkit::when(latkit::zoom().gt(-1000.)).then(1.).otherwise(2.);
+    let trace = Lines::of("signals", "Signal").trace(field("v") + offset + zoom).width(4.);
+    let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(trace);
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [0., 2.], y: Some([0., 10.]), follow: None });
+    view.set_sources([&data]).unwrap();
+    frame(&gpu, &mut view);
+    view.set_sources([&data, &calibration]).unwrap();
+    frame(&gpu, &mut view);
+    let point = view.screen([1., 7., 0.]).unwrap();
+    let pending = view.pick(point, 2.);
+    let hits = answer(&gpu, &mut view, pending);
+    let sample = hits.first().and_then(|h| h.sample).expect("a hit on the transformed trace");
+    assert_eq!((sample.frame, sample.at, sample.value), (1, 1., 7.));
 }
 
 #[test]

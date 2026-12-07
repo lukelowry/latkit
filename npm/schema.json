@@ -139,7 +139,7 @@
           "description": "Whether air glows around the globe, in the theme's `earth.atmosphere` color, brighter on the\nday side. Defaults to `false`."
         }
       },
-      "description": "The earth: positions are longitude and latitude in degrees. The ground uses the theme's `earth`\ncolors.\n\nA flat map shows the world once. Its ground ends at the antimeridian and at Web Mercator's\nlatitude limit. The camera zooms out until the whole world fits the view, and pans until the\nworld's edges meet the view's edges. On a globe, longitude wraps, and the camera zooms out until\nthe globe spans a third of the view's shorter side."
+      "description": "The earth: positions are longitude and latitude in degrees. The ground uses the theme's `earth`\ncolors.\n\nA flat map shows the world once. Its ground ends at the antimeridian and at Web Mercator's\nlatitude limit, and the background shows past it. The camera's center stays on the world, so\nthe world's edge can come as far as the middle of the view. On a globe, longitude wraps.\nGestures zoom out until the world, or the globe, spans a third of the view's shorter side."
     },
     "Projection": {
       "oneOf": [
@@ -3188,7 +3188,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a number and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`. Required on a plot, and allowed only there. A field with no frames\nyet draws nothing until its first frame arrives.",
+              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives.",
               "tsType": "string | ExprInput"
             },
             "interpolation": {
@@ -3257,7 +3257,7 @@
       "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
     },
     "Trace": {
-      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a number and adds one.",
+      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
       "anyOf": [
         {
           "type": "string"
@@ -3474,7 +3474,7 @@
           "type": "object",
           "properties": {
             "gestures": {
-              "description": "What each input does, as in `{ \"shift+primary\": \"box\", \"wheel\": \"pan\" }`. Each key names an\ninput after any modifier keys held with it (`shift+`, `control+`, `alt+`, `meta+`), and each\nvalue is the [`Action`](crate::Action) it takes. Each key given replaces its default, and `none` turns the\ninput off. An input held with modifier keys no key names takes the action of the input alone.\n\nThe inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as\n`primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about\neach other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,\n`scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a\ntwist can `turn`, and a slide can `pan` or `tilt`.\n\nDefaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and\n`pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a\ndraggable mark drags the row, unless the input turns, tilts, or draws a box.",
+              "description": "What each input does, as in `{ \"shift+primary\": \"box\", \"wheel\": \"pan\" }`. Each key names an\ninput after any modifier keys held with it (`shift+`, `control+`, `alt+`, `meta+`), and each\nvalue is the [`Action`](crate::Action) it takes. Each key given replaces its default, and `none` turns the\ninput off. An input held with modifier keys no key names takes the action of the input alone.\n\nThe inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as\n`primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about\neach other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,\n`scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a\ntwist can `turn`, and a slide can `pan` or `tilt`.\n\nDefaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and\n`pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a\ndraggable mark drags the row, unless the input turns, tilts, or draws a box.\n\nEvery camera move is about the ground under the pointer, or between two fingers: a pan\ntakes it along, and a turn, a tilt, and a zoom leave it where it is. A released drag or\npinch coasts, and a finger left down after a pinch pans on. A browser sends a trackpad\npinch as the wheel with Control held, which then zooms as far as the fingers spread.",
               "$ref": "#/$defs/Gestures"
             },
             "keyboard": {
@@ -3513,7 +3513,7 @@
               "format": "float"
             },
             "reach": {
-              "description": "How far the camera may go from what fits have framed. Defaults to `fit`.",
+              "description": "How far gestures take the camera from what fits have framed. Defaults to `fit`.",
               "$ref": "#/$defs/Reach"
             }
           },
@@ -3643,7 +3643,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "How far a map camera may go from the box fits have framed: a preset (`\"fit\"` or `\"space\"`), or\noptions that change `fit`. `fit` keeps the camera near that box, and `space` sets no limit of\nits own. The space's limits always hold, as [`Earth`](crate::Earth) describes, and a zoom never\npasses level 24.\n\nThe box is what the last fit to everything framed, grown by any rows fitted since."
+      "description": "How far gestures take a map camera from the box fits have framed: a preset (`\"fit\"` or\n`\"space\"`), or options that change `fit`. `fit` keeps the camera near that box, and `space`\nsets no limit of its own. The space's limits always hold, as [`Earth`](crate::Earth) describes,\nand a zoom never passes level 24.\n\nA gesture slows into a limit and never passes it. The limits bind only gestures: a camera that\nis set, flown, or fitted goes where it is told, and a gesture then only brings it back.\n\nThe box is what the last fit to everything framed, grown by any rows fitted since."
     },
     "Title": {
       "anyOf": [
@@ -4304,32 +4304,19 @@
           "additionalProperties": false,
           "properties": {
             "center": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "number",
-                    "format": "double"
-                  },
-                  "minItems": 2,
-                  "maxItems": 2
-                },
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "number",
-                    "format": "double"
-                  },
-                  "minItems": 3,
-                  "maxItems": 3
-                }
-              ],
-              "description": "On the earth, longitude, latitude, and elevation, all in degrees (a degree of elevation is\na degree of arc, about 111 km). On a plane, x, y, and elevation. In JSON,\n`[x, y]` is shorthand for elevation 0."
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "The point on the ground in the middle of the view: longitude and latitude in degrees on\nthe earth, x and y on a plane."
             },
             "zoom": {
               "type": "number",
               "format": "double",
-              "description": "The web mercator zoom level on the earth. Elsewhere, log₂ of CSS pixels per unit."
+              "description": "How large the ground at the center draws: the web mercator zoom level on the earth, and\nelsewhere log₂ of CSS pixels per unit."
             },
             "pitch": {
               "type": "number",
@@ -4348,7 +4335,7 @@
             "pitch",
             "bearing"
           ],
-          "description": "A camera over the earth or a plane: the point it looks at and turns about, its zoom, its\ntilt, and its rotation."
+          "description": "A camera over the earth or a plane: the point on the ground it looks at and turns about, its\nzoom, its tilt, and its rotation."
         },
         {
           "type": "object",
@@ -5413,32 +5400,19 @@
           "additionalProperties": false,
           "properties": {
             "center": {
-              "anyOf": [
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "number",
-                    "format": "double"
-                  },
-                  "minItems": 2,
-                  "maxItems": 2
-                },
-                {
-                  "type": "array",
-                  "items": {
-                    "type": "number",
-                    "format": "double"
-                  },
-                  "minItems": 3,
-                  "maxItems": 3
-                }
-              ],
-              "description": "On the earth, longitude, latitude, and elevation, all in degrees (a degree of elevation is\na degree of arc, about 111 km). On a plane, x, y, and elevation. In JSON,\n`[x, y]` is shorthand for elevation 0."
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "The point on the ground in the middle of the view: longitude and latitude in degrees on\nthe earth, x and y on a plane."
             },
             "zoom": {
               "type": "number",
               "format": "double",
-              "description": "The web mercator zoom level on the earth. Elsewhere, log₂ of CSS pixels per unit."
+              "description": "How large the ground at the center draws: the web mercator zoom level on the earth, and\nelsewhere log₂ of CSS pixels per unit."
             },
             "pitch": {
               "type": "number",
@@ -5457,7 +5431,7 @@
             "pitch",
             "bearing"
           ],
-          "description": "A camera over the earth or a plane: the point it looks at and turns about, its zoom, its\ntilt, and its rotation."
+          "description": "A camera over the earth or a plane: the point on the ground it looks at and turns about, its\nzoom, its tilt, and its rotation."
         },
         {
           "type": "object",

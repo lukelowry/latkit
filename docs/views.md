@@ -41,9 +41,13 @@ view.orbit = 6; // degrees a second
 view.on('area', ([x, y, width, height]) => place(timeline, x, width)); // where marks draw
 ```
 
-On a flat map, you can pan to the edge of the world and zoom out until the whole map fits.
-A globe zooms out until it fills a third of the view. After a fit, the camera can zoom out
-three more levels and pan one fitted width or height. Change these limits with
+A camera's center is a point on the ground. Gestures move the camera about the ground under
+the pointer: a drag takes it along, and a turn or a zoom leaves it where it is.
+
+On a flat map, gestures pan until the world's edge reaches the middle of the view. On the
+earth they zoom out until the world, or the globe, spans a third of the view. After a fit,
+they zoom out three more levels and pan one fitted width or height. A gesture slows into
+these limits. `view.camera` and `view.fly` go where they are told. Change the limits with
 `controls.reach`. For example, `{ reach: { zoomIn: 8 } }` limits zooming in to eight levels,
 and `{ reach: 'space' }` uses only the limits of the space.
 

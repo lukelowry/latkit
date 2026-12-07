@@ -201,7 +201,8 @@ and fetch the archived spans they need from the recording's directory.
 `class TileWriter`
 
 Records a feed of numbered batches of appends to a dataset's sampled fields. A field joins the
-recording with its first append. Its [`TileWriter.source()`](#tilewriter-source) draws every batch as it arrives.
+recording with its first append, or with the end of a history the store holds the rest of. Its
+[`TileWriter.source()`](#tilewriter-source) draws every batch as it arrives.
 In the background, each span of entries the batches complete is written to the store and
 published, which frees its memory: views fetch it again when they need it. Readers elsewhere
 follow the same feed with [`Tiles.live()`](#tiles-live). [`TileWriter.finish()`](#tilewriter-finish) leaves a time-tile
@@ -251,7 +252,10 @@ writer.destroy();
 {#tilewriter-append .member}
 **`append`**`(patch:` [`Patch`](#patch) `| Uint8Array): Promise<`[`LiveCursor`](#livecursor)`>` [¶](#tilewriter-append){.headerlink}
 : Appends the next batch: appends of every row of sampled fields, at coordinates that do not
-  decrease. A field joins the recording with its first append. Await each before the next.
+  decrease. A field joins the recording with its first append. A batch may instead give a
+  field [`Patch.frames()`](#patch-frames), recorded or not: the end of its history, as each level's entries
+  from a span boundary to its last. The store must hold the spans before them. Await each
+  batch before the next.
   Resolves once the writer's views can draw it, with the accepted cursor. Keep the input
   unchanged until this call settles: writers share an allowance for copying batches into
   workers. Waits for the archive when the entries not yet archived would pass
@@ -1843,7 +1847,8 @@ const view = await View.create(canvas, {
   or its space, marks, or a mark's table can't be read. The previous scene stays in place.
 
   A new scene draws once the pipelines its frames draw with have compiled. Until then the view
-  goes on drawing, and answering for, the scene before, and fits wait for the new one.
+  goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
+  plot, a trace that replaces another shows the traces before it until its own draw whole.
 
 {#view-sources .member}
 **`sources`**`: readonly` [`Source`](#source)`[]` [¶](#view-sources){.headerlink}
@@ -1852,8 +1857,9 @@ const view = await View.create(canvas, {
   view draws a [`Data`](#data) at its latest version from the frame after each change, a [`Snapshot`](#snapshot) as it
   is, and [`Tiles`](#tiles) as the pieces it needs. `Tiles` the view does not draw yet load while it goes
   on drawing the sources before, which all swap on one frame once each new `Tiles` can draw, as
-  a scene waits for its shaders. A mark whose dataset no longer fits it draws nothing. It is
-  listed in `failures`, and the next frame emits an `error` event.
+  a scene waits for its shaders. A plot's traces then show what they did until the new source's
+  draw whole. A mark whose dataset no longer fits it draws nothing. It is listed in `failures`,
+  and the next frame emits an `error` event.
 
 {#view-at .member}
 **`at`**`: number` [¶](#view-at){.headerlink}
@@ -1872,11 +1878,10 @@ const view = await View.create(canvas, {
   which then frames at them. Use [`View.fly()`](#view-fly) to ease. A camera of the wrong kind for the
   space, such as a plot camera on a map, is ignored.
 
-  Camera moves stay within the camera's zoom and pan limits. On the earth, the space sets the
-  limits inside the insets, as [`Earth`](#earth) describes. A fit narrows them as far as the scene's
-  [`controls.reach`](#controls-reach) says: unless it says otherwise, to 3 zoom levels out from the box the fit
-  framed, with the center near that box. When a resize, new insets, or a new space moves the
-  camera back within its limits, a `camera` event reports it.
+  The camera goes where it is set. Its zoom and pan limits bind only gestures, which slow into
+  them. On the earth, the space sets the limits inside the insets, as [`Earth`](#earth) describes. A fit
+  narrows them as far as the scene's [`controls.reach`](#controls-reach) says: unless it says otherwise, to 3 zoom
+  levels out from the box the fit framed, with the center near that box.
 
 {#view-insets .member}
 **`insets`**`:` [`Insets`](#insets) [¶](#view-insets){.headerlink}
@@ -1997,8 +2002,8 @@ const view = await View.create(canvas, {
 **`fly`**`(camera: Partial<`[`Camera`](#camera)`>, seconds?: number): void` [¶](#view-fly){.headerlink}
 : Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
   replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
-  moves at once. The camera stays within its limits, as [`View.camera`](#view-camera) describes. A camera
-  of the wrong kind for the space is ignored.
+  moves at once. Like [`View.camera`](#view-camera), it goes where it is told. A camera of the wrong kind
+  for the space is ignored.
 
 {#view-screen .member}
 **`screen`**`(position:` [`Position`](#position)`):` [`Point`](#point) `| null` [¶](#view-screen){.headerlink}
