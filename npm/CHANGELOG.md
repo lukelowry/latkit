@@ -1,5 +1,44 @@
 # latkit
 
+## 0.18.0
+
+### Minor Changes
+
+- ad0b884: Every gesture moves the camera about the ground under the pointer, a camera's center is a point on the ground, and the zoom and pan limits slow gestures and bind nothing else.
+
+  Added
+
+  - A finger left down after a pinch pans on, and a released pinch coasts as a released drag does.
+  - The wheel with Control held, which is how a browser sends a trackpad pinch, zooms as far as the fingers spread.
+
+  Changed
+
+  - A pan, a turn, a tilt, and a zoom all hold the ground under the pointer, found from the pointer's ray. They pivoted on whatever the frame drew there, so a zoom over a raised row or a tilted map lifted the camera's center off the ground, where zooming in stalled and then showed nothing.
+  - A camera's `center` is `[x, y]`, a point on the ground, and a zoom level draws the ground there the same size whatever moved the camera. A fit of raised rows looks at the ground that shows them in the middle of the view.
+  - A drag pans or turns as soon as it moves, without waiting to learn what lies under the press, unless a row there could take the drag.
+  - A gesture slows into a zoom or pan limit and never passes it. It stopped at once.
+  - The limits bind only gestures. `view.camera`, `view.fly`, and fits go where they are told, and a resize or new insets leave the camera where it is. A frame moved the camera back within its limits and reported a `camera` event.
+  - On a flat map the camera's center stays on the world, so the world's edge can reach the middle of the view, with the background past it. Gestures zoom out until the world spans a third of the view's shorter side, as the globe does. The view's edges stopped at the world's.
+  - Nothing lies too far from the camera to draw. Rows more than 100 times as far as the camera's center were cut off.
+
+  Removed
+
+  - A camera center's elevation. `center: [x, y, elevation]` is an error.
+
+- ad0b884: A trace draws each row at its own scale and offset, a field joins a recording with the end of its history, and a plot never shows less while it changes.
+
+  Added
+
+  - `trace` takes a field times a value plus a value, where each value is a number or an expression that does not read the field. `trace: field('vm').sub(field('nominal'))` draws each row's change from its own reference. A write to `nominal` moves the traces at once, and no frames.
+  - A batch of a recording may give a field `frames`: the end of its history, as each level's entries from a span boundary to its last. The store holds the spans before them, and views fetch those as they fetch any archived span. A field joins that way without appending its history, and frames given to a recorded field move it past the frames between.
+
+  Changed
+
+  - A plot shows the traces it had until those replacing them draw whole: across a new scene, a new source, a dataset on its way, and time tiles still loading. `view.complete` and `view.done()` cover each of these waits.
+  - A plot shows the value range it had until its traces are measured again, after a fit and after a camera that gives up its value range. A fit that found the camera already in place left the range at 0 to 1.
+  - A recording parses the coordinates in its indexes to the values written, so a reader takes every head a writer sends.
+  - A publication that names fewer archived entries than a field holds leaves the field as it is.
+
 ## 0.17.0
 
 ### Minor Changes
