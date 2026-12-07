@@ -45,6 +45,8 @@ const result = grid.query({
 // result.ids contains branch 1 (North–Mill), at 95% of its rating.
 ```
 
+For sampled fields, `query.at` sets the coordinate for selections, filters, and sort keys. Values interpolate between frames. Use `step()` to hold the preceding frame or `lag(by)` to read an earlier coordinate. When you omit `at`, each field measures its lag from its own last frame.
+
 (change-it)=
 
 ## Update rows

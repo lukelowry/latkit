@@ -783,12 +783,17 @@
         "step": {
           "type": "boolean",
           "description": "For a sampled field, reads the last frame at or before the shown coordinate instead of\ninterpolating. Defaults to `false`."
+        },
+        "lag": {
+          "type": "number",
+          "format": "double",
+          "description": "For a sampled field, how far behind the shown coordinate it is read, in axis units. A\nrow reads a missing value before the field's first frame. Defaults to 0."
         }
       },
       "required": [
         "field"
       ],
-      "description": "A field's value in each row, from the mark's own table. With `from`, it reads another\ndataset's table, joined by row id. With `of`, it reads the row a reference field names.\n`\"$name\"` is the short form of `{ \"field\": \"name\" }`."
+      "description": "A field's value in each row, from the mark's own table. With `from`, it reads another\ndataset's table, joined by row id. With `of`, it reads the row a reference field names. With\nboth, it reads the row of `from`'s table that has the id the reference names.\n`\"$name\"` is the short form of `{ \"field\": \"name\" }`."
     },
     "StateNode": {
       "type": "object",
@@ -952,13 +957,30 @@
           ],
           "description": "The values mapped to the range's ends, or `all` for every value a field holds, in every\nframe of a sampled field. Defaults to the extent of the values shown.",
           "tsType": "[low: number, high: number] | 'all'"
+        },
+        "center": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "The value mapped to the middle of the range. A domain that fits the values shown, or\n`all` of them, then reaches as far below it as above it, and `exponent` measures from\nit. A domain given as two values stays as given."
+        },
+        "exponent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Maps each value by its distance from `center`, or from 0 without one, raised to this\npower with its sign kept. The domain's ends map the same way. Defaults to 1, a linear\nmapping.",
+          "exclusiveMinimum": 0
         }
       },
       "required": [
         "scale",
         "value"
       ],
-      "description": "A value mapped linearly onto a range, clamped to the range."
+      "description": "A value mapped onto a range, clamped to the range."
     },
     "ColormapNode": {
       "type": "object",
@@ -1001,6 +1023,23 @@
           ],
           "description": "The values mapped to the colormap's ends, or `all` for every value a field holds, in\nevery frame of a sampled field. Defaults to the extent of the values shown. A categorical\nmap ignores it.",
           "tsType": "[low: number, high: number] | 'all'"
+        },
+        "center": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "The value mapped to the middle of the colormap, as a scale's `center` is: 0 keeps zero in\nthe middle of a diverging map. A categorical map ignores it."
+        },
+        "exponent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "The power each value's distance from `center` is raised to, as a scale's `exponent` is.\nDefaults to 1. A categorical map ignores it.",
+          "exclusiveMinimum": 0
         }
       },
       "required": [
@@ -1835,22 +1874,26 @@
           "description": "The size, in position units."
         },
         "atLeast": {
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Expr"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "format": "float",
-          "description": "The minimum on-screen size in CSS pixels, however far the view zooms out.",
-          "minimum": 0
+          "description": "The minimum on-screen size in CSS pixels, however far the view zooms out: a number, or each\nrow's own. A row with no value has no minimum."
         },
         "atMost": {
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Expr"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "format": "float",
-          "description": "The maximum on-screen size in CSS pixels, however far the view zooms in.",
-          "minimum": 0
+          "description": "The maximum on-screen size in CSS pixels, however far the view zooms in: a number, or each\nrow's own. A row with no value has no maximum."
         }
       },
       "required": [
@@ -2650,10 +2693,10 @@
         },
         "width": {
           "$ref": "#/$defs/Length",
-          "description": "The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A\nhead is never narrower than its stroke."
+          "description": "The width of a comet: a number in CSS pixels, or `{ units }` in position units. A comet is\nnever narrower than its stroke."
         }
       },
-      "description": "How comets along edges and lines look. A comet has a round head, brightest at its middle, and a\ntail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a\nthin rim of the background color ahead of its head, which parts it from the line. Comets pass\nunder a stroke's markers. While the camera moves, comets fade out and hold still, and they come\nback once it rests.\n\n`spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.\nIn position units (degrees on the earth), comets scale with the zoom and stay in place along\ntheir lines. In CSS pixels, they keep their size and speed on screen."
+      "description": "How comets along edges and lines look. A comet has a round head and a tail of the same width\nthat fades. Its edge lies half a pixel outside its stroke's, so it shows on a stroke of its own\ncolor. A mark's [`Flow`](crate::Flow) gives each row's comets their own width and length. Comets\npass under a stroke's markers. While the camera moves, comets fade out and hold still, and they\ncome back once it rests.\n\n`spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.\nIn position units (degrees on the earth), comets scale with the zoom and stay in place along\ntheir lines. In CSS pixels, they keep their size and speed on screen."
     },
     "EarthTheme": {
       "type": "object",
@@ -2951,6 +2994,53 @@
       ],
       "description": "Where an edge's end lies on its vertex."
     },
+    "Flow": {
+      "description": "Comets along each row: their speed, or `{ speed, width, length }` to give each row's comets their own size.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Expr"
+        },
+        {
+          "$ref": "#/$defs/FlowOptions"
+        }
+      ]
+    },
+    "FlowOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "speed": {
+          "$ref": "#/$defs/Expr",
+          "description": "The speed of comets along each row, per second, in the unit of the theme's `flow` lengths.\nNegative speeds flow backward. 0 draws no comets."
+        },
+        "width": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The width of each row's comet heads: CSS pixels, or `{ units }`. A head is never narrower\nthan its stroke. Defaults to the theme's `flow.width`."
+        },
+        "length": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Expr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The length of each row's comet tails, in the unit of the theme's `flow` lengths. Defaults\nto the theme's `flow.length`."
+        }
+      },
+      "required": [
+        "speed"
+      ],
+      "description": "A flow that gives each row's comets their own size."
+    },
     "StrokeMarker": {
       "anyOf": [
         {
@@ -3032,8 +3122,8 @@
           "description": "Whether each row is dashed, using the theme's `dash` period. Defaults to `false`."
         },
         "flow": {
-          "$ref": "#/$defs/Expr",
-          "description": "The speed of comets along each row, per second, in the unit of the theme's `flow`\nlengths. Negative speeds flow backward. 0 draws no comets. Defaults to 0. When the\nspeed changes, comets continue from where they are."
+          "$ref": "#/$defs/Flow",
+          "description": "Comets along each row: their speed per second, in the unit of the theme's `flow`\nlengths, or `{ speed, width, length }` to give each row's comets their own size.\nNegative speeds flow backward. 0 draws no comets. Defaults to 0. When the speed\nchanges, comets continue from where they are."
         }
       }
     },

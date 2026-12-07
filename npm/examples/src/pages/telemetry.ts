@@ -411,7 +411,7 @@ const monitors: Record<Chosen['monitor'], (c: Open) => Promise<void>> = {
       }
       live.append('Signal', times, { value: values });
     }
-    const playhead = new Playhead({ span: [0, span], loop: true });
+    const playhead = new Playhead({ span: [0, span], atEnd: 'loop' });
     c.signal.addEventListener('abort', () => playhead.destroy());
     plot.playhead = map.playhead = playhead;
     playhead.play();

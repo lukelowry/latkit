@@ -83,9 +83,8 @@ async function run(name: string, size: number): Promise<Run> {
   if (!scenario) throw new Error(`no scenario ${name}`);
   console.debug('phase init');
   const begun = performance.now();
-  const gpu = (current = await Gpu.create());
+  const gpu = (current = await Gpu.create({ budget: scenario.budget ?? BUDGET }));
   const ms = performance.now() - begun;
-  gpu.budget = scenario.budget ?? BUDGET;
   const built = scenario.build(size);
   // latkit has loaded its WebAssembly, so this returns that instance rather than making another.
   const memory = (await bindings()).memory;

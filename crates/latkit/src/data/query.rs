@@ -164,9 +164,8 @@ impl Snapshot {
     /// only those are sorted. Errors if the table or a selected field does not exist.
     pub fn query(&self, query: &Query) -> Result<QueryResult> {
         let table = self.table(&query.of).ok_or_else(|| Error::invalid("no such table").at(query.of.as_str()))?;
-        let at = query.at.unwrap_or(f64::INFINITY);
         let all = std::slice::from_ref(self);
-        let rows = Rows::new(table, all).at(at);
+        let rows = Rows::new(table, all).at(query.at);
         let named: Vec<usize> = match &query.ids {
             Some(ids) => (0..ids.len()).filter_map(|k| table.row(ids.key(k)?)).collect(),
             None => (0..table.len()).collect(),
@@ -208,16 +207,16 @@ impl Snapshot {
         };
         let Some(select) = &query.select else {
             for (name, field) in &table.fields {
-                out.insert(name.clone(), plain(field, at, page));
+                out.insert(name.clone(), plain(field, query.at, 0.0, false, page));
             }
             return Ok(QueryResult { table: out, total });
         };
         for (name, value) in &select.0 {
-            let field = if let Some(f) = value.field_name() {
-                let Some(field) = table.field_named(f) else {
-                    return Err(Error::invalid(format!("no field {f}")).at(name.as_str()).at("select"));
+            let field = if let Some(f) = value.own_field() {
+                let Some(field) = table.field_named(&f.name) else {
+                    return Err(Error::invalid(format!("no field {}", f.name)).at(name.as_str()).at("select"));
                 };
-                plain(field, at, page)
+                plain(field, query.at, f.lag, f.step, page)
             } else {
                 let numbers = rows.numbers(value, |x| x.is_finite().then_some(x));
                 let values = Values::from(page.iter().map(|&r| numbers[r]).collect::<Vec<_>>());
@@ -240,13 +239,13 @@ fn compare(a: f64, b: f64, order: Order) -> Ordering {
     }
 }
 
-/// `field` for rows `rows` as plain values. A sampled field becomes its values in the frame at
-/// `at`, without its history.
-fn plain(field: &Field, at: f64, rows: &[usize]) -> Field {
+/// `field` for rows `rows` as plain values. A sampled field becomes its values read `lag` behind
+/// `at`, held from the frame before when it steps, without its history.
+fn plain(field: &Field, at: Option<f64>, lag: f64, step: bool, rows: &[usize]) -> Field {
     match field {
         Field::Sampled(samples, _) => {
-            let frame = samples.frame_at(at);
-            let values: Vec<Option<f64>> = rows.iter().map(|&row| frame.and_then(|f| samples.value(row, f))).collect();
+            let point = samples.point(at, lag, step);
+            let values: Vec<Option<f64>> = rows.iter().map(|&row| point.value(samples, row)).collect();
             Field::Values(Column::new(&Values::from(values)), super::name::Version::next())
         }
         other => other.gather(rows),

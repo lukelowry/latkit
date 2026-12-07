@@ -450,7 +450,8 @@ impl View {
         let style = mark.style();
         let legend = style.legend.as_ref()?;
         let upright = matches!(place, Place::Left | Place::Right);
-        let (colormap, input, _) = style.color.as_ref()?.colormap_of()?;
+        let (colormap, mapping) = style.color.as_ref()?.colormap_of()?;
+        let (input, curve) = (&mapping.input, mapping.curve);
         // The colors the mark draws with: the view's background, at the mark's contrast.
         let colormap = colormap.legible(theme.background, mark.theme_or(theme).contrast);
         let em = f64::from(theme.text.size);
@@ -497,10 +498,11 @@ impl View {
             if categorical {
                 return categories.iter().map(|(t, name)| (*t, m.text(name, SMALL))).collect();
             }
-            // Where a value lies along the bar, as the GPU maps it: either way round, and a domain
-            // of one value puts it in the middle.
-            let span = domain[1] - domain[0];
-            let along = |v: f64| if span == 0.0 { 0.5 } else { (v - domain[0]) / span };
+            // Where a value lies along the bar, as the GPU maps it: on the mapping's curve, either
+            // way round, and a domain of one value puts it in the middle.
+            let [from, to] = domain.map(|v| curve.apply(v));
+            let span = to - from;
+            let along = |v: f64| if span == 0.0 { 0.5 } else { (curve.apply(v) - from) / span };
             let [lo, hi] = [domain[0].min(domain[1]), domain[0].max(domain[1])];
             let spacing = em * if upright { 2.5 } else { 6.0 };
             let step = if hi > lo { step(hi - lo, (length / spacing).max(1.0)) } else { 1.0 };
@@ -535,46 +537,43 @@ impl View {
     /// fields it reads change.
     pub(super) fn fit_legends(&mut self) {
         for i in 0..self.marks.len() {
-            let style = self.marks[i].mark.style();
-            let Some((colormap, input, Domain::Fit)) =
-                style.legend.as_ref().and(style.color.as_ref()).and_then(crate::Expr::colormap_of)
-            else {
-                continue;
-            };
             let shown = &self.marks[i];
-            let fitted = (colormap.kind() != ColormapKind::Categorical)
-                .then(|| shown.compiled.as_ref()?.program.fitted.iter().position(|f| f == input))
-                .flatten()
-                .filter(|&d| shown.reads_only_data(d));
-            self.marks[i].legend = fitted.and_then(|d| self.domain_on_cpu(i, d, self.marks[i].legend));
+            let fitted =
+                shown.compiled.as_ref().and_then(|c| c.program.legend_fit()).filter(|&d| shown.reads_only_data(d));
+            if let Some(d) = fitted {
+                self.fit_domain(i, d);
+            }
         }
     }
 
-    /// The domain mark `i`'s legend shows: a fixed domain, a categorical map's categories, the
-    /// domain over the input field's history, or the domain fitted to the mark's values. `None`
-    /// without a legend, or while no value has been fitted.
+    /// The values at the ends of the domain mark `i`'s legend shows: a fixed domain, a categorical
+    /// map's categories, the domain over the input field's history, or the domain fitted to the
+    /// mark's values. `None` without a legend, or while no value has been fitted.
     fn legend_domain(&self, i: usize) -> Option<[f64; 2]> {
         let style = self.scene.marks.get(i)?.style();
         style.legend.as_ref()?;
-        let (colormap, input, domain) = style.color.as_ref()?.colormap_of()?;
-        match domain {
+        let (colormap, mapping) = style.color.as_ref()?.colormap_of()?;
+        let curve = mapping.curve;
+        match mapping.domain {
             Domain::Fixed(domain) => Some(domain),
             Domain::Fit | Domain::All if colormap.kind() == ColormapKind::Categorical => {
                 Some([0.0, f64::from(colormap.count())])
             }
-            Domain::All => {
+            Domain::Fit | Domain::All => {
                 let shown = self.marks.get(i)?;
                 let program = &shown.compiled.as_ref()?.program;
-                let name = input.field_name()?;
-                let &(at, _) =
-                    program.histories.iter().find(|&&(_, column)| program.columns[column as usize].name == *name)?;
-                let word = |k: u32| shown.constants.get((at + k) as usize).map(|&w| f64::from(f32::from_bits(w)));
-                Some([word(1)?, word(2)?])
-            }
-            Domain::Fit => {
-                let (_, [least, most]) = self.marks.get(i)?.legend?;
-                let decode = |word: u32| f64::from(crate::order::from_number32(word));
-                (least != 0 || most != 0).then(|| [decode(!least), decode(most)])
+                let ends = if let Some(d) = program.legend_fit() {
+                    let (_, [least, most]) = shown.fitted[d]?;
+                    if least == 0 && most == 0 {
+                        return None;
+                    }
+                    curve.ends([!least, most].map(|w| f64::from(crate::order::from_number32(w))))
+                } else {
+                    let at = program.legend_domain?;
+                    let words = shown.constants.get(at + 1..=at + 2)?;
+                    [words[0], words[1]].map(|w| f64::from(f32::from_bits(w)))
+                };
+                Some(ends.map(|end| curve.invert(end)))
             }
         }
     }

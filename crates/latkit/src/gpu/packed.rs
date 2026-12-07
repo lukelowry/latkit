@@ -253,12 +253,12 @@ pub(crate) fn rows(rows: &[u32]) -> Vec<u32> {
     out
 }
 
-/// A page of the rows of `other` with the ids of `table`'s rows `rows`. `NONE` where `other` has
-/// no such row.
-pub(crate) fn joined(table: &Table, rows: &[u32], other: &Table) -> Vec<u32> {
+/// A page of the rows of `other` with the ids of `table`'s rows `rows`, or with `reference`, the
+/// ids it names for them. `NONE` where `other` has no such row.
+pub(crate) fn joined(table: &Table, reference: Option<&Reference>, rows: &[u32], other: &Table) -> Vec<u32> {
     let mut out: Vec<u32> = rows
         .iter()
-        .map(|&r| table.ids.key(r as usize).and_then(|key| other.row(key)).map_or(NONE, |o| o as u32))
+        .map(|&r| table.join_key(r as usize, reference).and_then(|key| other.row(key)).map_or(NONE, |o| o as u32))
         .collect();
     out.resize(PAGE_ROWS as usize, NONE);
     out

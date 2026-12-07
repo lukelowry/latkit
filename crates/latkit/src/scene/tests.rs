@@ -239,6 +239,37 @@ fn comets_and_named_categories_match_builders() {
     assert_eq!(mixed.theme.flow, Theme::default().flow, "both lengths reset to the theme's");
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
+    use crate::{Data, Ids, Patch, Table, when};
+    let all = ["home", "joined"].map(|name| {
+        let data = Data::new(name);
+        data.apply(Patch::new().set(Table::new("T", Ids::count(1)).field("x", vec![2.])).append(
+            "T",
+            [0.],
+            [("v", [1.])],
+        ))
+        .unwrap();
+        data.snapshot()
+    });
+    let home = field("v").colormap(Colormap::BALANCE).domain_all();
+    let joined = field("v").from_table("joined", "T").colormap(Colormap::VIRIDIS).domain_all();
+    let color = when(field("x").gt(1.0)).then(home).otherwise(joined);
+    let draw = |color: Expr| {
+        let scene = Scene::new(Plane::default()).draw(Vertices::of("home", "T").color(color).legend("value"));
+        let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+        assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
+        compiled.program
+    };
+    let program = draw(color);
+    assert_eq!(program.histories.len(), 2);
+    let history = program.histories.iter().find(|h| Some(h.constant as usize) == program.legend_domain).unwrap();
+    assert_eq!(program.columns[history.column as usize].from, Some(("joined".into(), "T".into())));
+    let fitted = draw(field("x").colormap(Colormap::VIRIDIS).domain_all().into());
+    assert_eq!(fitted.legend_fit(), Some(0));
+}
+
 #[test]
 fn themes_read_a_base_and_options_over_it() {
     let theme = |json: &str| serde_json::from_str::<Theme>(json).expect("a theme");
@@ -350,7 +381,8 @@ fn rows_drawn_as_objects_read_as_built() {
         "marks": [
             { "edges": ["g", "Branch"], "ends": ["from", "to"], "meet": "nearest",
               "markers": ["diamond", { "marker": "rectangle", "at": "$mid", "size": { "units": 8, "atLeast": 4 } }],
-              "width": { "match": "$kv", "cases": [[69, 1.5], ["high", 2.5]], "otherwise": 1 } },
+              "width": { "match": "$kv", "cases": [[69, 1.5], ["high", 2.5]], "otherwise": 1 },
+              "flow": { "speed": "$p", "width": { "units": "$load" }, "length": 12 } },
             { "vertices": ["g", "Bus"], "bearing": "$turn",
               "marker": { "symbol": { "paths": ["M0 0V-1"], "stroke": { "units": 2 } } },
               "color": { "value": "$kind",
@@ -367,10 +399,17 @@ fn rows_drawn_as_objects_read_as_built() {
     let width = field("kv").matched([(Category::from(69), 1.5), (Category::from("high"), 2.5)], 1.0);
     let built = Scene::new(Plane { y: Vertical::Down, ..Plane::default() })
         .theme(Theme { edge: EdgeTheme { halo: Length::Units(3.0), parallel: Some(parallel), ..dark.edge }, ..dark })
-        .draw(Edges::of("g", "Branch").ends("from", "to").meet(Meet::Nearest).width(width).markers([
-            StrokeMarker::new(Shape::Diamond),
-            StrokeMarker::new(Shape::Rectangle).at(field("mid")).size(crate::units(8.0).at_least(4.0)),
-        ]))
+        .draw(
+            Edges::of("g", "Branch")
+                .ends("from", "to")
+                .meet(Meet::Nearest)
+                .width(width)
+                .flow(crate::Flow::of(field("p")).width(crate::units(field("load"))).length(12.0))
+                .markers([
+                    StrokeMarker::new(Shape::Diamond),
+                    StrokeMarker::new(Shape::Rectangle).at(field("mid")).size(crate::units(8.0).at_least(4.0)),
+                ]),
+        )
         .draw(
             Vertices::of("g", "Bus")
                 .bearing(field("turn"))

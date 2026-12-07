@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{Areas, Edges, Label, Lines, Marker, StrokeMarker, Vertices};
+use super::{Areas, Edges, Flow, Label, Lines, Marker, StrokeMarker, Vertices};
 use crate::expr::Node;
 use crate::expr::compile::{Compiler, Store};
 use crate::gpu::shaders as wgsl;
@@ -129,7 +129,7 @@ pub(crate) struct Style {
 pub(crate) struct Stroke {
     pub(crate) width: Option<Size>,
     pub(crate) dash: Expr,
-    pub(crate) flow: Expr,
+    pub(crate) flow: Flow,
     pub(crate) markers: Vec<StrokeMarker>,
     /// Where along its path each row's color goes from its first to its second: the fractions
     /// where the change starts and ends.
@@ -138,7 +138,7 @@ pub(crate) struct Stroke {
 
 impl Default for Stroke {
     fn default() -> Stroke {
-        Stroke { width: None, dash: false.into(), flow: 0.0.into(), markers: Vec::new(), blend: None }
+        Stroke { width: None, dash: false.into(), flow: Flow::of(0.0), markers: Vec::new(), blend: None }
     }
 }
 
@@ -152,33 +152,84 @@ pub(crate) struct StrokeWords {
 }
 
 impl Stroke {
-    /// The CSS pixel bounds of the width, from its [`Size`].
-    pub(crate) fn px(&self) -> [f32; 2] {
-        self.width.as_ref().map_or(crate::Size::ANY, |size| size.px)
-    }
-
-    /// The widest any row draws, in CSS pixels: the theme's `theme` CSS pixels when unset, the
-    /// most CSS pixels its expression gives where its form says (see [`Expr::most`]), within its
-    /// bounds, and otherwise its upper bound, which may be infinite.
+    /// The widest any row draws, in CSS pixels: the theme's `theme` CSS pixels when unset.
+    /// Otherwise the most its width and its bounds give where their forms say (see
+    /// [`Expr::most`]), which may be infinite.
     pub(crate) fn widest(&self, theme: f32) -> f32 {
         let Some(size) = &self.width else { return theme };
-        let [least, most] = size.px;
-        match size.expr.most() {
-            Some(px) if !size.units => (px as f32).clamp(least, most),
-            _ => most,
-        }
+        let most = |expr: &Expr| expr.most().map_or(f32::INFINITY, |px| px as f32);
+        let width = if size.units { f32::INFINITY } else { most(&size.expr) };
+        width.min(most(&size.most)).max(most(&size.least))
     }
 
-    /// Compiles the dash, flow, and width channels. A width is in CSS pixels unless given in
-    /// position units. The theme's width is in CSS pixels.
-    pub(crate) fn compile(&self, c: &mut Compiler<'_>, words: &StrokeWords) -> Result<()> {
+    /// Compiles the dash, flow, and width channels, and into `drawing` the CSS pixels each row's
+    /// width stays within, at most `cap`, and the size of its comets where the mark gives one. A
+    /// width is in CSS pixels unless given in position units. The theme's width is in CSS pixels.
+    pub(crate) fn compile(
+        &self,
+        c: &mut Compiler<'_>,
+        words: &StrokeWords,
+        drawing: &mut Drawing,
+        cap: f32,
+    ) -> Result<()> {
         c.channel("dash", &self.dash, Store::Flag { word: words.flags, bit: wgsl::DASH, unset: false })?;
-        c.channel("flow", &self.flow, Store::Number { word: words.flow, fallback: None })?;
+        c.channel("flow", &self.flow.speed, Store::Number { word: words.flow, fallback: None })?;
+        // A row's comet width is named as its width is, since both set how its segments join.
+        c.within("flow", |c| {
+            if let Some(width) = &self.flow.width {
+                if width.bounded() {
+                    return Err(Error::invalid("a comet's width takes no bounds").at("width"));
+                }
+                let value = uniform_or_row(c, drawing, "width", &width.expr)?;
+                drawing.values.set(wgsl::VALUE_FLOW_WIDTH, value);
+                drawing.flags |= if width.units { wgsl::FLOW_WIDTH_UNITS } else { 0 };
+            }
+            if let Some(length) = &self.flow.length {
+                let value = uniform_or_row(c, drawing, "length", length)?;
+                drawing.values.set(wgsl::VALUE_FLOW_LENGTH, value);
+            }
+            Ok(())
+        })?;
         let width = |units| Store::Size { word: words.width, units, fallback: Some(words.theme_width) };
         match &self.width {
-            Some(size) => c.channel("width", &size.expr, width(size.units)),
-            None => c.theme("width", words.theme_width, width(false)),
+            Some(size) => c.channel("width", &size.expr, width(size.units))?,
+            None => c.theme("width", words.theme_width, width(false))?,
         }
+        let any = Size::from(0.0);
+        let size = self.width.as_ref().unwrap_or(&any);
+        let range = c.within("width", |c| range(c, drawing, "", size, 1.0, cap, None))?;
+        drawing.values.set(wgsl::VALUE_SIZE_RANGE, range);
+        Ok(())
+    }
+}
+
+/// A mark's values a row may hold its own of (the `VALUE_` codes of `lib/types.wesl`): each the
+/// same for every row, or the row word that holds each row's.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Values {
+    words: [u32; wgsl::VALUES as usize],
+    /// Bit `k` is set where value `k` is a row word.
+    by_row: u32,
+    /// Bit `k` is set where the mark gives value `k`. Its theme gives the others.
+    given: u32,
+}
+
+impl Values {
+    /// Sets value `value` to what [`uniform_or_row`] or [`range`] compiled.
+    pub(crate) fn set(&mut self, value: u32, (word, by_row): (u32, bool)) {
+        self.words[value as usize] = word;
+        self.given |= 1 << value;
+        self.by_row |= u32::from(by_row) << value;
+    }
+
+    /// Writes the values the mark gives into `mark`'s uniform, over its theme's.
+    pub(crate) fn write(&self, mark: &mut wgsl::Mark) {
+        for (k, word) in mark.values.as_flattened_mut().iter_mut().enumerate() {
+            if self.given & 1 << k != 0 {
+                *word = self.words[k];
+            }
+        }
+        mark.by_row = self.by_row;
     }
 }
 
@@ -406,8 +457,9 @@ pub(crate) struct Drawing {
     pub(crate) markers: Markers,
     /// A stroke mark's markers along its paths.
     pub(crate) stroke_markers: Vec<StrokeMarking>,
-    /// Where a stroke mark's rows change color: the mark's `blend` as its uniform holds it.
-    pub(crate) blend: [u32; 2],
+    /// The values a row may hold its own of: the CSS pixels its size stays within, its comets'
+    /// size, where its color changes, and its glow's opacity.
+    pub(crate) values: Values,
     /// The program column a line traces, or `NONE`.
     pub(crate) trace: u32,
     /// The scale and offset a trace draws its field's values at: `value × scale + offset`.
@@ -422,11 +474,6 @@ pub(crate) struct Drawing {
     pub(crate) geometry: u32,
     pub(crate) lane: u32,
     pub(crate) label: Option<Labeling>,
-    /// The glow's opacity: the bits of the number every row shares, or the word of a row that
-    /// holds each row's own.
-    pub(crate) glow_opacity: u32,
-    /// CSS pixel bounds on the mark's size: a vertex's half-size, or a stroke's width.
-    pub(crate) size_px: [f32; 2],
 }
 
 impl Drawing {
@@ -439,7 +486,7 @@ impl Drawing {
             flags: 0,
             markers: Markers::default(),
             stroke_markers: Vec::new(),
-            blend: [0; 2],
+            values: Values::default(),
             trace: wgsl::NONE,
             scale: [1.0, 0.0],
             fill: wgsl::NONE,
@@ -447,8 +494,6 @@ impl Drawing {
             geometry: wgsl::NONE,
             lane: wgsl::NONE,
             label: None,
-            glow_opacity: 0,
-            size_px: crate::Size::ANY,
         }
     }
 }
@@ -580,7 +625,7 @@ impl Mark {
     /// Whether the mark's rows can carry comets: a stroke mark whose `flow` is anything but the
     /// constant 0.
     pub(crate) fn flows(&self) -> bool {
-        self.stroke().is_some_and(|stroke| stroke.flow != Stroke::default().flow)
+        self.stroke().is_some_and(|stroke| stroke.flow.speed != Stroke::default().flow.speed)
     }
 
     /// Whether the mark's rows can dash: a stroke mark whose `dash` is anything but the constant
@@ -666,19 +711,15 @@ impl Mark {
             let offset = label.offset.iter().flatten().map(|size| &size.expr);
             [&label.text].into_iter().chain(&label.color).chain(offset).for_each(&mut *f);
         }
-        let stroke = match self {
-            Mark::Edges(m) => Some(&m.stroke),
-            Mark::Lines(m) => Some(&m.stroke),
-            Mark::Vertices(_) | Mark::Areas(_) => None,
-        };
-        if let Some(stroke) = stroke {
-            stroke.width.iter().map(|size| &size.expr).chain([&stroke.dash, &stroke.flow]).for_each(&mut *f);
+        if let Some(stroke) = self.stroke() {
+            stroke.width.iter().flat_map(Size::exprs).chain([&stroke.dash]).for_each(&mut *f);
+            stroke.flow.exprs().for_each(&mut *f);
             stroke.markers.iter().flat_map(StrokeMarker::exprs).for_each(&mut *f);
             stroke.blend.iter().flatten().for_each(&mut *f);
         }
         if let Mark::Vertices(v) = self {
             v.position.iter().flatten().chain([&v.elevation]).for_each(&mut *f);
-            v.radius.iter().chain(v.size.iter().flatten()).map(|size| &size.expr).for_each(&mut *f);
+            v.radius.iter().chain(v.size.iter().flatten()).flat_map(Size::exprs).for_each(&mut *f);
             v.ring.iter().chain(&v.bearing).chain(v.marker.inputs()).for_each(&mut *f);
         }
     }
@@ -741,11 +782,8 @@ impl Mark {
         }
         if let Some(glow) = self.active_glow() {
             compiler.within("glow", |c| {
-                let (opacity, by_row) = uniform_or_row(c, &mut drawing, "opacity", &glow.opacity)?;
-                drawing.glow_opacity = opacity;
-                if by_row {
-                    drawing.flags |= wgsl::GLOW_OPACITY_ROW;
-                }
+                let opacity = uniform_or_row(c, &mut drawing, "opacity", &glow.opacity)?;
+                drawing.values.set(wgsl::VALUE_GLOW_OPACITY, opacity);
                 if glow.color.is_some() {
                     drawing.flags |= wgsl::GLOW_TINT;
                 }
@@ -762,12 +800,11 @@ fn compile_blend(blend: &[Expr; 2], c: &mut Compiler<'_>, drawing: &mut Drawing)
     if drawing.path == wgsl::PATH_TRACE {
         return Err(Error::invalid("a line that traces a field has one color"));
     }
-    let (from, from_row) = uniform_or_row(c, drawing, "from", &blend[0])?;
-    let (to, to_row) =
-        if blend[0] == blend[1] { (from, from_row) } else { uniform_or_row(c, drawing, "to", &blend[1])? };
-    drawing.blend = [from, to];
+    let from = uniform_or_row(c, drawing, "from", &blend[0])?;
+    let to = if blend[0] == blend[1] { from } else { uniform_or_row(c, drawing, "to", &blend[1])? };
+    drawing.values.set(wgsl::VALUE_BLEND_FROM, from);
+    drawing.values.set(wgsl::VALUE_BLEND_TO, to);
     drawing.flags |= wgsl::STROKE_BLENDED;
-    drawing.flags |= if from_row { wgsl::BLEND_FROM_ROW } else { 0 } | if to_row { wgsl::BLEND_TO_ROW } else { 0 };
     Ok(())
 }
 
@@ -785,6 +822,31 @@ fn uniform_or_row(c: &mut Compiler<'_>, drawing: &mut Drawing, name: &str, value
     }
     let word = extra_word(drawing);
     c.channel(name, value, Store::Number { word, fallback: None })?;
+    Ok((word, true))
+}
+
+/// Compiles the CSS pixels `size` stays within, times `scale` and at most `cap`, as a mark's uniform
+/// holds a range: packed (see [`Size::range`]), when both bounds are numbers, or with `true`, the
+/// row word that packs each row's, which the channels `{name}atLeast` and `{name}atMost` store. That
+/// word is `word`, or the next of the row's extra words.
+pub(crate) fn range(
+    c: &mut Compiler<'_>,
+    drawing: &mut Drawing,
+    name: &str,
+    size: &Size,
+    scale: f32,
+    cap: f32,
+    word: Option<u32>,
+) -> Result<(u32, bool)> {
+    if let Some([least, most]) = size.px(scale) {
+        return Ok((Size::range([least, most.min(cap)]), false));
+    }
+    let word = word.unwrap_or_else(|| extra_word(drawing));
+    let scaled = |bound: &Expr| if scale == 1.0 { bound.clone() } else { bound.clone() * f64::from(scale) };
+    let cap = f64::from(cap);
+    let most = if cap.is_finite() { scaled(&size.most).fallback(cap).min(cap) } else { scaled(&size.most) };
+    c.channel(&format!("{name}atLeast"), &scaled(&size.least), Store::Range { word, upper: false })?;
+    c.channel(&format!("{name}atMost"), &most, Store::Range { word, upper: true })?;
     Ok((word, true))
 }
 
@@ -826,16 +888,18 @@ fn compile_markers(
                 Some(true) => flags |= wgsl::ALONG_END,
                 None => flags |= set(c, drawing, "at", &marker.at, wgsl::ALONG_AT, wgsl::ALONG_AT_ROW)?,
             }
-            if marker.offset.px != Size::ANY {
+            if marker.offset.bounded() {
                 return Err(Error::invalid("a marker's offset takes no bounds").at("offset"));
             }
             flags |= set(c, drawing, "offset", &marker.offset.expr, wgsl::ALONG_OFFSET, wgsl::ALONG_OFFSET_ROW)?;
             flags |= if marker.offset.units { wgsl::ALONG_OFFSET_UNITS } else { 0 };
             // Without a size, that of a vertex's marker.
             let size = marker.size.clone().unwrap_or_else(|| (2.0 * context.theme.vertex.radius).into());
-            let bounds = size.px;
             flags |= set(c, drawing, "size", &size.expr, wgsl::ALONG_SIZE, wgsl::ALONG_SIZE_ROW)?;
             flags |= if size.units { wgsl::ALONG_SIZE_UNITS } else { 0 };
+            let (bounds, by_row) =
+                c.within("size", |c| range(c, drawing, &format!("marker{k}"), &size, 1.0, f32::INFINITY, None))?;
+            flags |= if by_row { wgsl::ALONG_RANGE_ROW } else { 0 };
             match marker.color.as_ref().map(|color| (&*color.0, color)) {
                 None => {}
                 Some((Node::Color(color), _)) => {
@@ -869,8 +933,7 @@ fn compile_markers(
                 }
             }
             words[wgsl::ALONG_FLAGS as usize] = flags | wgsl::ALONG_PRESENT;
-            words[wgsl::ALONG_SIZE_MIN as usize] = bounds[0].to_bits();
-            words[wgsl::ALONG_SIZE_MAX as usize] = bounds[1].to_bits();
+            words[wgsl::ALONG_RANGE as usize] = bounds;
             Ok(StrokeMarking { markers, words, palette: 0 })
         })?;
         drawing.stroke_markers.push(marking);
@@ -930,7 +993,7 @@ fn compile_label(label: &Label, c: &mut Compiler<'_>, context: Context<'_>, draw
     // more label words, as each row's own.
     let mut offset = [Length::Px(0.0); 2];
     if let Some(sizes) = &label.offset {
-        if sizes.iter().any(|size| size.px != Size::ANY) {
+        if sizes.iter().any(Size::bounded) {
             return Err(Error::invalid("a label's offset takes no bounds").at("offset"));
         }
         let same = |size: &Size| match &*size.expr.0 {
@@ -1101,11 +1164,12 @@ macro_rules! mark {
             /// Whether each row is dashed, using the theme's `dash` period. Defaults to `false`.
             #[serde(default = "crate::scene::mark::no")]
             dash: $crate::Expr,
-            /// The speed of comets along each row, per second, in the unit of the theme's `flow`
-            /// lengths. Negative speeds flow backward. 0 draws no comets. Defaults to 0. When the
-            /// speed changes, comets continue from where they are.
+            /// Comets along each row: their speed per second, in the unit of the theme's `flow`
+            /// lengths, or `{ speed, width, length }` to give each row's comets their own size.
+            /// Negative speeds flow backward. 0 draws no comets. Defaults to 0. When the speed
+            /// changes, comets continue from where they are.
             #[serde(default = "crate::scene::mark::still")]
-            flow: $crate::Expr,
+            flow: $crate::Flow,
             /// Markers along each row's path, such as a breaker's square or a transformer's
             /// symbol: at most four. A shape's name alone, as `"rectangle"`, sits at the path's end.
             #[serde(default)]
@@ -1210,8 +1274,8 @@ pub(crate) fn no() -> Expr {
     false.into()
 }
 
-pub(crate) fn still() -> Expr {
-    0.0.into()
+pub(crate) fn still() -> Flow {
+    Flow::of(0.0)
 }
 
 pub(crate) fn on() -> bool {
@@ -1336,12 +1400,13 @@ macro_rules! stroke_methods {
                 self
             }
 
-            /// Sets the speed of comets along each row, per second, in the unit of the theme's
-            /// [`flow`](crate::FlowTheme) lengths. Negative speeds flow backward. 0 draws no
-            /// comets. When the speed changes, comets continue from where they are.
+            /// Sets the comets along each row: their speed per second, in the unit of the theme's
+            /// [`flow`](crate::FlowTheme) lengths, or a [`Flow`](crate::Flow) that also gives each
+            /// row's comets their own size. Negative speeds flow backward. 0 draws no comets. When
+            /// the speed changes, comets continue from where they are.
             #[must_use]
-            pub fn flow(mut self, speed: impl Into<$crate::Expr>) -> Self {
-                self.stroke.flow = speed.into();
+            pub fn flow(mut self, flow: impl Into<$crate::Flow>) -> Self {
+                self.stroke.flow = flow.into();
                 self
             }
 

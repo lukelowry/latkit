@@ -1,7 +1,7 @@
 /**
  * Reads the synthetic grid cases that the example suite fetches from `npm/examples/public/grids`
  * into one dataset named `grid`. It holds buses with their voltage level, the lines between them,
- * machines, and, for a case that simulated a fault, each machine's speed per frame. The suite's
+ * the machines at them, and, for a case that simulated a fault, each machine's speed per frame. The suite's
  * `format.ts` describes the files and reads them.
  */
 import fs from 'node:fs';
@@ -16,8 +16,6 @@ export interface Case extends CaseFile {
 export async function readCase(id: string): Promise<Case> {
   const file = new URL(`../../npm/examples/public/grids/${id}.bin`, import.meta.url);
   const c = parseCase(id, await inflate(fs.readFileSync(file)));
-  const machineLon = Float64Array.from(c.machineBus, (b) => c.lon[b]!);
-  const machineLat = Float64Array.from(c.machineBus, (b) => c.lat[b]!);
   const grid = new Data('grid')
     .replace('Bus', {
       lon: c.lon,
@@ -35,8 +33,7 @@ export async function readCase(id: string): Promise<Case> {
       level: c.lineLevel,
     })
     .replace('Machine', {
-      lon: machineLon,
-      lat: machineLat,
+      bus: reference('Bus', c.machineBus),
       power: c.array('machine.power', Float32Array),
       mva: c.array('machine.mva', Float32Array),
     });

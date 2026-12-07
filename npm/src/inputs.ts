@@ -380,6 +380,16 @@ export interface ColormapNode {
    * of a sampled field. Defaults to the extent of the values shown. A categorical map ignores it.
    */
   domain?: [low: number, high: number] | 'all';
+  /**
+   * The value mapped to the middle of the colormap, as a scale's `center` is: 0 keeps zero in the
+   * middle of a diverging map. A categorical map ignores it.
+   */
+  center?: number | null;
+  /**
+   * The power each value's distance from `center` is raised to, as a scale's `exponent` is. Defaults
+   * to 1. A categorical map ignores it.
+   */
+  exponent?: number | null;
 }
 
 /**
@@ -655,8 +665,9 @@ export type ExprNode =
 
 /**
  * A field's value in each row, from the mark's own table. With `from`, it reads another dataset's
- * table, joined by row id. With `of`, it reads the row a reference field names. `"$name"` is the
- * short form of `{ "field": "name" }`.
+ * table, joined by row id. With `of`, it reads the row a reference field names. With both, it
+ * reads the row of `from`'s table that has the id the reference names. `"$name"` is the short form
+ * of `{ "field": "name" }`.
  */
 export interface FieldNode {
   /** The field's name. */
@@ -673,6 +684,11 @@ export interface FieldNode {
    * interpolating. Defaults to `false`.
    */
   step?: boolean;
+  /**
+   * For a sampled field, how far behind the shown coordinate it is read, in axis units. A row reads
+   * a missing value before the field's first frame. Defaults to 0.
+   */
+  lag?: number;
 }
 
 /** What a line on a plot fills to, from its trace: another sampled field of its table, or a value. */
@@ -708,11 +724,36 @@ export type Fit =
     };
 
 /**
- * How comets along edges and lines look. A comet has a round head, brightest at its middle, and a
- * tail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a
- * thin rim of the background color ahead of its head, which parts it from the line. Comets pass
- * under a stroke's markers. While the camera moves, comets fade out and hold still, and they come
- * back once it rests.
+ * Comets along each row: their speed, or `{ speed, width, length }` to give each row's comets
+ * their own size.
+ */
+export type Flow = ExprInput | FlowOptions;
+
+/** A flow that gives each row's comets their own size. */
+export interface FlowOptions {
+  /**
+   * The speed of comets along each row, per second, in the unit of the theme's `flow` lengths.
+   * Negative speeds flow backward. 0 draws no comets.
+   */
+  speed: ExprInput;
+  /**
+   * The width of each row's comet heads: CSS pixels, or `{ units }`. A head is never narrower than
+   * its stroke. Defaults to the theme's `flow.width`.
+   */
+  width?: Size | null;
+  /**
+   * The length of each row's comet tails, in the unit of the theme's `flow` lengths. Defaults to the
+   * theme's `flow.length`.
+   */
+  length?: ExprInput | null;
+}
+
+/**
+ * How comets along edges and lines look. A comet has a round head and a tail of the same width
+ * that fades. Its edge lies half a pixel outside its stroke's, so it shows on a stroke of its own
+ * color. A mark's `Flow` gives each row's comets their own width and length. Comets pass under a
+ * stroke's markers. While the camera moves, comets fade out and hold still, and they come back
+ * once it rests.
  *
  * `spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.
  * In position units (degrees on the earth), comets scale with the zoom and stay in place along
@@ -729,8 +770,8 @@ export interface FlowTheme {
   /** The length of a comet's tail behind its head. */
   length?: Length;
   /**
-   * The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A head is
-   * never narrower than its stroke.
+   * The width of a comet: a number in CSS pixels, or `{ units }` in position units. A comet is never
+   * narrower than its stroke.
    */
   width?: Length;
 }
@@ -1379,7 +1420,7 @@ export interface Rows {
   ids: Id[];
 }
 
-/** A value mapped linearly onto a range, clamped to the range. */
+/** A value mapped onto a range, clamped to the range. */
 export interface ScaleNode {
   /** The range. */
   scale: [low: number, high: number];
@@ -1390,6 +1431,17 @@ export interface ScaleNode {
    * a sampled field. Defaults to the extent of the values shown.
    */
   domain?: [low: number, high: number] | 'all';
+  /**
+   * The value mapped to the middle of the range. A domain that fits the values shown, or `all` of
+   * them, then reaches as far below it as above it, and `exponent` measures from it. A domain given
+   * as two values stays as given.
+   */
+  center?: number | null;
+  /**
+   * Maps each value by its distance from `center`, or from 0 without one, raised to this power with
+   * its sign kept. The domain's ends map the same way. Defaults to 1, a linear mapping.
+   */
+  exponent?: number | null;
 }
 
 /**
@@ -1525,11 +1577,12 @@ export interface StrokeOptions {
   /** Whether each row is dashed, using the theme's `dash` period. Defaults to `false`. */
   dash?: ExprInput;
   /**
-   * The speed of comets along each row, per second, in the unit of the theme's `flow` lengths.
-   * Negative speeds flow backward. 0 draws no comets. Defaults to 0. When the speed changes, comets
-   * continue from where they are.
+   * Comets along each row: their speed per second, in the unit of the theme's `flow` lengths, or
+   * `{ speed, width, length }` to give each row's comets their own size. Negative speeds flow
+   * backward. 0 draws no comets. Defaults to 0. When the speed changes, comets continue from where
+   * they are.
    */
-  flow?: ExprInput;
+  flow?: Flow;
 }
 
 /** How labels, axis ticks, and titles look. */
@@ -1632,10 +1685,16 @@ export type Trace = string | ExprInput;
 export interface Units {
   /** The size, in position units. */
   units: ExprInput;
-  /** The minimum on-screen size in CSS pixels, however far the view zooms out. */
-  atLeast?: number | null;
-  /** The maximum on-screen size in CSS pixels, however far the view zooms in. */
-  atMost?: number | null;
+  /**
+   * The minimum on-screen size in CSS pixels, however far the view zooms out: a number, or each
+   * row's own. A row with no value has no minimum.
+   */
+  atLeast?: ExprInput | null;
+  /**
+   * The maximum on-screen size in CSS pixels, however far the view zooms in: a number, or each row's
+   * own. A row with no value has no maximum.
+   */
+  atMost?: ExprInput | null;
 }
 
 /** Defaults for vertices. */

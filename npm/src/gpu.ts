@@ -15,7 +15,7 @@ import {
   type Due,
   type Wait,
 } from './internal.js';
-import { load } from './load.js';
+import { load, surface } from './load.js';
 import type { Work } from './outputs.js';
 import type { View } from './view.js';
 
@@ -53,14 +53,14 @@ export class Gpu extends Handle {
   }
 
   /**
-   * Requests a WebGL2 device, with `budget` set before any view draws. Create another for views that should not share memory with the
-   * rest. Loading and the request wait within `signal`. Rejects with an `unsupported` error when
-   * the browser has no WebGL2 device.
+   * Requests a WebGL2 device, with `budget` set before any view draws. Create another for views
+   * that should not share memory with the rest. Loading and the request wait within `signal`.
+   * Rejects with an `unsupported` error when the browser has no WebGL2 device.
    */
   static async create(options: GpuOptions = {}): Promise<Gpu> {
     const until = due(options);
     await waited(load(), until, 'loading latkit');
-    const gpu = new Gpu(await requested(wasm().Gpu.create(), until));
+    const gpu = new Gpu(await requested(wasm().Gpu.create(surface()), until));
     try {
       if (options.budget) gpu.budget = options.budget;
     } catch (error) {

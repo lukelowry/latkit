@@ -135,7 +135,6 @@ test(
     const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 100 });
     const writer = await TileWriter.create(base.toBytes(), {
       store,
-      fields: [['Bus', 'v']],
       chunk: 8,
       maxPendingBytes: 42_432,
     });
@@ -182,8 +181,8 @@ test(
     assert.equal(workers.size, 0);
     reader.destroy();
     writer.destroy();
-    // Several independent archive-only writers share a bounded pool. The default
-    // chunk is computed from the serialized base without attaching a rendering source.
+    // Several independent archive-only writers share a bounded pool. Each sizes the spans of a
+    // field that joins without attaching a rendering source.
     const beforeHeadless = encoded;
     const stores = Array.from({ length: 7 }, () => {
       const files = new Map();
@@ -193,7 +192,7 @@ test(
       return { put, publish: put, read: async (path) => files.get(path) };
     });
     const writers = await Promise.all(
-      stores.map((store) => TileWriter.create(base.toBytes(), { store, fields: [['Bus', 'v']] })),
+      stores.map((store) => TileWriter.create(base.toBytes(), { store })),
     );
     t.after(() => {
       for (const writer of writers) writer.destroy();
@@ -213,7 +212,8 @@ test(
       if (update.kind === 'frames') following = update;
     });
     await writers[0].append(batch(70));
-    assert.equal(new TextDecoder().decode(following.bytes.subarray(0, 4)), 'LR03');
+    assert.equal(following.seq, writers[0].cursor.seq);
+    assert.ok(following.bytes.byteLength > 0);
     await Promise.all(writers.map((writer) => writer.finish()));
     assert.equal(workers.size, 0);
     assert.equal((await writers[1].source()).name, 'grid');
@@ -227,7 +227,6 @@ test(
             .replace('Bus', { count: rows })
             .toBytes();
           const w = await TileWriter.create(bytes, {
-            fields: [['Bus', 'v']],
             chunk: 512,
             maxPendingBytes: 1024 * 1024 * 1024,
             store: {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { Data, load } from '../dist/index.js';
+// The package through the link the page imports it by, so both load one copy whatever the case of
+// the drive letter Node started in.
+import { Data, load } from '../examples/node_modules/latkit/dist/index.js';
 import { draw, empty, starter } from '../examples/src/pages/oneline/draft.ts';
 
 test('editing a bus reroutes its circuits and restoring a blank sheet rebuilds the references', async () => {

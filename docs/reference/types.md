@@ -987,11 +987,11 @@ Defaults for areas.
 {.signature}
 `interface FlowTheme`
 
-How comets along edges and lines look. A comet has a round head, brightest at its middle, and a
-tail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a
-thin rim of the background color ahead of its head, which parts it from the line. Comets pass
-under a stroke's markers. While the camera moves, comets fade out and hold still, and they come
-back once it rests.
+How comets along edges and lines look. A comet has a round head and a tail of the same width
+that fades. Its edge lies half a pixel outside its stroke's, so it shows on a stroke of its own
+color. A mark's [`Flow`](#flow) gives each row's comets their own width and length. Comets pass under a
+stroke's markers. While the camera moves, comets fade out and hold still, and they come back
+once it rests.
 
 `spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.
 In position units (degrees on the earth), comets scale with the zoom and stay in place along
@@ -1012,8 +1012,8 @@ their lines. In CSS pixels, they keep their size and speed on screen.
 
 {#flowtheme-width .member}
 **`width`**`?:` [`Length`](#length) [¶](#flowtheme-width){.headerlink}
-: The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A head is
-  never narrower than its stroke.
+: The width of a comet: a number in CSS pixels, or `{ units }` in position units. A comet is never
+  narrower than its stroke.
 
 (focustheme)=
 
@@ -1175,10 +1175,11 @@ The options of marks drawn as strokes: edges and lines.
 : Whether each row is dashed, using the theme's `dash` period. Defaults to `false`.
 
 {#strokeoptions-flow .member}
-**`flow`**`?:` [`ExprInput`](#exprinput) [¶](#strokeoptions-flow){.headerlink}
-: The speed of comets along each row, per second, in the unit of the theme's `flow` lengths.
-  Negative speeds flow backward. 0 draws no comets. Defaults to 0. When the speed changes, comets
-  continue from where they are.
+**`flow`**`?:` [`Flow`](#flow) [¶](#strokeoptions-flow){.headerlink}
+: Comets along each row: their speed per second, in the unit of the theme's `flow` lengths, or
+  `{ speed, width, length }` to give each row's comets their own size. Negative speeds flow
+  backward. 0 draws no comets. Defaults to 0. When the speed changes, comets continue from where
+  they are.
 
 (strokemarker)=
 
@@ -1222,6 +1223,40 @@ takes at most four, each a shape, an icon, or a symbol.
 {#strokemarker-visible .member}
 **`visible`**`?:` [`ExprInput`](#exprinput) [¶](#strokemarker-visible){.headerlink}
 : Which rows show it. Defaults to all.
+
+(flow)=
+
+### `Flow`
+
+{.signature}
+`type Flow =` [`ExprInput`](#exprinput) `|` [`FlowOptions`](#flowoptions)
+
+Comets along each row: their speed, or `{ speed, width, length }` to give each row's comets
+their own size.
+
+(flowoptions)=
+
+### `FlowOptions`
+
+{.signature}
+`interface FlowOptions`
+
+A flow that gives each row's comets their own size.
+
+{#flowoptions-speed .member}
+**`speed`**`:` [`ExprInput`](#exprinput) [¶](#flowoptions-speed){.headerlink}
+: The speed of comets along each row, per second, in the unit of the theme's `flow` lengths.
+  Negative speeds flow backward. 0 draws no comets.
+
+{#flowoptions-width .member}
+**`width`**`?:` [`Size`](#size) `| null` [¶](#flowoptions-width){.headerlink}
+: The width of each row's comet heads: CSS pixels, or `{ units }`. A head is never narrower than
+  its stroke. Defaults to the theme's `flow.width`.
+
+{#flowoptions-length .member}
+**`length`**`?:` [`ExprInput`](#exprinput) `| null` [¶](#flowoptions-length){.headerlink}
+: The length of each row's comet tails, in the unit of the theme's `flow` lengths. Defaults to the
+  theme's `flow.length`.
 
 (vertices)=
 
@@ -1788,12 +1823,14 @@ bound it in CSS pixels.
 : The size, in position units.
 
 {#units-atleast .member}
-**`atLeast`**`?: number | null` [¶](#units-atleast){.headerlink}
-: The minimum on-screen size in CSS pixels, however far the view zooms out.
+**`atLeast`**`?:` [`ExprInput`](#exprinput) `| null` [¶](#units-atleast){.headerlink}
+: The minimum on-screen size in CSS pixels, however far the view zooms out: a number, or each
+  row's own. A row with no value has no minimum.
 
 {#units-atmost .member}
-**`atMost`**`?: number | null` [¶](#units-atmost){.headerlink}
-: The maximum on-screen size in CSS pixels, however far the view zooms in.
+**`atMost`**`?:` [`ExprInput`](#exprinput) `| null` [¶](#units-atmost){.headerlink}
+: The maximum on-screen size in CSS pixels, however far the view zooms in: a number, or each row's
+  own. A row with no value has no maximum.
 
 ## Expressions
 
@@ -1821,8 +1858,9 @@ with `$` reads that field, and any other string is a CSS color. An object comput
 `interface FieldNode`
 
 A field's value in each row, from the mark's own table. With `from`, it reads another dataset's
-table, joined by row id. With `of`, it reads the row a reference field names. `"$name"` is the
-short form of `{ "field": "name" }`.
+table, joined by row id. With `of`, it reads the row a reference field names. With both, it
+reads the row of `from`'s table that has the id the reference names. `"$name"` is the short form
+of `{ "field": "name" }`.
 
 {#fieldnode-field .member}
 **`field`**`: string` [¶](#fieldnode-field){.headerlink}
@@ -1841,6 +1879,11 @@ short form of `{ "field": "name" }`.
 **`step`**`?: boolean` [¶](#fieldnode-step){.headerlink}
 : For a sampled field, reads the last frame at or before the shown coordinate instead of
   interpolating. Defaults to `false`.
+
+{#fieldnode-lag .member}
+**`lag`**`?: number` [¶](#fieldnode-lag){.headerlink}
+: For a sampled field, how far behind the shown coordinate it is read, in axis units. A row reads
+  a missing value before the field's first frame. Defaults to 0.
 
 (statenode)=
 
@@ -2030,7 +2073,7 @@ The result of the first case a value equals, else `otherwise`.
 {.signature}
 `interface ScaleNode`
 
-A value mapped linearly onto a range, clamped to the range.
+A value mapped onto a range, clamped to the range.
 
 {#scalenode-scale .member}
 **`scale`**`: [low: number, high: number]` [¶](#scalenode-scale){.headerlink}
@@ -2044,6 +2087,17 @@ A value mapped linearly onto a range, clamped to the range.
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#scalenode-domain){.headerlink}
 : The values mapped to the range's ends, or `all` for every value a field holds, in every frame of
   a sampled field. Defaults to the extent of the values shown.
+
+{#scalenode-center .member}
+**`center`**`?: number | null` [¶](#scalenode-center){.headerlink}
+: The value mapped to the middle of the range. A domain that fits the values shown, or `all` of
+  them, then reaches as far below it as above it, and `exponent` measures from it. A domain given
+  as two values stays as given.
+
+{#scalenode-exponent .member}
+**`exponent`**`?: number | null` [¶](#scalenode-exponent){.headerlink}
+: Maps each value by its distance from `center`, or from 0 without one, raised to this power with
+  its sign kept. The domain's ends map the same way. Defaults to 1, a linear mapping.
 
 (colormapnode)=
 
@@ -2067,6 +2121,16 @@ A value mapped through a colormap.
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#colormapnode-domain){.headerlink}
 : The values mapped to the colormap's ends, or `all` for every value a field holds, in every frame
   of a sampled field. Defaults to the extent of the values shown. A categorical map ignores it.
+
+{#colormapnode-center .member}
+**`center`**`?: number | null` [¶](#colormapnode-center){.headerlink}
+: The value mapped to the middle of the colormap, as a scale's `center` is: 0 keeps zero in the
+  middle of a diverging map. A categorical map ignores it.
+
+{#colormapnode-exponent .member}
+**`exponent`**`?: number | null` [¶](#colormapnode-exponent){.headerlink}
+: The power each value's distance from `center` is raised to, as a scale's `exponent` is. Defaults
+  to 1. A categorical map ignores it.
 
 (state)=
 

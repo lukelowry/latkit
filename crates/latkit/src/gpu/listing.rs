@@ -123,6 +123,7 @@ impl Listing {
                 variant: Variant::raster(Shader::Comets, entry),
                 shared: Some(Shared { view: input.view, mark: input.mark, offset: input.offset }),
                 bindings: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: input.pages.binding() },
                     wgpu::BindGroupEntry { binding: 9, resource: input.lists.binding() },
                     wgpu::BindGroupEntry { binding: 11, resource: screen.binding() },
                 ],

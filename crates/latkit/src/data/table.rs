@@ -120,6 +120,15 @@ pub(crate) struct Resolved {
 }
 
 impl Field {
+    /// The value of `row`. A sampled field's is what `sample` reads of its samples.
+    pub(crate) fn value(&self, row: usize, sample: impl FnOnce(&Samples) -> Option<f64>) -> Option<Value> {
+        match self {
+            Field::Values(column, _) => column.get(row),
+            Field::Reference(reference) => reference.ids.get(row),
+            Field::Sampled(samples, _) => sample(samples).map(Value::Number),
+        }
+    }
+
     pub(crate) fn kind(&self) -> Kind {
         match self {
             Field::Values(column, _) => column.kind(),
@@ -166,6 +175,11 @@ impl Reference {
     pub(crate) fn new(to: Name, ids: Column) -> Reference {
         let rows = Column::missing(&Values::from(Vec::<u32>::new()), 0);
         Reference { to, ids, rows, resolved: Arc::new([]), version: Version::next(), inverse: Arc::default() }
+    }
+
+    /// The id that row `row` names, whether or not its table has a row with it.
+    pub(crate) fn key(&self, row: usize) -> Option<IdRef<'_>> {
+        self.ids.at(row).and_then(|(values, i)| super::ids::key(values, i))
     }
 
     /// The target row that row `row` references, if it is wired.
@@ -434,11 +448,7 @@ impl Table {
     }
 
     pub(crate) fn value(&self, row: usize, field: &str, at: f64) -> Option<Value> {
-        match self.field_named(field)? {
-            Field::Values(column, _) => column.get(row),
-            Field::Reference(reference) => reference.ids.get(row),
-            Field::Sampled(samples, _) => samples.value(row, samples.frame_at(at)?).map(Value::Number),
-        }
+        self.field_named(field)?.value(row, |samples| samples.value(row, samples.frame_at(at)?))
     }
 
     /// A table of the given `rows` of this one, in that order, with every field. Used to remove
@@ -458,6 +468,15 @@ impl Table {
     /// The row with `id`.
     pub(crate) fn row(&self, id: IdRef<'_>) -> Option<usize> {
         self.index().ok()?.get(&self.ids, id)
+    }
+
+    /// The id row `row` reads another table by: the id `reference` names for it, or without a
+    /// reference, its own.
+    pub(crate) fn join_key<'a>(&'a self, row: usize, reference: Option<&'a Reference>) -> Option<IdRef<'a>> {
+        match reference {
+            Some(reference) => reference.key(row),
+            None => self.ids.key(row),
+        }
     }
 
     pub(crate) fn index(&self) -> Result<&Index> {

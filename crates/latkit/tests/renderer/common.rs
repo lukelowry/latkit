@@ -202,7 +202,8 @@ pub(super) fn rest<'a>(gpu: &'a Gpu, view: &mut View) -> Target<'a> {
 }
 
 /// Where comet heads lie along the screen polyline through `points`, in pixels along it from the
-/// first: the reddest pixel of each run of red, stepping a pixel at a time.
+/// first: the middle of the reddest pixels of each run of red, stepping a pixel at a time. A head is
+/// as red all the way across, so its reddest pixels are several.
 pub(super) fn heads_along(pixels: &[[u8; 4]], points: &[[f32; 2]]) -> Vec<u32> {
     let mut reds = Vec::new();
     for piece in points.windows(2) {
@@ -227,7 +228,10 @@ pub(super) fn heads_along(pixels: &[[u8; 4]], points: &[[f32; 2]]) -> Vec<u32> {
         while i < reds.len() && reds[i] > 60 {
             i += 1;
         }
-        heads.extend((start..i).max_by_key(|&i| reds[i]).map(|i| i as u32));
+        let peak = reds[start..i].iter().max().map_or(0, |&red| red.saturating_sub(8));
+        let reddest = |&at: &usize| reds[at] >= peak;
+        let ends = (start..i).find(reddest).zip((start..i).rfind(reddest));
+        heads.extend(ends.map(|(first, last)| usize::midpoint(first, last) as u32));
     }
     heads
 }

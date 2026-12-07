@@ -1,14 +1,14 @@
 // Mark glow on ordinary rows. Resolve opacity per vertex, before expanding its footprint.
-import package::lib::types::{GLOW_OPACITY_ROW, GLOW_TINT};
+import package::lib::types::{VALUE_GLOW_OPACITY, GLOW_TINT};
 import package::lib::bind::mark;
-import package::lib::state::uniform_or_row_word;
+import package::lib::state::mark_value;
 import package::lib::read::missing_bits;
 import package::lib::marker::glow_falloff;
 import package::lib::mark::coverage;
 
 // Row `row`'s glow opacity, from 0 to 1: the mark's, or the row's own. A missing value gives none.
 fn glow_strength(row: u32) -> f32 {
-    let bits = uniform_or_row_word(mark.glow_opacity, row, (mark.flags & GLOW_OPACITY_ROW) != 0u);
+    let bits = mark_value(VALUE_GLOW_OPACITY, row);
     return select(saturate(bitcast<f32>(bits)), 0.0, missing_bits(bits));
 }
 

@@ -485,8 +485,6 @@ export function continent(id: string): Case {
     positions[b * 2] = lon[b]!;
     positions[b * 2 + 1] = lat[b]!;
   }
-  const machineBus = Uint32Array.from(grid.machineBus);
-  const machinePower = Float32Array.from(grid.machinePower);
   const load = grid.load.slice(0, buses);
   const generation = grid.generation.slice(0, buses);
   const patch = new Patch()
@@ -517,10 +515,9 @@ export function continent(id: string): Case {
       'Machine',
       { count: machines },
       {
-        lon: Float64Array.from(machineBus, (b) => lon[b]!),
-        lat: Float64Array.from(machineBus, (b) => lat[b]!),
+        bus: reference('Bus', Uint32Array.from(grid.machineBus)),
         name: grid.machineNames,
-        power: machinePower,
+        power: Float32Array.from(grid.machinePower),
       },
     );
   return {
@@ -529,12 +526,9 @@ export function continent(id: string): Case {
     buses,
     lines,
     machines,
-    bytes: 0,
     named: false,
     positions,
     load,
     generation,
-    machineBus,
-    machinePower,
   };
 }

@@ -439,7 +439,8 @@ impl Host for Browser {
         let (pending, resolver) = Pending::new();
         let request = request.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            resolver.resolve(fetched(&request).await);
+            let bytes = fetched(&request, || resolver.is_cancelled()).await;
+            resolver.resolve(bytes);
         });
         pending
     }
@@ -543,8 +544,9 @@ impl Silence {
 /// Fetches the bytes of `request`. Returns no bytes on status 204 or 404. When a server ignores the
 /// requested range and sends the whole file, keeps only the range and stops reading at its end,
 /// unless that lies past [`WHOLE`]. Fails once the server is silent for [`PATIENCE`], before its
-/// answer or within the body.
-async fn fetched(request: &Request) -> crate::Result<Vec<u8>> {
+/// answer or within the body. Stops, cancelled, at the answer or at a piece of the body once
+/// `dropped` says nothing waits for the bytes.
+async fn fetched(request: &Request, dropped: impl Fn() -> bool) -> crate::Result<Vec<u8>> {
     let failed = |what: &str| Error::Io(format!("{} could not be read: {what}", request.url).into());
     let thrown = |error: JsValue| failed(&format!("{error:?}"));
     let silent = || failed(&format!("its server was silent for {} seconds", PATIENCE.as_secs()));
@@ -568,6 +570,9 @@ async fn fetched(request: &Request) -> crate::Result<Vec<u8>> {
     let mut silence = Silence::new();
     let response = silence.awaits(promise).await.ok_or_else(silent)?.map_err(thrown)?;
     let response: web_sys::Response = response.dyn_into().map_err(|_| failed("not a response"))?;
+    if dropped() {
+        return Err(Error::Cancelled);
+    }
     match response.status() {
         200 | 206 => {}
         204 | 404 => return Ok(Vec::new()),
@@ -589,6 +594,9 @@ async fn fetched(request: &Request) -> crate::Result<Vec<u8>> {
     // How many of the body's bytes have arrived. Reading stops at the end of those kept.
     let mut at = 0;
     while at < kept.end {
+        if dropped() {
+            return Err(Error::Cancelled);
+        }
         let read = silence.awaits(reader.read()).await.ok_or_else(silent)?.map_err(thrown)?;
         // The last read has no chunk.
         let chunk = js_sys::Reflect::get(&read, &"value".into()).map_err(thrown)?;

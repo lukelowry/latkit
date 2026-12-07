@@ -21,9 +21,9 @@ export {
   type LiveSelection,
   type LiveTilesOptions,
   type LiveUpdate,
-  type TileStore,
   type TileWriterOptions,
 } from './live.js';
+export { TileStore } from './store.js';
 export { load } from './load.js';
 export {
   Handle,
@@ -57,7 +57,7 @@ export {
 export * from './scene.js';
 export { colormapCss, colormaps, type ColormapCssOptions } from './colormap.js';
 export { Gpu, type GpuOptions } from './gpu.js';
-export { Playhead } from './playhead.js';
+export { Playhead, type AtEnd } from './playhead.js';
 export {
   View,
   type Area,

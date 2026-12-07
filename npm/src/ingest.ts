@@ -197,9 +197,6 @@ export class Ingest {
       const host = await endpoint();
       try {
         this.#description = await host.run(this.#open);
-        const metadata = JSON.parse(this.#open.metadata) as { chunk: number };
-        if (metadata.chunk === 0)
-          this.#open.metadata = JSON.stringify({ ...metadata, chunk: this.#description.chunk });
         // Recovery keeps its journal intact if this replacement worker also fails during replay.
         for (const command of this.#log)
           await host.run(

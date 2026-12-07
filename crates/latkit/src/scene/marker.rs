@@ -272,8 +272,9 @@ impl StrokeMarker {
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.size
             .iter()
-            .map(|size| &size.expr)
-            .chain([&self.at, &self.offset.expr, &self.visible])
+            .chain([&self.offset])
+            .flat_map(Size::exprs)
+            .chain([&self.at, &self.visible])
             .chain(&self.color)
             .chain(self.marker.inputs())
     }

@@ -27,13 +27,13 @@ export class Playhead extends Handle {
       at?: number;
       /** The coordinates it stays between. Defaults to none. */
       span?: readonly [number, number] | null;
-      /** Whether it wraps to the other end of its span instead of stopping. Defaults to false. */
-      loop?: boolean;
+      /** What it does at the end of its span. Defaults to `stop`. */
+      atEnd?: AtEnd;
     } = {},
   ) {
     super(new (wasm().Playhead)(options.at ?? 0), 'Playhead');
     if (options.span) this.span = options.span;
-    if (options.loop) this.loop = true;
+    if (options.atEnd) this.atEnd = options.atEnd;
   }
 
   /**
@@ -49,16 +49,16 @@ export class Playhead extends Handle {
   }
 
   /**
-   * Axis units per second it moves while it plays, backward when negative. While live, the rate the
-   * end of its span moves.
+   * Requested playback rate in axis units per second, backward when negative. While live, the
+   * measured rate of the span's end. Playback can slow as it approaches a growing end.
    */
   get rate(): number {
     return playhead(this).rate;
   }
 
   /**
-   * Whether it is moving. A live playhead that reached the end of its span waits there, not
-   * playing, until the span grows. `on('playing')` tells each change.
+   * Whether it is moving. A playhead that rests at the end of its span, live or with `atEnd`
+   * `wait`, is not playing until the span grows. `on('playing')` tells each change.
    */
   get playing(): boolean {
     return playhead(this).playing;
@@ -66,8 +66,8 @@ export class Playhead extends Handle {
 
   /**
    * Plays at `rate` axis units per second from the next frame, backward when negative. At the end of
-   * its span it stops, or wraps to the other end when it loops. A frame moves it at most a quarter
-   * second's worth, so a page that stalls or is hidden resumes where it was.
+   * its span it does what `atEnd` says. A frame moves it at most a quarter second's worth, so a page
+   * that stalls or is hidden resumes where it was.
    */
   play(rate = 1): void {
     playhead(this).play(rate);
@@ -110,13 +110,21 @@ export class Playhead extends Handle {
     playhead(this).span = span ? Float64Array.from(span) : undefined;
   }
 
-  /** Whether it wraps to the other end of its span instead of stopping. */
-  get loop(): boolean {
-    return playhead(this).looping;
+  /**
+   * What it does at the end of its span it plays toward.
+   *
+   * ```ts
+   * // Play a recording under way four times faster than it grows, then along its end.
+   * playhead.atEnd = 'wait';
+   * playhead.play(4);
+   * ```
+   */
+  get atEnd(): AtEnd {
+    return playhead(this).atEnd as AtEnd;
   }
 
-  set loop(loop: boolean) {
-    playhead(this).looping = loop;
+  set atEnd(atEnd: AtEnd) {
+    playhead(this).atEnd = atEnd;
   }
 
   /**
@@ -126,7 +134,7 @@ export class Playhead extends Handle {
   on(type: 'at', listener: (at: number) => void): () => void;
   /**
    * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
-   * a live playhead waits there for more. Returns a function that stops it.
+   * rests there for more. Returns a function that stops it.
    */
   on(type: 'playing', listener: (playing: boolean) => void): () => void;
   on(type: PlayheadEvent, listener: (value: never) => void): () => void {
@@ -159,6 +167,17 @@ export class Playhead extends Handle {
 }
 
 type PlayheadEvent = 'at' | 'playing';
+
+/**
+ * What a playhead does at the end of its span it plays toward.
+ *
+ * - `stop`: it stops.
+ * - `loop`: it wraps to the other end.
+ * - `wait`: playing forward, it rests there, and plays on at its rate when the span grows, as a
+ *   recording's does. It meets a growing end at the pace the end moves, so it does not stop at
+ *   each arrival. Playing backward, it stops.
+ */
+export type AtEnd = 'stop' | 'loop' | 'wait';
 
 /** @internal Returns the bindings playhead of `owner`. */
 export function playhead(owner: Playhead): bindings.Playhead {

@@ -502,17 +502,54 @@ fn queries_filter_sort_page_and_select() {
     assert!(data.query(&Query::of("Nope")).is_err());
 }
 
-#[cfg(feature = "gpu")]
 #[test]
-fn queries_read_sampled_fields_at_a_coordinate() {
-    use crate::{Query, field};
-    let data = sampled(2, 4);
-    let at_two = data.query(&Query::of("Line").at(2.0).select("flow", field("flow"))).expect("a query").table;
-    let flow = |row: usize, frame: usize| Value::Number(((((frame * 2 + row) * 7919) % 1000) as f64) - 500.0);
-    assert_eq!(at_two.get(1_u64, "flow"), Some(flow(1, 2)));
-    let last = data.query(&Query::of("Line")).expect("a query").table;
-    assert_eq!(last.kind("flow"), Some(crate::Kind::Number));
-    assert_eq!(last.get(0_u64, "flow"), Some(flow(0, 3)));
+fn queries_sample_fields_alike_in_selections_filters_and_sort_keys() {
+    use crate::{Order, Query, field};
+    let data = Data::new("d");
+    data.apply(
+        Patch::new()
+            .set(Table::new("t", Ids::count(3)))
+            .append("t", [0., 1.], [("w", vec![Some(0.), Some(4.), None, Some(10.), None, Some(6.)])])
+            .append("t", [3.], [("later", [1., 2., 3.])]),
+    )
+    .unwrap();
+    let snap = data.snapshot();
+    let w = field("w").lag(0.5);
+    let query = Query::of("t")
+        .select("direct", w.clone())
+        .select("sum", w.clone() + 0.0)
+        .select("step", w.clone().step())
+        .filter(w.clone().gt(3.0))
+        .sort(w, Order::Descending);
+    for query in [query.clone(), query.at(1.0)] {
+        let result = snap.query(&query).unwrap();
+        assert_eq!(result.total, 2);
+        assert_eq!(result.table.ids().collect::<Vec<_>>(), [Id::Number(0), Id::Number(1)]);
+        for (id, value, stepped) in [(0_u64, 5., 0.), (1, 4., 4.)] {
+            for name in ["direct", "sum"] {
+                assert_eq!(result.table.get(id, name), Some(Value::Number(value)));
+            }
+            assert_eq!(result.table.get(id, "step"), Some(Value::Number(stepped)));
+        }
+    }
+    let all = snap.query(&Query::of("t").at(0.5)).unwrap().table;
+    assert_eq!(all.get(0_u64, "w"), Some(Value::Number(5.)));
+    assert_eq!(all.get(2_u64, "w"), None);
+    let last = snap.query(&Query::of("t")).unwrap().table;
+    assert_eq!(last.kind("w"), Some(crate::Kind::Number), "without its history");
+    assert_eq!(last.get(0_u64, "w"), Some(Value::Number(10.)), "each field at its own last frame");
+    let w = field("w");
+    let scaled = snap
+        .query(
+            &Query::of("t")
+                .at(0.5)
+                .select("current", w.clone().scale(0.0..=1.0))
+                .select("history", w.scale(0.0..=1.0).domain_all()),
+        )
+        .unwrap()
+        .table;
+    assert_eq!(scaled.get(0_u64, "current"), Some(Value::Number(1.)));
+    assert_eq!(scaled.get(0_u64, "history"), Some(Value::Number(0.5)));
 }
 
 #[test]

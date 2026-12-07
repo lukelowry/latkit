@@ -379,12 +379,35 @@ impl Gpu {
     /// Errors if no adapter or device is available.
     pub async fn new() -> Result<Gpu> {
         #[cfg(not(target_arch = "wasm32"))]
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: if cfg!(target_arch = "wasm32") { wgpu::Backends::GL } else { wgpu::Backends::PRIMARY },
+        return Self::request(wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        }))
+        .await;
         #[cfg(target_arch = "wasm32")]
-        let (instance, browser) = browser::Browser::new()?;
+        Self::through(browser::Browser::new()?).await
+    }
+
+    /// Creates the WebGL2 device of `canvas`: the context the canvas has, or one made for it. A
+    /// page that makes the context while the WebAssembly loads has its first device sooner. The
+    /// context must be made with `alpha`, `antialias`, `depth`, and `stencil` false and
+    /// `preserveDrawingBuffer` true, as [`Gpu::new`] makes its own. Errors as [`Gpu::new`] does, and
+    /// if the canvas has a context made otherwise.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn from_canvas(canvas: web_sys::OffscreenCanvas) -> Result<Gpu> {
+        Self::through(browser::Browser::on(browser::Canvas::Offscreen(canvas))?).await
+    }
+
+    /// The device of `instance`, drawing through `browser`'s canvas.
+    #[cfg(target_arch = "wasm32")]
+    async fn through((instance, browser): (wgpu::Instance, browser::Browser)) -> Result<Gpu> {
+        let gpu = Self::request(instance).await?;
+        *gpu.0.browser.lock().unwrap_or_else(PoisonError::into_inner) = Some(browser);
+        Ok(gpu)
+    }
+
+    /// Requests the adapter and device of `instance`.
+    async fn request(instance: wgpu::Instance) -> Result<Gpu> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -412,12 +435,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| Error::Unsupported(format!("no GPU device: {e}").into()))?;
-        let gpu = Gpu::create(Some(instance), Some(adapter), device, queue);
-        #[cfg(target_arch = "wasm32")]
-        {
-            *gpu.0.browser.lock().unwrap_or_else(PoisonError::into_inner) = Some(browser);
-        }
-        Ok(gpu)
+        Ok(Gpu::create(Some(instance), Some(adapter), device, queue))
     }
 
     /// The most samples a pixel takes in its frames, once set.

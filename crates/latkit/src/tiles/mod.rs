@@ -41,10 +41,11 @@ use crate::pending::Watchers;
 /// **Time tiles**: a `frames.json` manifest, as
 /// [`Snapshot::to_tiles`](crate::Snapshot::to_tiles) writes it. The history of each sampled field
 /// is fetched in spans. A line tracing a field fetches the level of detail the plot window draws
-/// at. A mark showing a field fetches the frames around the view's coordinate. While a span loads,
-/// the finer spans drawn before within it are drawn, or else the coarser span above it. The base
-/// dataset needs at least the axis and the tables' rows. A span holds every row of its table.
-/// [`Tiles::live`] draws a [`Recording`](crate::Recording) as it grows.
+/// at. A mark showing a field fetches the frames around the view's coordinate, and shows the frames
+/// it showed until they arrive. While a span loads, the finer spans drawn before within it are
+/// drawn, or else the coarser span above it. The base dataset needs at least the axis and the
+/// tables' rows. A span holds every row of its table. [`Tiles::live`] draws a
+/// [`Recording`](crate::Recording) as it grows.
 ///
 /// **Vector tiles**: a PMTiles archive, a TileJSON document, or a URL template with `{z}`, `{x}`,
 /// and `{y}`. Tiles are fetched as the camera needs them. Each layer becomes a table of the
@@ -78,35 +79,11 @@ pub struct Tiles {
     pub(crate) live: Option<Arc<Mutex<Live>>>,
 }
 
-/// A live recording's tiles: the recording, its head before the last publication released
-/// entries, so a view drawing them finds them even when the publication came before its frame,
-/// the sets yet to take that head, and its span template.
+/// A live recording's tiles: the recording, which keeps the archived entries that fit its limit
+/// for every view to read, and its span template.
 pub(crate) struct Live {
     pub(crate) recording: crate::RecordingHead,
-    pub(crate) previous: Option<Arc<Handoff>>,
-    waiting: Vec<u64>,
     pub(crate) template: String,
-}
-
-impl Live {
-    /// Notes that set `set` took `handoff`, once it drew what the publication released, or with
-    /// `None`, stopped drawing. Once every set that drew the recording when it was published has,
-    /// the head before it is dropped, freeing the entries the publication released.
-    pub(crate) fn took(&mut self, set: u64, handoff: Option<&Arc<Handoff>>) {
-        if handoff.is_some_and(|handoff| !self.previous.as_ref().is_some_and(|p| Arc::ptr_eq(p, handoff))) {
-            return;
-        }
-        self.waiting.retain(|&id| id != set);
-        if self.waiting.is_empty() {
-            self.previous = None;
-        }
-    }
-}
-
-/// A recording's head before a publication, and what was archived then.
-pub(crate) struct Handoff {
-    head: crate::Snapshot,
-    archived: Vec<Vec<u64>>,
 }
 
 /// Fetches a tile source's files in place of the host.
@@ -130,9 +107,11 @@ impl Tiles {
         Tiles { name: name.into(), url: url.into(), fetch: None, refreshes: Arc::default(), live: None }
     }
 
-    /// The tiles of `recording`, drawn as dataset `name`. Every view shares its pages, and fetches
-    /// the archived spans it needs at `template`, resolved against `url`, which names `{field}`,
-    /// `{level}`, and `{index}` as a manifest's does.
+    /// The tiles of `recording`, drawn as dataset `name`. Every view shares its pages. Archived
+    /// entries stay in memory while all it holds fits the recording's limit, the earliest released
+    /// first. A view fetches the archived spans it needs that were released at `template`,
+    /// resolved against `url`, which names `{field}`, `{level}`, and `{index}` as a manifest's
+    /// does. A field draws from the batch it joins the recording with.
     pub fn live(
         name: impl Into<Name>,
         url: impl Into<Arc<str>>,
@@ -140,7 +119,7 @@ impl Tiles {
         template: String,
     ) -> Self {
         let mut tiles = Self::new(name, url);
-        tiles.live = Some(Arc::new(Mutex::new(Live { recording, previous: None, waiting: Vec::new(), template })));
+        tiles.live = Some(Arc::new(Mutex::new(Live { recording: recording.keeping(), template })));
         tiles
     }
 
@@ -168,26 +147,13 @@ impl Tiles {
         Ok(taken)
     }
 
-    /// The coverage that this reader can release from the entries it already holds.
-    pub fn publishable(&self) -> crate::Result<String> {
-        Ok(self.recording_state()?.recording.ends_json(false))
-    }
-
-    /// Releases the entries a publication archived (see [`Recording::publish`](crate::Recording::publish)),
-    /// and wakes every view drawing it. A view showing them keeps drawing them.
-    pub fn publish(&self, seq: u64, ends: Vec<Vec<u64>>, terminal: bool) -> crate::Result<()> {
-        let mut state = self.recording_state()?;
-        let before = state.recording.snapshot();
-        let archived = state.recording.archived().to_vec();
-        state.recording.publish(seq, ends, terminal)?;
-        if before != state.recording.snapshot() {
-            // Only the sets drawing the recording now may hold none of what it released.
-            state.waiting = self.refreshes.views.ids();
-            state.previous = (!state.waiting.is_empty()).then(|| Arc::new(Handoff { head: before, archived }));
-        }
-        drop(state);
+    /// Marks the entries a publication archived, and wakes every view drawing the recording. A
+    /// view showing entries that leave memory keeps drawing them. Returns whether the publication
+    /// was taken whole (see [`RecordingHead::publish`](crate::RecordingHead::publish)).
+    pub fn publish(&self, seq: u64, ends: &[Vec<u64>], terminal: bool) -> crate::Result<bool> {
+        let taken = self.recording_state()?.recording.publish(seq, ends, terminal)?;
         self.refreshes.views.wake_all();
-        Ok(())
+        Ok(taken)
     }
 
     /// The same tiles, with their files fetched by `fetch` instead of the host: the index at
@@ -264,8 +230,8 @@ impl Key for TileKey {
 }
 
 /// A span of a sampled field's history. At level 0 it is `chunk` frames starting at frame
-/// `index Ã— chunk`. At level `k` it is `chunk` buckets of `8^k` frames starting at bucket
-/// `index Ã— chunk`, each bucket holding every row's minimum and maximum over its frames. Eight
+/// `index × chunk`. At level `k` it is `chunk` buckets of `8^k` frames starting at bucket
+/// `index × chunk`, each bucket holding every row's minimum and maximum over its frames. Eight
 /// spans make the span one level up, as four tiles make the tile one zoom out.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) struct Span {

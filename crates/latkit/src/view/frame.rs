@@ -668,12 +668,12 @@ impl View {
 
     /// What marks read of sampled fields, for time tiles to fetch: the plot window, its pixel
     /// columns, and the most entries a trace holds, the coordinate shown, and each field a mark's
-    /// program reads, and how its marks use it. A line not compiled yet, as before its dataset
-    /// arrives, reads the field it traces. The marks of a scene set since count too, so tiles given
-    /// with it load what it draws.
+    /// program reads, how its marks use it, and how far behind the coordinate they sample it. A
+    /// line not compiled yet, as before its dataset arrives, reads the field it traces. The marks
+    /// of a scene set since count too, so tiles given with it load what it draws.
     fn reading(&self) -> crate::tiles::Reading {
         let Window { across, columns, most, .. } = self.trace_window();
-        let mut fields = Vec::new();
+        let (mut fields, mut lags) = (Vec::new(), Vec::new());
         let incoming = self.incoming.iter().flat_map(|incoming| self.incoming_marks(incoming));
         for shown in self.marks.iter().chain(incoming) {
             let style = shown.mark.style();
@@ -695,12 +695,15 @@ impl View {
                 let reads = crate::tiles::FieldReads {
                     trace: column.trace,
                     sample: !column.trace,
-                    history: compiled.program.histories.iter().any(|&(_, c)| c as usize == i),
+                    history: compiled.program.histories.iter().any(|domain| domain.column as usize == i),
                 };
+                if column.sampled && !column.trace {
+                    lags.push((data.clone(), table.clone(), column.name.clone(), column.lag));
+                }
                 fields.push((data, table, column.name.clone(), reads));
             }
         }
-        let mut reading = crate::tiles::Reading { across, columns, most, at: self.at, fields };
+        let mut reading = crate::tiles::Reading { across, columns, most, at: self.at, fields, lags };
         reading.group_fields();
         reading
     }
@@ -727,7 +730,7 @@ impl View {
             let rows = drawing.map_or(Rows::Own, |drawing| Rows::Held(drawing));
             let window = Window { steps: compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER), ..window };
             let orders = orders.get(&style.data).map_or(&[][..], Vec::as_slice);
-            let inputs = Inputs { all: &self.snapshots, at, window, orders };
+            let inputs = Inputs { all: &self.snapshots, at, tiles: &self.derived.tiles, window, orders };
             let staged = self.staged.get(&style.data).and_then(|s| s.of(i));
             if let Some(rebuilt) = shown.tables.rebuild(&compiled.program, &source, rows, &inputs, staged, inner) {
                 self.staged.entry(style.data.clone()).or_default().put(i, rebuilt, inner);
@@ -908,12 +911,12 @@ impl View {
                 });
                 shown.constants[text.constant as usize] = code;
             }
-            for &(constant, column) in &program.histories {
-                let column = &program.columns[column as usize];
+            for domain in &program.histories {
+                let column = &program.columns[domain.column as usize];
                 let Some((_, table)) = source.table_of(column, &self.snapshots) else { continue };
-                if let Some([least, most]) = history(table, &column.name, constant, &mut shown.histories) {
-                    shown.constants[constant as usize + 1] = least.to_bits();
-                    shown.constants[constant as usize + 2] = most.to_bits();
+                if let Some(extent) = history(table, &column.name, domain.constant, &mut shown.histories) {
+                    let at = domain.constant as usize;
+                    shown.constants[at + 1..at + 3].copy_from_slice(&domain.ends(extent).map(f32::to_bits));
                 }
             }
         }
@@ -957,18 +960,5 @@ fn history(
     }
     seen.retain(|(c, _)| *c != constant);
     seen.push((constant, version));
-    if let Some((_, domain)) = samples.recorded {
-        return domain;
-    }
-    let frames = samples.start()..samples.end();
-    if samples.contains_run(&crate::data::Run { level: 0, entries: frames.clone() }) {
-        let extent = samples.value_extent(frames);
-        if extent.iter().all(|v| v.is_finite()) {
-            return Some(extent);
-        }
-    }
-    let envelope = table.envelope(field, samples.span()?, 1, None).ok()?;
-    let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
-    let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
-    Some([least, most])
+    table.history_extent(field, samples)
 }

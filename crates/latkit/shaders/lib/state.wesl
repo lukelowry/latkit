@@ -8,6 +8,7 @@ import package::lib::types::{
     VERTEX_STATUS, VERTEX_HALF, VERTEX_ELEVATION, VERTEX_RANGE, VERTEX_FLAGS, EDGE_FROM, EDGE_TO,
     EDGE_COLOR, EDGE_WIDTH, EDGE_FLOW, EDGE_TRAVEL, EDGE_FLAGS,
     LINE_COLOR, LINE_WIDTH, LINE_FLOW, LINE_TRAVEL, LINE_FLAGS, AREA_COLOR, AREA_FLAGS, MARK_EDGES, MARK_LINES,
+    VALUE_SIZE_RANGE,
 };
 import package::lib::bind::{program, mark, word, pages};
 import package::lib::words::word_quad;
@@ -48,7 +49,7 @@ struct Area {
 }
 
 // Packs a range of CSS pixels into one word: each end in 16 bits, in 1/16 pixel, up to 4095.9375
-// pixels. An upper end of 65535 means no upper bound.
+// pixels. An upper end of 65535 means no upper bound. `Size::range` packs the same on the CPU.
 fn pack_range(range: vec2f) -> u32 {
     let ends = vec2u(round(clamp(range, vec2f(0.0), vec2f(4095.9375)) * 16.0));
     let top = select(ends.y, 65535u, range.y > 4095.9375);
@@ -153,4 +154,15 @@ fn uniform_or_row_word(stored: u32, row: u32, from_row: bool) -> u32 {
         return word(row_at(row) + stored);
     }
     return stored;
+}
+
+// Value `value` (a `VALUE_` code) of the current mark for `row`: the mark's, or the row's own.
+fn mark_value(value: u32, row: u32) -> u32 {
+    return uniform_or_row_word(mark.values[value / 4u][value % 4u], row, (mark.by_row & (1u << value)) != 0u);
+}
+
+// The CSS pixels the size of the current mark's `row` stays within: a stroke's width, or a vertex's
+// half size.
+fn size_range(row: u32) -> vec2f {
+    return unpack_range(mark_value(VALUE_SIZE_RANGE, row));
 }

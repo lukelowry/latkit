@@ -1,7 +1,8 @@
 /** Exercises the public package on real WebGL2: unequal canvases, exact hits, exports, prompt
- * waits, and loss. Use `--webkit` or `--firefox` to check another browser. */
+ * waits, loss, and a store in the origin private file system. Use `--webkit` or `--firefox` to
+ * check another browser. */
 import path from 'node:path';
-import type { Gpu, View } from 'latkit';
+import type { Gpu, LatkitError, View } from 'latkit';
 import { deadline, engineOf, errorsOf, launch, serve, STEP } from './browser.ts';
 
 declare global {
@@ -382,6 +383,33 @@ try {
     'worker-owned WebGL2 offscreen canvas',
   );
   console.log(JSON.stringify({ worker }, null, 2));
+  const store = await deadline(
+    page.evaluate(async (module) => {
+      const { TileStore } = (await import(module)) as typeof import('latkit');
+      const name = `gate-${crypto.randomUUID()}`;
+      try {
+        // Opening writes a file, replaces it, and reads it back through the worker.
+        const store = await TileStore.opfs(name);
+        await store.put('spans/0.latk', Uint8Array.of(1, 2, 3));
+        const span = (await store.read('spans/0.latk')) as Blob;
+        return { span: [...new Uint8Array(await span.arrayBuffer())] };
+      } catch (error) {
+        // Playwright's WebKit refuses the file system, as a private window does.
+        if ((error as LatkitError).code !== 'unsupported') throw error;
+        return { skipped: 'no origin private file system' };
+      } finally {
+        await navigator.storage
+          .getDirectory()
+          .then((root) => root.removeEntry(name, { recursive: true }))
+          .catch(() => {});
+      }
+    }, module),
+    STEP,
+    'a store in the origin private file system',
+  );
+  console.log(JSON.stringify({ store }, null, 2));
+  if (store.span && store.span.join() !== '1,2,3')
+    throw new Error(`the store read back ${store.span.join()}`);
   if (errors.length) throw new Error(errors.join('\n'));
 } finally {
   await chrome.close();

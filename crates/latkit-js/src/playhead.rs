@@ -71,14 +71,28 @@ impl Playhead {
         self.0.set_live(live);
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn looping(&self) -> bool {
-        self.0.looping()
+    /// What it does at the end of its span: `stop`, `loop`, or `wait`.
+    #[wasm_bindgen(getter, js_name = atEnd)]
+    pub fn at_end(&self) -> String {
+        use latkit::web::AtEnd;
+        match self.0.at_end() {
+            AtEnd::Stop => "stop",
+            AtEnd::Loop => "loop",
+            AtEnd::Wait => "wait",
+        }
+        .into()
     }
 
-    #[wasm_bindgen(setter)]
-    pub fn set_looping(&self, looping: bool) {
-        self.0.set_looping(looping);
+    #[wasm_bindgen(setter, js_name = atEnd)]
+    pub fn set_at_end(&self, at_end: &str) -> Result<(), Error> {
+        use latkit::web::AtEnd;
+        self.0.set_at_end(match at_end {
+            "stop" => AtEnd::Stop,
+            "loop" => AtEnd::Loop,
+            "wait" => AtEnd::Wait,
+            _ => return Err(latkit::Error::invalid("expected `stop`, `loop`, or `wait`").at("atEnd").into()),
+        });
+        Ok(())
     }
 
     /// Calls `listener` with the coordinate whenever it moves, for `at`, or with whether it plays

@@ -73,13 +73,9 @@ const software = engine === 'chromium' && (flags.software || process.platform ==
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baselines = path.join(here, 'baselines');
 const results = path.resolve(here, '../target/bench');
-/** latkit draws with WebGL2, so WebGPU is off. A preserved package (`LATKIT_PACKAGE`) from before
- * WebGL2 draws with WebGPU instead, whose timestamps have full precision only with developer
- * features. The page steps each frame as soon as the GPU finishes the last, so the display's frame
- * rate never affects a run. */
-const FLAGS = process.env.LATKIT_PACKAGE
-  ? ['--enable-webgpu-developer-features']
-  : ['--disable-webgpu'];
+/** latkit draws with WebGL2, so WebGPU is off. The page steps each frame as soon as the GPU
+ * finishes the last, so the display's frame rate never affects a run. */
+const FLAGS = ['--disable-webgpu'];
 /** The page size. It is the same on every machine so work counts compare, and small enough that
  * SwiftShader draws a frame quickly. */
 const PAGE = { viewport: { width: 800, height: 500 }, deviceScaleFactor: 2 };

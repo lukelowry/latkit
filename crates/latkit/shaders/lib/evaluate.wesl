@@ -4,7 +4,7 @@ import package::lib::types::{
     NONE, MISSING, MISSING_COLOR, STACK, VISIBLE, PLACED, FADE_IN, FADE_OUT, ENTERING, PAGE_ROWS, FRESH,
     BLEND_KEEP, BLEND_NUMBER, BLEND_COLOR, BLEND_POSITION,
     VERTEX_POSITION, VERTEX_ELEVATION, VERTEX_FLAGS, VERTEX_HALF, VERTEX_RANGE, HALF_UNITS, OWN_HEIGHT, SIZED,
-    MARK_VERTICES, OP_SELECTED, OP_HOVERED, OP_RELATED, OP_POINTER,
+    MARK_VERTICES, OP_SELECTED, OP_HOVERED, OP_RELATED, OP_POINTER, DOMAIN_FITTED, DOMAIN_CENTERED, VALUE_SIZE_RANGE,
 };
 import package::lib::bind::{frame, program, mark, word, pages, theme_word};
 import package::lib::state::{travel_words, pack_range, record_at};
@@ -45,18 +45,22 @@ fn constant_float(i: u32) -> f32 {
     return bitcast<f32>(constant(i));
 }
 
-// The domain whose record starts at constant `at`: a fitted flag, least, greatest, and reduction
-// index. A fitted domain reads its reduction, and is (0, 1) while no row has a value.
+// The domain whose record starts at constant `at`: its kind, least, greatest, and reduction index.
+// A fitted domain reads its reduction, and is (0, 1) while no row has a value. A centered one then
+// reaches as far below 0, where its center lies, as above it.
 fn domain(at: u32) -> vec2f {
-    if constant(at) == 0u {
+    let kind = constant(at);
+    if (kind & DOMAIN_FITTED) == 0u {
         return vec2f(constant_float(at + 1u), constant_float(at + 2u));
     }
     let d = 2u * (mark.domains + constant(at + 3u));
     let high = domain_word(d + 1u);
-    if high == 0u {
-        return vec2f(0.0, 1.0);
+    var ends = vec2f(0.0, 1.0);
+    if high != 0u {
+        ends = vec2f(unordered(~domain_word(d)), unordered(high));
     }
-    return vec2f(unordered(~domain_word(d)), unordered(high));
+    let reach = max(abs(ends.x), abs(ends.y));
+    return select(ends, vec2f(-reach, reach), (kind & DOMAIN_CENTERED) != 0u);
 }
 
 // Where word `w` of `row` lies, given page table `table`. Words from `mark.stride` on are extra
@@ -202,6 +206,15 @@ fn store_flag(row: u32, w: u32, bit: u32, on: bool) {
     store(row, w, select(stored & ~bit, stored | bit, on) & ~(ENTERING | FADE_IN | FADE_OUT));
 }
 
+// Stores `value`, a number of CSS pixels, as one end of the range word `w` packs (see
+// `pack_range`): its upper end where `upper` is not 0, else its lower. A missing value leaves that
+// end without a bound.
+fn store_range(row: u32, w: u32, upper: u32, value: u32) {
+    let px = select(number(value), select(0.0, 3.4e38, upper != 0u), missing_bits(value));
+    let half = select(0xffffu, 0xffff0000u, upper != 0u);
+    store(row, w, (load(row, w) & ~half) | (pack_range(vec2f(px)) & half));
+}
+
 // Stores a position (from data, or from the scene's layout) as the high and low parts of x and y, and sets `PLACED`. A missing x or y clears `PLACED` instead.
 fn position(row: u32, w: u32, x: vec2u, y: vec2u) {
     let flags = w + VERTEX_FLAGS - VERTEX_POSITION;
@@ -231,7 +244,11 @@ fn finish_channels(row: u32) {
         let units = select(0u, HALF_UNITS, (mark.units & (1u << VERTEX_HALF)) != 0u);
         let own = select(0u, OWN_HEIGHT, (mark.flags & SIZED) != 0u);
         store(row, flags, (load(row, flags) & ~(HALF_UNITS | OWN_HEIGHT)) | units | own);
-        store(row, VERTEX_RANGE, pack_range(vec2f(mark.size_min, mark.size_max)));
+        // Every vertex row keeps its range, which edges ending on it read: the mark's, unless its
+        // channels stored the row's own.
+        if (mark.by_row & (1u << VALUE_SIZE_RANGE)) == 0u {
+            store(row, VERTEX_RANGE, mark.values[0].x);
+        }
     }
 }
 
@@ -290,4 +307,5 @@ fn k_fallback(x: u32, slot: u32) -> u32 { return fallback(x, slot); }
 fn k_load(row: u32, w: u32) -> u32 { return load(row, w); }
 fn k_store(row: u32, w: u32, value: u32) { store(row, w, value); }
 fn k_store_flag(row: u32, w: u32, bit: u32, on: bool) { store_flag(row, w, bit, on); }
+fn k_store_range(row: u32, w: u32, upper: u32, value: u32) { store_range(row, w, upper, value); }
 fn k_position(row: u32, w: u32, x: vec2u, y: vec2u) { position(row, w, x, y); }

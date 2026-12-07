@@ -7,7 +7,7 @@
 //! | ------------------------------------------------------------ | ---------------------------------- |
 //! | `"$x"`                                                       | `field("x")`                       |
 //! | `{ "field": "x", "from": ["data", "Table"], "step": true }`  | `field("x").from_table(..).step()` |
-//! | `{ "field": "x", "of": "from" }`                             | `field("x").of("from")`            |
+//! | `{ "field": "x", "of": "from", "lag": 0.5 }`                 | `field("x").of("from").lag(0.5)`   |
 //! | `"#ffb000"`, `"rebeccapurple"`                               | a [`Color`]                        |
 //! | `null`                                                       | `Expr::missing()`                  |
 //! | `{ "state": "selected" }`                                    | `selected()`, `hovered()`, …       |
@@ -18,6 +18,7 @@
 //! | `{ "scale": [0, 1], "value": a, "domain": [lo, hi] }`        | `a.scale(..).domain(..)`           |
 //! | `{ "colormap": "viridis", "value": a, "domain": [lo, hi] }`  | `a.colormap(..).domain(..)`        |
 //! | `{ "units": a, "atLeast": 2, "atMost": 20 }` (sizes only)    | `units(a).at_least(..)`            |
+//! | `{ "speed": a, "width": 6, "length": 40 }` (flows only)      | `Flow::of(a).width(..).length(..)` |
 //!
 //! `neg`, `not`, `abs`, `sqrt`, `sin`, `cos`, `floor`, `ln`, and `exp` take one argument. `add`,
 //! `sub`, `mul`, `div`, `rem`, `pow`, `brightness`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `and`, and
@@ -252,12 +253,18 @@ form! {
     from "from": (Name, Name),
     of "of": Name,
     step "step": bool,
+    lag "lag": f64,
     otherwise "otherwise": Expr as value,
     value "value": Expr as value,
     domain "domain": DomainForm,
+    center "center": f64,
+    exponent "exponent": f64,
     pub(crate) units "units": Expr as value,
-    pub(crate) at_least "atLeast": f32,
-    pub(crate) at_most "atMost": f32,
+    pub(crate) at_least "atLeast": Expr as value,
+    pub(crate) at_most "atMost": Expr as value,
+    pub(crate) speed "speed": Expr as value,
+    pub(crate) width "width": Size,
+    pub(crate) length "length": Expr as value,
     pub(crate) text "text": Expr as value,
     pub(crate) size "size": Length,
     pub(crate) place "place": Arc<str>,
@@ -330,19 +337,57 @@ impl Form {
         let kind = own[0];
         self.only(kind, own)?;
         let Form {
-            field, state, when, r#match, cases, scale, colormap, from, of, step, otherwise, value, domain, ..
+            field,
+            state,
+            when,
+            r#match,
+            cases,
+            scale,
+            colormap,
+            from,
+            of,
+            step,
+            lag,
+            otherwise,
+            value,
+            domain,
+            center,
+            exponent,
+            ..
         } = self;
         let needs = |key: &str| format!("{kind} needs {key}");
+        // A mapping with the options given. Without a domain, it fits the values shown.
+        let mapped = |mapped: super::Mapped| -> Expr {
+            let mapped = match domain {
+                Some(DomainForm::Range([lo, hi])) => mapped.domain(lo..=hi),
+                Some(DomainForm::All(All::All)) => mapped.domain_all(),
+                None => mapped,
+            };
+            let mapped = match center {
+                Some(center) => mapped.center(center),
+                None => mapped,
+            };
+            match exponent {
+                Some(exponent) => mapped.exponent(exponent).into(),
+                None => mapped.into(),
+            }
+        };
         Ok(match kind {
             "field" => {
-                let expr = super::field(field.expect("present"));
-                let expr = match (from, of) {
-                    (Some(_), Some(_)) => return Err("a field is read from a table or of a reference, not both".into()),
-                    (Some((data, table)), None) => expr.from_table(data, table),
-                    (None, Some(reference)) => expr.of(reference),
-                    (None, None) => expr,
-                };
-                if step == Some(true) { expr.step() } else { expr }
+                let mut expr = super::field(field.expect("present"));
+                if let Some((data, table)) = from {
+                    expr = expr.from_table(data, table);
+                }
+                if let Some(reference) = of {
+                    expr = expr.of(reference);
+                }
+                if step == Some(true) {
+                    expr = expr.step();
+                }
+                match lag {
+                    Some(lag) => expr.lag(lag),
+                    None => expr,
+                }
             }
             "state" => node(Node::State(state.expect("present"))),
             "when" => {
@@ -356,19 +401,10 @@ impl Form {
             }
             "scale" => {
                 let [lo, hi] = scale.expect("present");
-                domained(value.ok_or_else(|| needs("a value"))?.scale(lo..=hi), domain)
+                mapped(value.ok_or_else(|| needs("a value"))?.scale(lo..=hi))
             }
-            _ => domained(value.ok_or_else(|| needs("a value"))?.colormap(colormap.expect("present")), domain),
+            _ => mapped(value.ok_or_else(|| needs("a value"))?.colormap(colormap.expect("present"))),
         })
-    }
-}
-
-/// `mapped` with `domain` when given, else fitted to the values shown.
-fn domained(mapped: super::Mapped, domain: Option<DomainForm>) -> Expr {
-    match domain {
-        Some(DomainForm::Range([lo, hi])) => mapped.domain(lo..=hi).into(),
-        Some(DomainForm::All(All::All)) => mapped.domain_all().into(),
-        None => mapped.into(),
     }
 }
 
@@ -463,7 +499,8 @@ macro_rules! kinds {
 
 kinds! {
     /// A field's value in each row, from the mark's own table. With `from`, it reads another
-    /// dataset's table, joined by row id. With `of`, it reads the row a reference field names.
+    /// dataset's table, joined by row id. With `of`, it reads the row a reference field names. With
+    /// both, it reads the row of `from`'s table that has the id the reference names.
     /// `"$name"` is the short form of `{ "field": "name" }`.
     FieldNode {
         /// The field's name.
@@ -480,6 +517,10 @@ kinds! {
         /// interpolating. Defaults to `false`.
         #[serde(default)]
         step: bool,
+        /// For a sampled field, how far behind the shown coordinate it is read, in axis units. A
+        /// row reads a missing value before the field's first frame. Defaults to 0.
+        #[serde(default)]
+        lag: f64,
     }
     /// View state of each row, such as whether it is selected.
     StateNode {
@@ -507,7 +548,7 @@ kinds! {
         #[serde(default)]
         otherwise: Option<Expr>,
     }
-    /// A value mapped linearly onto a range, clamped to the range.
+    /// A value mapped onto a range, clamped to the range.
     ScaleNode {
         /// The range.
         #[schemars(extend("tsType" = "[low: number, high: number]"))]
@@ -519,6 +560,17 @@ kinds! {
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
         domain: Option<DomainForm>,
+        /// The value mapped to the middle of the range. A domain that fits the values shown, or
+        /// `all` of them, then reaches as far below it as above it, and `exponent` measures from
+        /// it. A domain given as two values stays as given.
+        #[serde(default)]
+        center: Option<f64>,
+        /// Maps each value by its distance from `center`, or from 0 without one, raised to this
+        /// power with its sign kept. The domain's ends map the same way. Defaults to 1, a linear
+        /// mapping.
+        #[serde(default)]
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        exponent: Option<f64>,
     }
     /// A value mapped through a colormap.
     ColormapNode {
@@ -533,6 +585,15 @@ kinds! {
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
         domain: Option<DomainForm>,
+        /// The value mapped to the middle of the colormap, as a scale's `center` is: 0 keeps zero in
+        /// the middle of a diverging map. A categorical map ignores it.
+        #[serde(default)]
+        center: Option<f64>,
+        /// The power each value's distance from `center` is raised to, as a scale's `exponent` is.
+        /// Defaults to 1. A categorical map ignores it.
+        #[serde(default)]
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        exponent: Option<f64>,
     }
 }
 
@@ -562,14 +623,14 @@ pub(crate) enum All {
 struct Units {
     /// The size, in position units.
     units: Expr,
-    /// The minimum on-screen size in CSS pixels, however far the view zooms out.
+    /// The minimum on-screen size in CSS pixels, however far the view zooms out: a number, or each
+    /// row's own. A row with no value has no minimum.
     #[serde(default)]
-    #[schemars(range(min = 0))]
-    at_least: Option<f32>,
-    /// The maximum on-screen size in CSS pixels, however far the view zooms in.
+    at_least: Option<Expr>,
+    /// The maximum on-screen size in CSS pixels, however far the view zooms in: a number, or each
+    /// row's own. A row with no value has no maximum.
     #[serde(default)]
-    #[schemars(range(min = 0))]
-    at_most: Option<f32>,
+    at_most: Option<Expr>,
 }
 
 /// An expression's schema is `ExprNode`. Its TypeScript type also accepts the builders.
@@ -664,8 +725,14 @@ impl<'de> Deserialize<'de> for Size {
         let size = |written: Written| match written {
             Written::Object(form) if form.units.is_some() => {
                 form.only("a size in units", &["units", "atLeast", "atMost"])?;
-                let px = [form.at_least.unwrap_or(0.0).max(0.0), form.at_most.unwrap_or(f32::INFINITY)];
-                Ok(Size { expr: form.units.expect("present"), units: true, px })
+                let mut size = crate::units(form.units.expect("present"));
+                if let Some(px) = form.at_least {
+                    size = size.at_least(px);
+                }
+                if let Some(px) = form.at_most {
+                    size = size.at_most(px);
+                }
+                Ok(size)
             }
             written => written.expr().map(Size::from),
         };
@@ -887,21 +954,27 @@ mod tests {
             "a label's text where `on` holds, and none elsewhere"
         );
         assert_eq!(
-            parse(r#"{"field": "vm", "from": ["weather", "Station"], "step": true}"#),
-            field("vm").from_table("weather", "Station").step()
+            parse(r#"{"field": "vm", "from": ["weather", "Station"], "of": "bus", "step": true, "lag": 0.5}"#),
+            field("vm").from_table("weather", "Station").of("bus").step().lag(0.5)
         );
         assert_eq!(
             parse(r#"{"colormap": "balance", "value": "$vm", "domain": [0.9, 1.1]}"#),
             field("vm").colormap(Colormap::BALANCE).domain(0.9..=1.1).into()
         );
-        assert_eq!(parse(r#"{"scale": [2, 8], "value": "$kv"}"#), field("kv").scale(2.0..=8.0).into());
+        assert_eq!(
+            parse(r#"{"scale": [2, 8], "value": "$kv", "domain": "all", "center": 0, "exponent": 0.5}"#),
+            field("kv").scale(2.0..=8.0).domain_all().center(0.0).exponent(0.5).into()
+        );
         assert_eq!(parse(r#"{"is": ["$kind", "substation"]}"#), field("kind").is("substation"));
         assert_eq!(parse(r#"{"contains": ["$name", "lake"]}"#), field("name").contains("lake"));
         let size = |json: &str| serde_json::from_str::<Size>(json).expect("a size");
         assert_eq!(size("3"), Size::from(3.0));
         assert_eq!(size("\"$r\""), Size::from(field("r")));
         assert_eq!(size(r#"{"units": 3}"#), crate::units(3.0));
-        assert_eq!(size(r#"{"units": 3, "atLeast": 2, "atMost": 20}"#), crate::units(3.0).at_least(2.0).at_most(20.0));
+        assert_eq!(
+            size(r#"{"units": 3, "atLeast": 2, "atMost": "$most"}"#),
+            crate::units(3.0).at_least(2.0).at_most(field("most"))
+        );
         assert!(serde_json::from_str::<Size>(r#"{"px": 3}"#).is_err(), "a plain value is already CSS pixels");
         let map: Colormap =
             serde_json::from_str(r#"{"kind": "sequential", "colors": ["black", [0.25, "red"], "white"]}"#)

@@ -9,8 +9,10 @@
 //! it did while what replaces it loads. A renewed piece is fetched again and draws what it holds
 //! until the new bytes land. A piece renewed while its fetch is under way takes what that fetch
 //! brings, then is fetched once more, so renewals faster than a fetch still land. A piece whose
-//! fetch failed draws nothing and is fetched again once wanted after its [`Retry`]. Earth tiles and
-//! spans of a sampled field's history both use tilings.
+//! fetch failed draws nothing and is fetched again once wanted after its [`Retry`]. A fetch for a
+//! piece no set wants any more runs on while there is room, and gives its place to one a set wants
+//! once [`REQUESTS`] are under way, so a view that moves on never waits behind where it was. A
+//! decode does the same. Earth tiles and spans of a sampled field's history both use tilings.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -206,7 +208,7 @@ impl<K: Key> Tiling<K> {
                 self.renewing.insert(key);
             }
             if self.renewing.contains(&key) {
-                self.fetch(key, pieces, jobs);
+                self.fetch(key, (set, wanted), pieces, jobs);
             }
             if self.ready(key, stamp) {
                 continue;
@@ -219,11 +221,11 @@ impl<K: Key> Tiling<K> {
                 decode.push(k);
             }
             if !self.held.contains_key(&key) && !decode.contains(&key) {
-                self.fetch(key, pieces, jobs);
+                self.fetch(key, (set, wanted), pieces, jobs);
             }
         }
-        for key in decode {
-            self.decode(key, stamp, pieces, jobs);
+        for &key in &decode {
+            self.decode(key, (set, stamp, &decode), pieces, jobs);
         }
         // Wanted keys still loading: not yet decoded for the stamp, or being fetched again.
         let loading: FxHashSet<K> =
@@ -287,16 +289,6 @@ impl<K: Key> Tiling<K> {
     /// The samples of time span `key`, once decoded.
     pub(crate) fn samples(&self, key: &K) -> Option<&crate::data::Samples> {
         self.held.get(key)?.samples.as_ref().map(|(s, _)| s)
-    }
-
-    /// Keeps `samples`, a span the recording already holds, as piece `key` of `size` bytes, so a
-    /// view that needs it fetches nothing. It goes, as fetched pieces go, once no view draws it.
-    pub(crate) fn remember(&mut self, key: K, samples: crate::data::Samples, size: usize) {
-        if self.held.contains_key(&key) || self.fetching.contains_key(&key) {
-            return;
-        }
-        self.tick = UPDATES.fetch_add(1, Ordering::Relaxed) + 1;
-        self.hold(key, Vec::new()).samples = Some((samples, size));
     }
 
     /// Fetches and decodes in progress.
@@ -386,10 +378,23 @@ impl<K: Key> Tiling<K> {
         }
     }
 
-    /// Starts fetching `key`, unless [`REQUESTS`] fetches are already in progress.
-    fn fetch(&mut self, key: K, pieces: &mut impl Pieces<K>, jobs: &Jobs<'_>) {
-        if self.fetching.contains_key(&key) || self.fetching.len() >= REQUESTS {
+    /// Starts fetching `key` for set `set`, which wants `wanted`. With [`REQUESTS`] fetches in
+    /// progress, it takes the place of one for a piece that `set` no longer wants and no other set
+    /// claims, and waits when there is none. Dropping a fetch's pending bytes stops the fetch.
+    fn fetch(&mut self, key: K, (set, wanted): (u64, &[K]), pieces: &mut impl Pieces<K>, jobs: &Jobs<'_>) {
+        if self.fetching.contains_key(&key) {
             return;
+        }
+        if self.fetching.len() >= REQUESTS {
+            let others = |key: &K| self.claims.iter().any(|(&id, claim)| id != set && claim.keys.contains(key));
+            let Some(left) = self.fetching.keys().copied().find(|key| !wanted.contains(key) && !others(key)) else {
+                return;
+            };
+            self.fetching.remove(&left);
+            // A piece renewed while that fetch ran is still to fetch again.
+            if self.stale.remove(&left) {
+                self.renewing.insert(left);
+            }
         }
         match pieces.request(key, jobs) {
             Requested::Fetch(request) => {
@@ -412,17 +417,29 @@ impl<K: Key> Tiling<K> {
         self.held.entry(key).insert_entry(Held::new(bytes, self.tick)).into_mut()
     }
 
-    /// Starts decoding `key` for `stamp`, unless [`REQUESTS`] decodes are already in progress.
-    /// Empty bytes decode to an empty patch immediately. A patch decoded immediately takes about
-    /// the bytes it was read from.
-    fn decode(&mut self, key: K, stamp: u64, pieces: &impl Pieces<K>, jobs: &Jobs<'_>) {
-        if self.decoding.contains_key(&(key, stamp)) || self.decoding.len() >= REQUESTS {
+    /// Starts decoding `key` for set `set`, which needs `needed` decoded for `stamp`. Empty bytes
+    /// decode to an empty patch immediately. With [`REQUESTS`] decodes in progress, it takes the
+    /// place of one that `set` no longer needs and no other set claims, and waits when there is
+    /// none. Dropping a decode's pending bytes skips a job yet to start, and drops the result of
+    /// one that runs. A patch decoded immediately takes about the bytes it was read from.
+    fn decode(&mut self, key: K, (set, stamp, needed): (u64, u64, &[K]), pieces: &impl Pieces<K>, jobs: &Jobs<'_>) {
+        if self.decoding.contains_key(&(key, stamp)) {
             return;
         }
-        let Some(held) = self.held.get_mut(&key) else { return };
+        let Some(held) = self.held.get(&key) else { return };
         if pieces.required() && held.failure.is_some() && !held.checking {
             return;
         }
+        if !held.bytes.is_empty() && self.decoding.len() >= REQUESTS {
+            let claimed = |(key, decoded): &(K, u64)| {
+                (*decoded == stamp && needed.contains(key))
+                    || (self.claims.iter())
+                        .any(|(&id, claim)| id != set && claim.stamp == *decoded && claim.keys.contains(key))
+            };
+            let Some(left) = self.decoding.keys().copied().find(|at| !claimed(at)) else { return };
+            self.decoding.remove(&left);
+        }
+        let held = self.held.get_mut(&key).expect("checked above");
         if held.bytes.is_empty() {
             held.decoded.push((stamp, Patch::new(), 0));
             return;
@@ -503,6 +520,21 @@ mod tests {
         }
     }
 
+    /// Pieces whose decodes run as jobs that never finish, kept here.
+    struct Slow<'a>(&'a Mutex<Vec<crate::pending::Resolver<Vec<u8>>>>);
+
+    impl Pieces<Span> for Slow<'_> {
+        fn request(&mut self, _: Span, _: &Jobs<'_>) -> Requested {
+            Requested::Wait
+        }
+
+        fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
+            let (pending, resolver) = Pending::new();
+            self.0.lock().expect("unpoisoned").push(resolver);
+            Decoding::Job(pending)
+        }
+    }
+
     #[test]
     fn a_span_failure_follows_the_wanted_key_until_it_decodes() {
         struct Archive;
@@ -522,7 +554,7 @@ mod tests {
         let mut tiling = Tiling::default();
         let a = Span { level: 0, index: 0 };
         let b = Span { level: 0, index: 1 };
-        tiling.remember(b, crate::data::Samples::over(8..16), 0);
+        tiling.hold(b, Vec::new()).samples = Some((crate::data::Samples::over(8..16), 0));
         tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
         assert!(tiling.update(1, &[a], 0, &mut Archive, &jobs).failure.is_some());
         assert!(tiling.update(1, &[b], 0, &mut Archive, &jobs).failure.is_none());
@@ -580,5 +612,25 @@ mod tests {
         land();
         let drawn = tiling.update(1, &[parent], 0, &mut served, &jobs);
         assert_eq!((drawn.keys, drawn.renewing), (vec![parent], false));
+        // Once the set moves on from pieces whose fetches fill every place, a piece it wants takes
+        // the place of one of them, whose fetch stops.
+        let far: Vec<Span> = (8..=16).map(|index| Span { level: 0, index }).collect();
+        served.0.extend(far.iter().copied());
+        tiling.update(1, &far[..REQUESTS], 0, &mut served, &jobs);
+        tiling.update(1, &far[REQUESTS..], 0, &mut served, &jobs);
+        assert!(tiling.fetching.contains_key(&far[REQUESTS]) && tiling.fetching.len() == REQUESTS);
+        let stopped = under_way.lock().expect("unpoisoned").iter().filter(|fetch| fetch.is_cancelled()).count();
+        assert_eq!(stopped, 1, "the fetch left behind stops");
+        // Decodes do the same.
+        let decodes = Mutex::new(Vec::new());
+        let held: Vec<Span> = (20..=28).map(|index| Span { level: 0, index }).collect();
+        for &key in &held {
+            tiling.hold(key, vec![1]);
+        }
+        tiling.update(1, &held[..REQUESTS], 0, &mut Slow(&decodes), &jobs);
+        tiling.update(1, &held[REQUESTS..], 0, &mut Slow(&decodes), &jobs);
+        assert!(tiling.decoding.contains_key(&(held[REQUESTS], 0)) && tiling.decoding.len() == REQUESTS);
+        let stopped = decodes.lock().expect("unpoisoned").iter().filter(|decode| decode.is_cancelled()).count();
+        assert_eq!(stopped, 1, "the decode left behind stops");
     }
 }

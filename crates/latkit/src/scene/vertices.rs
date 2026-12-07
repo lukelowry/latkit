@@ -1,4 +1,4 @@
-use super::mark::{Context, Drawing, GEOMETRY, MarkKind, Style, mark, style_methods};
+use super::mark::{Context, Drawing, GEOMETRY, MarkKind, Style, mark, range, style_methods};
 use super::marker::Marker;
 use crate::expr::compile::{Compiler, Store};
 use crate::gpu::shaders as wgsl;
@@ -168,13 +168,17 @@ impl Vertices {
             flags |= wgsl::TURNS;
         }
         let mut drawing = Drawing::new(MarkKind::Vertices);
-        // The marker's half-size stays within its size's pixel bounds. A `size` bounds the full
-        // width, so its bounds are halved.
-        drawing.size_px = match (&self.size, &self.radius) {
-            (Some([w, _]), _) => w.px.map(|px| px / 2.0),
-            (None, Some(radius)) => radius.px,
-            (None, None) => crate::Size::ANY,
+        // The marker's half size stays within its size's bounds. A `size` bounds the full width, so
+        // its bounds are halved. Every vertex row keeps its range in a word of its own.
+        let any = Size::from(0.0);
+        let (option, size, scale) = match (&self.size, &self.radius) {
+            (Some([w, _]), _) => ("size", w, 0.5),
+            (None, Some(radius)) => ("radius", radius, 1.0),
+            (None, None) => ("radius", &any, 1.0),
         };
+        let word = Some(wgsl::VERTEX_RANGE);
+        let range = c.within(option, |c| range(c, &mut drawing, "", size, scale, f32::INFINITY, word))?;
+        drawing.values.set(wgsl::VALUE_SIZE_RANGE, range);
         drawing.markers = self.marker.markers(0);
         drawing.flags = flags;
         drawing.extras = inputs.len() as u32 + u32::from(self.bearing.is_some());

@@ -14,9 +14,13 @@ pub struct Gpu(pub(crate) latkit::Gpu);
 
 #[wasm_bindgen]
 impl Gpu {
-    /// Creates the shared WebGL2 device.
-    pub async fn create() -> Result<Gpu, Error> {
-        Ok(Gpu(latkit::Gpu::new().await?))
+    /// Creates a WebGL2 device: `canvas`'s when given one, with the context the canvas has, else
+    /// one on a canvas of its own.
+    pub async fn create(canvas: Option<web_sys::OffscreenCanvas>) -> Result<Gpu, Error> {
+        Ok(Gpu(match canvas {
+            Some(canvas) => latkit::Gpu::from_canvas(canvas).await?,
+            None => latkit::Gpu::new().await?,
+        }))
     }
 
     /// Creates a view of `scene` (JSON) that sends its events to `tell` from the start, each batch

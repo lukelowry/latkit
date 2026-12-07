@@ -2,9 +2,8 @@ import { defineConfig } from 'vite';
 import path from 'node:path';
 import { tiles } from './tiles.ts';
 
-/** The package measured: the workspace's, or a preserved one, measured with the same page, data,
- * and driver. */
-const latkit = path.resolve(import.meta.dirname, process.env.LATKIT_PACKAGE ?? '../npm');
+/** The package measured: the workspace's. */
+const latkit = path.resolve(import.meta.dirname, '../npm');
 
 export default defineConfig({
   plugins: [tiles()],

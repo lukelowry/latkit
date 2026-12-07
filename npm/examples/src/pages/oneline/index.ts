@@ -2,10 +2,10 @@
  * A one-line diagram of a generated grid, drawn flat with y down, as a page is drafted. Buses are
  * bars, and lines run from one bar to the next and stop where they meet it. Transformers and
  * breakers are markers along their line, and generators, loads, and capacitors are symbols.
- * Comets move the way power flows, faster where more flows. Every size is in position units, the
- * comets' too, so the drawing zooms as one.
+ * Comets move the way power flows, faster and wider where more flows. Every size is in position
+ * units, the comets' too, so the drawing zooms as one.
  */
-import { Data, field, reference, symbol, units, when, type StrokeMarker } from 'latkit';
+import { Data, field, reference, symbol, units, when, type Flow, type StrokeMarker } from 'latkit';
 import { choice, page, toggle } from '../../shell/page.js';
 import { DEVICES, TRANSFORMER } from './symbols.js';
 import { random } from '../../random.js';
@@ -166,8 +166,11 @@ function along(breakers: boolean): StrokeMarker[] {
   ];
 }
 
-/** Each row's comets: toward its second end while its megawatts are positive. */
-const flow = (on: boolean) => (on ? field('mw').mul(PACE) : 0);
+/** Each row's comets: toward its second end while its megawatts are positive, wider the more it carries. */
+const flow = (on: boolean): Flow =>
+  on
+    ? { speed: field('mw').mul(PACE), width: units(field('mw').abs().scale(4, 10).domain(0, 200)) }
+    : 0;
 
 export default page({
   settings: {

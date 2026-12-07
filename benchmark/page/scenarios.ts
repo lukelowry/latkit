@@ -129,9 +129,8 @@ const grid = (space: Space): Scene => ({
   ],
 });
 
-/** Dataset `g`'s lines, colored by the load of the bus each starts at, and its buses. Made when
- * its scenario runs, so a package from before `of` still runs the others. */
-const referenced = (): Scene => ({
+/** Dataset `g`'s lines, colored by the load of the bus each starts at, and its buses. */
+const referenced: Scene = {
   space: 'plane',
   ease: 0,
   marks: [
@@ -147,7 +146,7 @@ const referenced = (): Scene => ({
       color: field('load').colormap('viridis').domain(0, 1),
     },
   ],
-});
+};
 
 const plot: Scene = {
   space: 'plot',
@@ -747,7 +746,7 @@ export const scenarios: Record<string, Scenario> = {
     about: 'lines colored by a field of the bus each starts at, read through its reference',
     unit: 'buses',
     sizes: REGIMES,
-    build: (n) => ({ scene: referenced(), data: { g: make.lattice(n) } }),
+    build: (n) => ({ scene: referenced, data: { g: make.lattice(n) } }),
     // A bus written changes the lines that name it.
     phases: [pan(), one('g', 'Bus', 'load'), feed('g', 'Bus', 'load')],
   },

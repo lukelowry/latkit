@@ -173,10 +173,9 @@ impl Edges {
             flags: wgsl::EDGE_FLAGS,
             theme_width: wgsl::THEME_EDGE_WIDTH,
         };
-        self.stroke.compile(c, &words)?;
         let mut drawing = Drawing::new(MarkKind::Edges);
-        drawing.size_px = self.stroke.px();
         drawing.flags = flags;
+        self.stroke.compile(c, &words, &mut drawing, f32::INFINITY)?;
         if self.joins.is_some() {
             // A net draws the star the view derives from its members.
             drawing.geometry = c.derived_path("star");
