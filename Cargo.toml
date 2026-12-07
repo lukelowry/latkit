@@ -31,9 +31,7 @@ wesl = "0.6"
 naga = { version = "30", features = ["wgsl-in"] }
 
 serde = { version = "1", features = ["derive", "rc"] }
-# Recordings compare the coordinates their indexes carry with the frames they hold, so JSON numbers
-# must parse to the value written.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = "1"
 serde_path_to_error = "0.1"
 schemars = { version = "1", default-features = false, features = ["derive", "std", "preserve_order"] }
 flate2 = "1"
@@ -99,6 +97,10 @@ strip = true
 # Keep the shared core compact in both modules. Dependencies retain the profile's speed setting.
 [profile.wasm.package.latkit]
 opt-level = "s"
+
+# The worker entry points marshal data between JavaScript and the shared core.
+[profile.wasm.package.latkit-jobs]
+opt-level = "z"
 
 # Keep manifest parsing and compression compact in the browser distribution.
 [profile.wasm.package.serde_json]

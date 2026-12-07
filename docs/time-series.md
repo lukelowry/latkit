@@ -219,8 +219,8 @@ for (let level = 0; level <= 6; level++) {
 await writer.append(end);
 ```
 
-`entriesOf` is the app's own read, which returns a run as [`frames`](reference/api.md#patch-frames)
-takes it. The store answers `read` for each span before those, at
+`entriesOf` is the app's own read. It returns a [`Run`](reference/api.md#run) for `Patch.frames()`.
+The store answers `read` for each span before those, at
 `{recording}/{field}/{level}/{index}.latk`: `{field}` is the field's place in `writer.fields`,
 and span `index` holds entries `index * chunk` up to `(index + 1) * chunk`, as the bytes of
 `new Patch().frames(table, field, run)`. It may read them from the server when a view asks.

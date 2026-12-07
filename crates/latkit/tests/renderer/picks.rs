@@ -366,6 +366,19 @@ fn a_trace_draws_each_row_at_its_own_scale_and_offset() {
     frame(&gpu, &mut view);
     let [lo, hi] = shown(&view);
     assert!(lo < -10.0 && lo > -13.0 && hi > 10.0 && hi < 13.0, "fits both: {lo}..{hi}");
+
+    data.apply(Patch::new().set(rows(0.0).field("gain", vec![f64::NAN, 2.0]))).expect("valid");
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([-1.0, 1.0]), follow: None });
+    let zero = field("v") * 0.0;
+    for trace in [zero.clone() * field("gain"), zero / field("gain")] {
+        view.set_scene(scene(trace));
+        frame(&gpu, &mut view);
+        let at = view.screen([7.0, 0.0, 0.0]).expect("on the plot");
+        let pending = view.pick(at, 4.0);
+        let hits = answer(&gpu, &mut view, pending);
+        assert_eq!(hits.len(), 1, "only the row with a gain draws at zero");
+        assert_eq!(hits[0].row.id, 1_u64.into());
+    }
 }
 
 #[test]

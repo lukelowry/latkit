@@ -245,7 +245,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const frames = (start, n) =>
     new Patch('grid').append(
       'Bus',
-      Float64Array.from({ length: n }, (_, i) => start + i),
+      Float64Array.from({ length: n }, (_, i) => (start + i) / 240),
       { v: new Float32Array(n * 2).fill(start) },
     );
   writes.length = 0;
@@ -331,6 +331,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   await assert.rejects(late.apply(batch(4n)), { code: 'invalid' });
   const archive = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
   assert.deepEqual(archive.frames[0].frames, [0, 12]);
+  assert.equal(archive.frames[0].index.last, 11 / 240);
   assert.deepEqual(await reader.describe(), {
     attribution: null,
     zooms: null,

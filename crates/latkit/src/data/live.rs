@@ -47,6 +47,7 @@ struct Bootstrap {
     max_pending_bytes: u64,
     seq: String,
     archived: Vec<Vec<String>>,
+    #[serde(deserialize_with = "super::frames::coordinates::last_per_field")]
     last: Vec<Option<f64>>,
     indexes: Vec<Option<Arc<FieldIndex>>>,
     #[serde(rename = "final")]
@@ -344,7 +345,6 @@ impl RecordingHead {
         if index.archived.len() != count
             || index.last.len() != count
             || index.indexes.len() != count
-            || index.last.iter().flatten().any(|t| !t.is_finite())
             || chunk.is_some_and(|chunk| !chunks(chunk))
         {
             return Err(Error::invalid("invalid recording checkpoint"));
@@ -837,8 +837,8 @@ impl Recording {
     /// Accepts the next ordered batch: appends of every row, and frames that end a field's
     /// history. A field the batch appends to for the first time joins the recording as recorded
     /// from its first frame. Frames it gives of a field, recorded or not, are the end of that
-    /// field's history, and the store holds what lies before them (see
-    /// [`RecordingHead::ends_with`]). All validation precedes the first page mutation.
+    /// field's history, and the store holds the spans before them. An invalid batch leaves the
+    /// recording at its previous sequence.
     pub fn append(&mut self, seq: u64, patch: Patch) -> Result<Appended<'_>> {
         if self.finished || self.seq.checked_add(1) != Some(seq) {
             return Err(Error::invalid("expected the next append sequence of an open recording"));
@@ -1364,10 +1364,10 @@ mod tests {
             let batch = worker.append(seq, patch).unwrap().encode();
             reader.install(seq, &batch, None).unwrap_or_else(|error| panic!("a field ending at {t}: {error}"));
         }
-        let mut metadata: serde_json::Value = serde_json::from_str(&reader.frontier()).unwrap();
-        metadata["chunk"] = 8.into();
-        metadata["maxPendingBytes"] = LIMIT.into();
-        let opened = RecordingHead::open(&reader.snapshot().to_bytes(), &metadata.to_string()).unwrap();
+        let frontier = reader.frontier();
+        let fields = frontier.strip_prefix('{').unwrap();
+        let metadata = format!(r#"{{"chunk":8,"maxPendingBytes":{LIMIT},{fields}"#);
+        let opened = RecordingHead::open(&reader.snapshot().to_bytes(), &metadata).unwrap();
         assert_eq!(opened.last(), worker.last());
     }
 

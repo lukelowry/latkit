@@ -300,11 +300,8 @@ fn linear(expr: &Expr) -> Option<(Name, [Expr; 2])> {
         Node::Unary(Unary::Neg, a) => linear(a).map(|(field, terms)| (field, terms.map(negated))),
         Node::Binary(op, a, b) => {
             // The side that reads the field, and the other as a value.
-            let ((field, [scale, offset]), value, first) = match (linear(a), linear(b)) {
-                (Some(traced), _) => (traced, b, true),
-                (None, Some(traced)) => (traced, a, false),
-                (None, None) => return None,
-            };
+            let ((field, [scale, offset]), value, first) =
+                linear(a).map(|trace| (trace, b, true)).or_else(|| linear(b).map(|trace| (trace, a, false)))?;
             if value.any(&|e| e.field_name() == Some(&field)) {
                 return None;
             }
@@ -313,9 +310,12 @@ fn linear(expr: &Expr) -> Option<(Name, [Expr; 2])> {
                 (Binary::Add, _) => [scale, fold(Binary::Add, offset, value)],
                 (Binary::Sub, true) => [scale, fold(Binary::Sub, offset, value)],
                 (Binary::Sub, false) => [negated(scale), fold(Binary::Sub, value, offset)],
-                (Binary::Mul, _) => [scale, offset].map(|term| fold(Binary::Mul, term, value.clone())),
-                (Binary::Div, true) if number(&value) != Some(0.0) => {
-                    [scale, offset].map(|term| fold(Binary::Div, term, value.clone()))
+                (Binary::Mul | Binary::Div, _) if *op == Binary::Mul || (first && number(&value) != Some(0.0)) => {
+                    // The scale retains a missing multiplier or divisor, even if the scale is
+                    // zero. A zero offset therefore needs no second row expression.
+                    let scale = fold(*op, scale, value.clone());
+                    let offset = if number(&offset) == Some(0.0) { offset } else { fold(*op, offset, value) };
+                    [scale, offset]
                 }
                 _ => return None,
             };
@@ -355,15 +355,12 @@ fn arithmetic(op: Binary, a: f64, b: f64) -> Option<f64> {
 }
 
 /// `a` `op` `b` as a trace's scale or offset: a number where both are, and the other side where
-/// one changes nothing. An offset of zero stays zero times or over a value: a row missing that
-/// value has no scale, and draws nothing.
+/// one changes nothing.
 fn fold(op: Binary, a: Expr, b: Expr) -> Expr {
     match (op, number(&a), number(&b)) {
         (_, Some(x), Some(y)) if let Some(folded) = arithmetic(op, x, y) => folded.into(),
         (Binary::Add, Some(0.0), _) | (Binary::Mul, Some(1.0), _) => b,
-        (Binary::Add | Binary::Sub, _, Some(0.0))
-        | (Binary::Mul | Binary::Div, _, Some(1.0))
-        | (Binary::Mul | Binary::Div, Some(0.0), _) => a,
+        (Binary::Add | Binary::Sub, _, Some(0.0)) | (Binary::Mul | Binary::Div, _, Some(1.0)) => a,
         (Binary::Sub, Some(0.0), _) => -b,
         _ => node(Node::Binary(op, a, b)),
     }

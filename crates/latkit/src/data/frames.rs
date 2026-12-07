@@ -50,8 +50,42 @@ pub(crate) struct Listed {
 pub(crate) struct FieldIndex {
     pub(crate) domain: Option<[f32; 2]>,
     pub(crate) stride: u64,
+    #[serde(deserialize_with = "coordinates::anchors")]
     pub(crate) anchors: Vec<f64>,
+    #[serde(default, deserialize_with = "coordinates::last")]
     pub(crate) last: Option<f64>,
+}
+
+/// A recording compares its JSON coordinates with binary frame times. Read the original number
+/// with the platform's decimal parser so that it rounds back to the binary value written.
+pub(super) mod coordinates {
+    use serde::{Deserialize, Deserializer, de::Error};
+    use serde_json::value::RawValue;
+
+    struct Coordinate(f64);
+
+    impl<'de> Deserialize<'de> for Coordinate {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let raw = <&RawValue>::deserialize(d)?;
+            #[cfg(all(target_arch = "wasm32", feature = "web"))]
+            let at = js_sys::parse_float(raw.get());
+            #[cfg(not(all(target_arch = "wasm32", feature = "web")))]
+            let at = raw.get().parse::<f64>().map_err(D::Error::custom)?;
+            if at.is_finite() { Ok(Self(at)) } else { Err(D::Error::custom("expected a finite coordinate")) }
+        }
+    }
+
+    pub(super) fn anchors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
+        Ok(Vec::<Coordinate>::deserialize(d)?.into_iter().map(|c| c.0).collect())
+    }
+
+    pub(super) fn last<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+        Ok(Option::<Coordinate>::deserialize(d)?.map(|c| c.0))
+    }
+
+    pub(in crate::data) fn last_per_field<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Option<f64>>, D::Error> {
+        Ok(Vec::<Option<Coordinate>>::deserialize(d)?.into_iter().map(|at| at.map(|c| c.0)).collect())
+    }
 }
 
 impl FieldIndex {

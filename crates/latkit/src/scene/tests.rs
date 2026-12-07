@@ -89,6 +89,13 @@ fn scenes_match_builders() {
     assert_eq!(change.field().map(|name| &**name), Some("vm"), "the first field it reads");
     assert_eq!(change.terms(), Some(&[field("gain"), -field("nominal") * field("gain")]));
     assert_eq!((change.scale(), Trace::from(field("vm") * field("gain")).scale()), (None, None));
+    let zero = field("vm") * 0.0;
+    for (trace, scale) in [
+        (zero.clone() * field("gain"), Expr::from(0.0) * field("gain")),
+        (zero / field("gain"), Expr::from(0.0) / field("gain")),
+    ] {
+        assert_eq!(Trace::from(trace).terms(), Some(&[scale, 0.0.into()]), "a missing gain still hides the row");
+    }
     let Mark::Lines(squared) = trace(r#"{ "mul": ["$vm", "$vm"] }"#) else { unreachable!("lines") };
     assert_eq!(squared.trace.and_then(|trace| trace.field().cloned()), None);
 }
