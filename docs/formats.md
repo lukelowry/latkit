@@ -134,14 +134,16 @@ field's own: the most entries from 8 to 256 that keep one span of its frames und
 `maxPendingBytes` is the most bytes of entries not yet archived that the writer holds. A reader
 holds as many bytes of entries, archived or not. `checkpoint.data` holds the entries not yet
 archived at batch `seq` of the checkpoint's `fields`, and `last` the coordinate of each one's last frame. A field that joined after the
-checkpoint is listed in the top-level `fields` before its first span is written. Each checkpoint
+checkpoint is listed in the top-level `fields` before its first span is written. A field given the
+end of its history as frames counts the spans before them as archived: the store held them. Each checkpoint
 is a file under `checkpoints/`. `published` may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
 the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
 directory also holds a `frames.json` of the whole recording.
 
 An indexed field in `frames.json` carries its whole-recording value `domain`, its `last`
 coordinate, and up to 128 `anchors`. Anchor `i` is the first coordinate in raw tile `i * stride`.
-When the directory fills, the stride doubles. A seek first searches the anchors, then the exact
+When the directory fills, the stride doubles. A field given the end of its history holds the
+anchors those entries begin at, at the least stride they allow. A seek first searches the anchors, then the exact
 first coordinates of tiles in the pyramid inside that interval. Checkpoints persist
 the same per-field indexes beside the live frontier. Readers use the tile pyramid for fields
 without an index.
@@ -167,7 +169,7 @@ timestamps. For each row block, each side then stores its float32 values followe
 float32 extents for each entry. A reader checks the complete layout before installing it.
 
 A reader holds the fields its last update carried. A field comes as its head in the batch it joins
-the recording with, and in the first update after a feed adds it. An update that leaves out a
+the recording with, in a batch that gives it frames, and in the first update after a feed adds it. An update that leaves out a
 field drops it from the reader. Publish events carry durable coverage for every field, and a
 reader applies the rows of the fields it holds. Every batch advances the same sequence, including
 batches that only append to other fields. A finished archive uses the time-tile format above.

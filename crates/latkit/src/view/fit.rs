@@ -4,7 +4,8 @@
 //! every row they draw. Anything else is measured
 //! on the GPU, read back, and framed a frame or two later. A plot without a value range measures
 //! its traces whenever they or the camera change. It grows its range with headroom so the axes
-//! stay still.
+//! stay still. A fit, or a camera that gives up its value range, measures them afresh, and the
+//! plot shows the range it had until then.
 //!
 //! A fit measures once positions settle in every space: data has streamed, shapes are
 //! triangulated, any layout has placed the rows, and vertices have eased to their places. Until
@@ -34,6 +35,8 @@ pub(crate) struct Fitting {
     reading: Working<(u64, Option<Fit>), Readback>,
     /// Whether a plot's traces changed since they were last measured.
     pub(crate) plot_due: bool,
+    /// Whether the next measure of a plot's traces replaces its value range, where another grows it.
+    pub(crate) plot_fresh: bool,
     /// Callers waiting for the fit asked for to apply: each gets the camera it framed, or `None`
     /// when a camera move or another fit replaced it.
     answers: Vec<Resolver<Option<Camera>>>,
@@ -182,7 +185,11 @@ impl View {
             Some(Fit::All) if matches!(self.scene.space, Space::Plot(_)) => {
                 if let Some(span) = self.traced_span() {
                     self.fitting.wanted = None;
-                    self.plot_y = None;
+                    // The traces are measured again, wherever the camera was, and the plot shows
+                    // the value range it had until then.
+                    self.fitting.plot_due = true;
+                    self.fitting.plot_fresh = true;
+                    self.wake();
                     self.move_camera(Camera::Plot { x: span, y: None, follow: None });
                     self.applied();
                 }
@@ -329,11 +336,12 @@ impl View {
     }
 
     /// Whether a plot's value range follows its marks on the CPU: every mark a fit frames traces a
-    /// sampled field and draws all its rows, so the values its plan draws are the values shown.
-    /// A row's visibility otherwise comes from the GPU, which then measures.
+    /// sampled field at one scale and draws all its rows, so the values its plan draws are the
+    /// values shown. A row's visibility, scale, and offset otherwise come from the GPU, which then
+    /// measures.
     fn fits_traces(&self) -> bool {
         self.marks.iter().filter(|m| m.measured()).all(|m| {
-            matches!(&m.mark, crate::Mark::Lines(lines) if lines.trace.is_some())
+            matches!(&m.mark, crate::Mark::Lines(lines) if lines.trace.as_ref().is_some_and(|trace| !trace.by_row()))
                 && matches!(*m.mark.style().visible.0, crate::expr::Node::Bool(true))
         })
     }
@@ -345,7 +353,11 @@ impl View {
         traces
             .map(|m| {
                 let [lo, hi] = m.tables.traced_values()?;
-                let Some([scale, offset]) = m.compiled.as_ref().map(|c| c.drawing.scale.map(|k| k as f32)) else {
+                let scale = match &m.mark {
+                    crate::Mark::Lines(lines) => lines.trace.as_ref().and_then(crate::Trace::scale),
+                    _ => None,
+                };
+                let Some([scale, offset]) = scale.map(|scale| scale.map(|k| k as f32)) else {
                     return Some([lo, hi]);
                 };
                 let ends = [lo * scale + offset, hi * scale + offset];
@@ -493,12 +505,7 @@ impl View {
                     self.fly_to(camera, None);
                 }
             }
-            Some(fit) => {
-                if let Camera::Plot { y: None, .. } = self.camera {
-                    self.plot_y = None;
-                }
-                self.frame_box(lo, hi, margin, matches!(fit, Fit::All | Fit::Tables(_)));
-            }
+            Some(fit) => self.frame_box(lo, hi, margin, matches!(fit, Fit::All | Fit::Tables(_))),
         }
     }
 
@@ -530,12 +537,13 @@ impl View {
 
     /// Grows the value range a plot shows to hold `lo..hi` with 12% headroom on each side, and at
     /// least the y axis's `min_span`. Shrinks it once the values fill less than a third of it,
-    /// unless it is that least range.
+    /// unless it is that least range. A range asked for afresh is `lo..hi` with that headroom.
     fn fit_values(&mut self, lo: f64, hi: f64) {
         let least = self.min_span(|plot| &plot.y);
-        let holds = self
-            .plot_y
-            .is_some_and(|[a, b]| lo >= a && hi <= b && ((hi - lo) * 3.0 >= b - a || b - a <= least * (1.0 + 1e-9)));
+        let holds = !std::mem::take(&mut self.fitting.plot_fresh)
+            && self.plot_y.is_some_and(|[a, b]| {
+                lo >= a && hi <= b && ((hi - lo) * 3.0 >= b - a || b - a <= least * (1.0 + 1e-9))
+            });
         if !holds {
             let pad = match hi - lo {
                 spread if spread > 0.0 => spread * 0.12,

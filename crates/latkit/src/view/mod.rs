@@ -440,7 +440,8 @@ impl View {
     /// scene's frames draw with have compiled, and the tiles of sources given since can draw (see
     /// [`set_sources`](View::set_sources)), then draws it from the next frame. They compile after
     /// those of the scene before, so a scene set before the view's first frame draws second. Fits and
-    /// cameras asked for meanwhile apply to this scene. A view's first scene draws at once.
+    /// cameras asked for meanwhile apply to this scene. A view's first scene draws at once. On a
+    /// plot, a trace that replaces another shows the traces before it until its own draw whole.
     ///
     /// Like every setter, given the scene it already has, with the same failures, it changes
     /// nothing: no swap, no wait, no event, and no frame.
@@ -611,6 +612,14 @@ impl View {
                 shown
             })
             .collect();
+        // A trace new to a plot takes the slate of one that left it, in their order.
+        let mut left = old.iter_mut().flatten().filter(|dropped| dropped.slate.is_some());
+        let new = self.marks.iter_mut().enumerate().filter(|(i, shown)| {
+            !shown.twin && slate::slated(&shown.mark, &scene.space) && !came_from.values().any(|to| to == i)
+        });
+        for ((_, shown), dropped) in new.zip(&mut left) {
+            shown.take_slate(dropped);
+        }
         for mut dropped in old.into_iter().flatten() {
             dropped.release(&mut inner);
         }
@@ -670,7 +679,8 @@ impl View {
     /// Tiles the view does not draw yet load while it goes on drawing the sources before, as a
     /// scene waits for its pipelines. Once each can draw (its base landed, and every piece in view
     /// draws at least a placeholder, or failed), all the sources swap in on one frame, with a scene
-    /// set since. A view that has not drawn yet takes them at once.
+    /// set since. A plot's traces then show what they did until the new source's draw whole. A view
+    /// that has not drawn yet takes them at once.
     pub fn set_sources<S: Into<Source>>(&mut self, sources: impl IntoIterator<Item = S>) -> Result<()> {
         let sources: Vec<Source> = sources.into_iter().map(Into::into).collect();
         Source::check_names(&sources)?;

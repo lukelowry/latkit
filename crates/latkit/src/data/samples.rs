@@ -1872,9 +1872,10 @@ impl Samples {
         out
     }
 
-    /// Exact stored value bounds over complete raw frames, using existing block summaries.
-    pub(crate) fn value_extent(&self, frames: Range<u64>) -> [f32; 2] {
-        (0..self.blocks.len()).fold(NO_EXTENT, |bounds, block| widen(bounds, self.extent(block, 0, frames.clone())))
+    /// The least and greatest value the entries of `run` hold, from the blocks' summaries.
+    pub(crate) fn value_extent(&self, run: &Run) -> [f32; 2] {
+        let blocks = 0..self.blocks.len();
+        blocks.fold(NO_EXTENT, |bounds, block| widen(bounds, self.extent(block, run.level, run.entries.clone())))
     }
 
     /// Whether every entry of `level` in `entries` is present.

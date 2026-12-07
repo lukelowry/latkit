@@ -310,6 +310,65 @@ fn picking_a_trace_returns_its_sample() {
 }
 
 #[test]
+fn a_trace_draws_each_row_at_its_own_scale_and_offset() {
+    let gpu = gpu();
+    let data = Data::new("signals");
+    let rows = |base: f64| Table::new("Signal", Ids::count(2)).field("base", vec![base, 20.0]);
+    data.apply(rows(0.0).field("gain", vec![1.0, -1.0]).field("tint", vec![0.0, 1.0])).expect("valid");
+    for t in 0..=10 {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t); 2])])).expect("frame");
+    }
+    // Both rows hold the same frames. The first draws them as they are, from 0 up to 10, and the
+    // second their change from 20, turned over: from 20 down to 10. The scene eases their colors.
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let tint = field("tint").colormap(latkit::Colormap::GRAYS).domain(0.0..=1.0);
+    let scene = |trace: latkit::Expr| {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace(trace).width(3.0).color(tint.clone()))
+    };
+    let mut view = View::new(&gpu, scene((field("v") - field("base")) * field("gain")));
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: None, follow: None });
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    // The value range shown: the values at the bottom and top of where marks draw.
+    let shown = |view: &View| {
+        let [x, y, w, h] = view.area();
+        [y + h, y].map(|y| view.position([x + 0.5 * w, y]).expect("a position")[1])
+    };
+    let [lo, hi] = shown(&view);
+    assert!(lo < 0.0 && lo > -6.0 && hi > 20.0 && hi < 26.0, "fits both: {lo}..{hi}");
+    let drawn = |view: &mut View, value: f64| {
+        let at = view.screen([7.0, value, 0.0]).expect("on the plot");
+        let pending = view.pick(at, 4.0);
+        let hits = answer(&gpu, view, pending);
+        hits.first().map(|hit| (hit.row.id.clone(), hit.sample.expect("a sample")))
+    };
+    for (row, value) in [(0_u64, 7.0), (1, 13.0)] {
+        let (id, sample) = drawn(&mut view, value).expect("a row drawn there");
+        assert_eq!((id, sample.frame), (row.into(), 7));
+        assert!((sample.value - value).abs() < 1e-6, "the value drawn: {sample:?}");
+    }
+    // Another offset moves the first row's trace by five, though it holds the frames it did.
+    data.apply(Patch::new().set(rows(-5.0))).expect("valid");
+    frame(&gpu, &mut view);
+    assert_eq!(drawn(&mut view, 7.0), None, "nothing where it drew");
+    let (id, sample) = drawn(&mut view, 12.0).expect("the row, five higher");
+    assert!(id == 0_u64.into() && (sample.value - 12.0).abs() < 1e-6, "{id:?} {sample:?}");
+    // A scale and an offset change at once, as samples do, and the value range with them: for an
+    // offset that takes the trace out of it while its color eases, and for a scene that scales
+    // each row another way.
+    data.apply(Patch::new().set(rows(-100.0).field("tint", vec![1.0, 0.0]))).expect("valid");
+    frame(&gpu, &mut view);
+    let [lo, hi] = shown(&view);
+    assert!(lo < 10.0 && hi > 110.0 && hi < 130.0, "fits both: {lo}..{hi}");
+    view.set_scene(scene(field("v") * field("gain")));
+    frame(&gpu, &mut view);
+    let [lo, hi] = shown(&view);
+    assert!(lo < -10.0 && lo > -13.0 && hi > 10.0 && hi < 13.0, "fits both: {lo}..{hi}");
+}
+
+#[test]
 fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     let gpu = gpu();
     let data = Data::new("signals");

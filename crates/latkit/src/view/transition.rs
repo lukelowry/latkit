@@ -230,6 +230,7 @@ pub(crate) fn holds_alike(a: &Holding, b: &Holding) -> bool {
 impl Shown {
     /// Takes over `before`'s held rows and their words, as a changed version of the same mark.
     pub(crate) fn inherit(&mut self, before: &mut Shown) {
+        self.take_slate(before);
         self.words = std::mem::take(&mut before.words);
         if self.mark.flows() && before.mark.flows() {
             self.flow_time = before.flow_time;
@@ -240,6 +241,15 @@ impl Shown {
         self.version = before.version + 1;
         self.place_version = before.place_version + 1;
         self.shape = std::mem::take(&mut before.shape);
+    }
+
+    /// Takes over the slate `before` drew on, as the trace that replaces it on a plot, and shows
+    /// it until its own rows draw whole (see `view/slate.rs`).
+    pub(crate) fn take_slate(&mut self, before: &mut Shown) {
+        self.slate = before.slate.take();
+        if let Some(slate) = &mut self.slate {
+            slate.pass();
+        }
     }
 
     /// Begins a transition from the mark's current state, with rows moved as `moved` says, if they

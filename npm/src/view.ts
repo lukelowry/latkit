@@ -193,7 +193,8 @@ export class View extends Handle {
    * or its space, marks, or a mark's table can't be read. The previous scene stays in place.
    *
    * A new scene draws once the pipelines its frames draw with have compiled. Until then the view
-   * goes on drawing, and answering for, the scene before, and fits wait for the new one.
+   * goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
+   * plot, a trace that replaces another shows the traces before it until its own draw whole.
    */
   get scene(): Scene {
     return this.#scene;
@@ -216,8 +217,9 @@ export class View extends Handle {
    * view draws a `Data` at its latest version from the frame after each change, a `Snapshot` as it
    * is, and `Tiles` as the pieces it needs. `Tiles` the view does not draw yet load while it goes
    * on drawing the sources before, which all swap on one frame once each new `Tiles` can draw, as
-   * a scene waits for its shaders. A mark whose dataset no longer fits it draws nothing. It is
-   * listed in `failures`, and the next frame emits an `error` event.
+   * a scene waits for its shaders. A plot's traces then show what they did until the new source's
+   * draw whole. A mark whose dataset no longer fits it draws nothing. It is listed in `failures`,
+   * and the next frame emits an `error` event.
    */
   get sources(): readonly Source[] {
     return this.#sources;

@@ -186,6 +186,11 @@ impl TileSet {
         !self.renewing && !self.rebasing
     }
 
+    /// Whether every piece the view wants is drawn rather than a placeholder, of a whole version.
+    fn landed(&self) -> bool {
+        !self.standing_in && self.whole()
+    }
+
     /// Stops drawing, so the source's pieces it claimed may be evicted.
     fn release(&self, cache: &mut Cache) {
         self.tiles.refreshes.views.unwatch(self.id);
@@ -344,7 +349,14 @@ impl TileSets {
     /// and the view took every changed dataset. A piece that could not be fetched draws nothing,
     /// which counts as final.
     pub(crate) fn complete(&self) -> bool {
-        self.incoming.is_empty() && self.changed.is_empty() && self.sets.iter().all(|s| !s.standing_in && s.whole())
+        self.incoming.is_empty() && self.changed.is_empty() && self.sets.iter().all(TileSet::landed)
+    }
+
+    /// Whether a placeholder stands in for a piece the view wants of the tiles drawn as dataset
+    /// `name`, or the view has yet to take what they changed.
+    pub(crate) fn standing_in(&self, name: &str) -> bool {
+        self.sets.iter().any(|set| *set.tiles.name == *name && !set.landed())
+            || self.changed.iter().any(|data| **data.name() == *name)
     }
 
     /// Whether changed datasets are waiting for the view to take them.

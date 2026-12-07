@@ -3188,7 +3188,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a number and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`. Required on a plot, and allowed only there. A field with no frames\nyet draws nothing until its first frame arrives.",
+              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives.",
               "tsType": "string | ExprInput"
             },
             "interpolation": {
@@ -3257,7 +3257,7 @@
       "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
     },
     "Trace": {
-      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a number and adds one.",
+      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
       "anyOf": [
         {
           "type": "string"

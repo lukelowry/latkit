@@ -19,6 +19,10 @@
 //! again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
 //! frames: the slate shown stays, stretched to the new range and kept up with the trace, while the
 //! next one fills newest column first, and takes its place once whole.
+//!
+//! A slate never shows less than it did the frame before while its mark has more to draw. It
+//! shows what it holds while the mark's data is on its way, and a trace that replaces another on
+//! the plot takes that one's slate, so the picture before stays until the new rows draw whole.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -35,7 +39,7 @@ use crate::gpu::Inner;
 use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::retired::Retired;
 use crate::gpu::shaders::{self as wgsl, Shader};
-use crate::scene::mark::MarkKind;
+use crate::scene::mark::Mark;
 use crate::stamp::stamp_of;
 
 /// How many of a plan's first points may start the run it shares with the plan before it.
@@ -99,6 +103,11 @@ impl Look {
         let per = (self.area[3] - self.area[1]) * ratio / (self.y[1] - self.y[0]);
         [self.area[1] * ratio + self.y[1] * per, -per]
     }
+}
+
+/// Whether `mark` draws through a slate in `space`: a trace on a plot.
+pub(super) fn slated(mark: &Mark, space: &Space) -> bool {
+    mark.path(space) == wgsl::PATH_TRACE && mark.draws_rows()
 }
 
 /// A single span of columns.
@@ -271,6 +280,14 @@ struct Basis {
     content: Content,
 }
 
+impl Basis {
+    /// Whether a layer drawn from `other` holds the same pixels at its own look: the same rows,
+    /// painted alike, from the same samples.
+    fn paints_like(&self, other: &Basis) -> bool {
+        (self.paint, self.lineage, self.content) == (other.paint, other.lineage, other.content)
+    }
+}
+
 /// A texture rows draw into. One of colors has the group that shows it. One of rows has a second
 /// texture, for the row beneath each pixel's top one. Its textures are retired when it goes, as
 /// every texture latkit stops using is (see `gpu/retired.rs`).
@@ -296,6 +313,8 @@ impl Drop for Textures {
 struct Layer {
     textures: Textures,
     basis: Basis,
+    /// What it was last drawn from. `None` before its first draw, and for a layer another mark
+    /// drew, which shows as that mark left it.
     course: Option<Course>,
     held: Range<i64>,
     /// The columns it holds that its course draws differently, which wait to draw again.
@@ -471,6 +490,17 @@ pub(crate) struct Slate {
 /// The frames a spare textures stays unused before it goes.
 const SPARE_UNUSED: u32 = 120;
 
+/// What a mark gives its slate to plan a frame from.
+struct Traced<'a> {
+    course: &'a Course,
+    basis: Basis,
+    /// Whether the course draws all the mark reads. Otherwise it stands in while data is on its way.
+    landed: bool,
+    /// The columns a stroke reaches from its line, and the rows that each draw a strip's segments.
+    reach: i64,
+    rows: u64,
+}
+
 /// What a frame gives each slate it plans.
 struct Planning<'a> {
     look: Look,
@@ -540,8 +570,9 @@ impl Slate {
         Layer { textures, basis, course: None, held: 0..0, stale: Vec::new(), tail: f64::NAN, blank: true }
     }
 
-    /// Plans this frame's draws from `course`, and how the frame shows the slate.
-    fn plan(&mut self, planning: &Planning<'_>, course: &Course, basis: Basis, reach: i64, rows: u64, left: &mut u64) {
+    /// Plans this frame's draws from what its mark traces, and how the frame shows the slate.
+    fn plan(&mut self, planning: &Planning<'_>, traced: &Traced<'_>, left: &mut u64) {
+        let Traced { course, basis, landed, reach, rows } = *traced;
         let wanted = planning.wanted.clone();
         self.work = [Vec::new(), Vec::new()];
         // A layer that shows none of the range draws again in place: there is nothing to keep
@@ -555,8 +586,13 @@ impl Slate {
             let pieces = course.pieces(&wanted, basis.look.scale, reach);
             pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows
         };
-        let stays =
-            self.shown.as_ref().is_some_and(|shown| shown.basis == basis || (shows(shown) && whole(course) > *left));
+        // A layer of other samples stays until the mark's own have landed: a course that stands in
+        // for them never takes its place.
+        let waits = |layer: &Layer| !landed && layer.basis.lineage != basis.lineage;
+        let stays = self.shown.as_ref().is_some_and(|shown| {
+            shown.basis == basis || (shows(shown) && (waits(shown) || whole(course) > *left))
+        });
+        let mut held_back = false;
         if !stays {
             self.spare = self.shown.take().map(|old| old.textures).or(self.spare.take());
             let layer = self.layer(planning, basis);
@@ -569,11 +605,16 @@ impl Slate {
         } else {
             // The layer shown keeps up with the trace while the next one draws, in its own columns,
             // whatever look it was drawn at: new frames and spans never wait for a whole layer.
-            let end = shown.showing(&wanted, &planning.look).end;
-            let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
-            self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
+            if shown.course.is_some() {
+                let end = shown.showing(&wanted, &planning.look).end;
+                let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
+                self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
+            }
+            let waits = waits(shown);
+            // A next layer started at another look goes on (see below). One painted otherwise or
+            // from other samples starts over: its columns would not agree.
             let mut next = match self.next.take() {
-                Some(next) if next.basis == basis || shows(&next) => next,
+                Some(next) if next.basis == basis || (next.basis.paints_like(&basis) && shows(&next)) => next,
                 Some(next) => {
                     self.spare = Some(next.textures);
                     self.layer(planning, basis)
@@ -588,7 +629,8 @@ impl Slate {
                 (next.showing(&wanted, &planning.look), Keep::Newest)
             };
             self.work[1] = next.update(course, within.clone(), keep, reach, rows, left);
-            if next.whole(&within) {
+            held_back = waits && next.whole(&within);
+            if next.whole(&within) && !waits {
                 let old = self.shown.replace(next).expect("shown");
                 self.spare = Some(old.textures);
                 self.work.swap(0, 1);
@@ -599,21 +641,50 @@ impl Slate {
             }
         }
         let shown = self.shown.as_ref().expect("shown");
-        self.building = self.next.is_some() || shown.basis != basis || !shown.whole(&wanted);
-        self.place = (shown.held.end > shown.held.start).then(|| shown.placed(planning, self.opacity));
-        let placed = stamp_of(self.place.map(|words| words.map(|w| w.map(f32::to_bits))));
-        self.changed = self.work.iter().any(|strips| !strips.is_empty()) || placed != self.placed;
-        self.placed = placed;
+        // A next layer that only waits for the mark's samples to land has no column to draw.
+        self.building = !held_back && (self.next.is_some() || shown.basis != basis || !shown.whole(&wanted));
+        self.show(planning);
         self.idle = if self.spare.is_some() && self.next.is_none() { self.idle + 1 } else { 0 };
         if self.idle > SPARE_UNUSED {
             self.spare = None;
         }
     }
 
+    /// Places the layer shown in the frame, once the frame's draws are planned.
+    fn show(&mut self, planning: &Planning<'_>) {
+        let shown = self.shown.as_ref().filter(|shown| shown.held.end > shown.held.start);
+        self.place = shown.map(|shown| shown.placed(planning, self.opacity));
+        let placed = stamp_of(self.place.map(|words| words.map(|w| w.map(f32::to_bits))));
+        self.changed = self.work.iter().any(|strips| !strips.is_empty()) || placed != self.placed;
+        self.placed = placed;
+    }
+
+    /// Draws nothing this frame, and shows what it holds: its mark has nothing to draw yet, and
+    /// its data is on its way. A layer of rows goes, since the frame colors it from its rows.
+    fn hold(&mut self, planning: &Planning<'_>) {
+        if self.shown.as_ref().is_some_and(|shown| shown.basis.content == Content::Rows) {
+            return self.clear();
+        }
+        self.work = [Vec::new(), Vec::new()];
+        self.building = false;
+        self.show(planning);
+    }
+
     /// Shows nothing this frame, and keeps nothing drawn.
     fn clear(&mut self) {
         let shown = self.shown.take().map(|layer| layer.textures);
         *self = Slate { spare: shown.or(self.spare.take()), changed: self.place.is_some(), ..Slate::default() };
+    }
+
+    /// Passes to the trace that replaces its mark on the plot, which shows it until its own rows
+    /// draw whole. The layer shown stays as its mark left it, if it is one of colors: the frame
+    /// colors a layer of rows from its rows, which went with the mark.
+    pub(crate) fn pass(&mut self) {
+        self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
+        match &mut self.shown {
+            Some(shown) if shown.basis.content == Content::Colors => shown.course = None,
+            _ => self.clear(),
+        }
     }
 }
 
@@ -648,10 +719,16 @@ impl View {
 
     /// Whether mark `shown` draws through a slate: a trace on a plot.
     pub(super) fn on_slate(&self, shown: &super::marks::Shown) -> bool {
-        matches!(self.scene.space, Space::Plot(_))
-            && shown.kind() == MarkKind::Lines
-            && shown.path() == wgsl::PATH_TRACE
-            && shown.mark.draws_rows()
+        slated(&shown.mark, &self.scene.space)
+    }
+
+    /// Whether what mark `shown` draws is on its way: a source gives its dataset, and the mark
+    /// has yet to compile against it, sync its columns, or draw each piece of its tiles the view
+    /// wants, where a placeholder stands in. A mark that failed waits for nothing.
+    fn awaits(&self, shown: &super::marks::Shown) -> bool {
+        let (data, tiles) = (&shown.mark.style().data, &self.derived.tiles);
+        let given = self.snapshot(data).is_some() || tiles.owns(data);
+        given && !shown.failed() && (shown.compiled.is_none() || !shown.tables.synced() || tiles.standing_in(data))
     }
 
     /// How many target columns a stroke of `shown` reaches from its line: half its widest width,
@@ -729,7 +806,6 @@ impl View {
             .map(|c| shown.tables.column_generation(c as u32))
             .collect();
         let constants: &[u32] = if content == Content::Colors { &shown.constants } else { &[] };
-        let scale = compiled.drawing.scale.map(f64::to_bits);
         // What moves and paints no row differently: the clock and pointer, whose marks paint anew
         // instead, comets, and the grid, which follows the camera.
         let frame = page_frame(uniform, [0.0; 2], [0.0; 2]);
@@ -742,7 +818,7 @@ impl View {
             grid_fade: 0.0,
             ..frame
         };
-        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, scale, tables, bytemuck::bytes_of(&frame)))
+        stamp_of((bytemuck::bytes_of(&mark), &shown.code, constants, tables, bytemuck::bytes_of(&frame)))
     }
 
     /// Whether mark `i` paints its rows anew into a slate of `content` this frame: the frame
@@ -810,19 +886,20 @@ impl View {
             let theme = self.marks[i].mark.theme_or(&self.scene.theme);
             let dash = super::uniforms::px(theme.dash, &self.scene, &projected);
             let opacity = if uniform.selecting != 0 { theme.focus.dim } else { 1.0 };
+            let waits = self.awaits(&self.marks[i]);
             let shown = &mut self.marks[i];
             let rows = u64::from(shown.rows + shown.exits);
             let course = shown.tables.course().filter(|_| shown.drawable() && rows > 0);
             let slate = shown.slate.as_mut().expect("checked");
+            (slate.dash, slate.opacity) = (dash, opacity);
             let Some(course) = course else {
-                slate.clear();
+                if waits { slate.hold(&planning) } else { slate.clear() }
                 continue;
             };
             slate.repaints += u64::from(repaints);
-            (slate.dash, slate.opacity) = (dash, opacity);
             let paint = stamp_of((paint, slate.repaints));
             let basis = Basis { look, paint, lineage: course.lineage, content };
-            slate.plan(&planning, &course, basis, reach, rows, &mut allowance);
+            slate.plan(&planning, &Traced { course: &course, basis, landed: !waits, reach, rows }, &mut allowance);
         }
         if input {
             inner.frame.draw = allowance;

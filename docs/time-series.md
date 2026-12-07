@@ -54,6 +54,22 @@ A plot draws its traces whole, on both sides of the coordinate. With
 `space: { plot: { ahead: false } }` it draws them only up to the coordinate, so a playhead that
 crosses the plot draws them in from the left.
 
+## Trace a change or another unit
+
+A trace draws its field times a value plus a value. A number changes the unit, and a field of
+the table gives each row its own:
+
+```ts
+marks: [
+  { lines: buses, trace: field('voltage').mul(100) }, // per unit as percent
+  { lines: buses, trace: field('voltage').sub(field('nominal')) }, // each row's change from its nominal
+];
+```
+
+Writing another `nominal` moves the traces at once, with no new frame, and a plot without a
+value range fits them again. The line, its hits, and the plot's fit all use the value drawn. A row
+draws nothing where its value is missing.
+
 ## Fill to a field or a value
 
 A line on a plot fills from its trace to another sampled field, or to a value, in its row's color
@@ -81,16 +97,28 @@ the range is.
 A new scale, value range, or size draws every column again, and so does a change to a row's
 width, dash, or visibility. Up to `gpu.budget.drawPerFrame` segments, 250,000 unless set, that
 happens within the frame. Past it, the plot shows the traces it has, stretched to the new range,
-and draws the newest columns first over the next frames, 32 at most. `view.complete()` resolves
+and draws the newest columns first over the next frames, 32 at most. `view.done()` resolves
 once every column is drawn, and a frame drawn for a picture or a video always draws them all.
 Raise the budget on a fast GPU to redraw at once, and lower it where frames run long.
+
+A plot never shows less than it did while it has more to draw. A trace that replaces another, in
+a new scene or from a new source, shows the traces before it until its own draw whole, and so
+does one whose data is on its way: a dataset a source has yet to deliver, or time tiles still
+loading.
+
+One signal says when a view shows all it was asked to. `view.complete` is true, and
+`view.done()` resolves, once nothing in `view.waiting` is left, whatever the view waited on: a
+new scene, a source's data, tiles, a recording's spans, or its own drawing. An app that holds
+something back until the view catches up, such as a playhead, waits on that and not on its own
+appends or fetches.
 
 A new color draws every column again too, unless the mark's color reads what moves on its own:
 a sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which
 rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
 plot colored by value costs a screen of pixels. Where more than two of its traces cover one
 pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
-glow, a halo, or a fill keeps its colors.
+glow, a halo, or a fill keeps its colors. A mark that keeps rows colors them from what its rows
+hold, so it shows nothing while a trace replaces it or its data is on its way.
 
 A trace strokes at most 64 CSS pixels wide.
 
@@ -170,6 +198,36 @@ none, and rewrites an index in place there.
 
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
 new name: the rows of one never change.
+
+## Join a field whose history is elsewhere
+
+A field need not be recorded from its first frame. When its history lives elsewhere, such as on a
+results server, set a `chunk` and append the end of that history as `frames`: for each level
+that has entries, its last span, whole or partly full. A view fetches the spans before those from
+the store, as it fetches any span the recording archived:
+
+```ts
+const chunk = 64;
+const writer = await TileWriter.create(grid, { store, chunk });
+// `angle` has 30,000 frames on the server. Level k holds one entry per 8^k frames.
+const end = new Patch();
+for (let level = 0; level <= 6; level++) {
+  const entries = Math.floor(30_000 / 8 ** level);
+  const first = Math.floor((entries - 1) / chunk) * chunk;
+  if (entries) end.frames('Bus', 'angle', await entriesOf('angle', level, first, entries));
+}
+await writer.append(end);
+```
+
+`entriesOf` is the app's own read, which returns a run as [`frames`](reference/api.md#patch-frames)
+takes it. The store answers `read` for each span before those, at
+`{recording}/{field}/{level}/{index}.latk`: `{field}` is the field's place in `writer.fields`,
+and span `index` holds entries `index * chunk` up to `(index + 1) * chunk`, as the bytes of
+`new Patch().frames(table, field, run)`. It may read them from the server when a view asks.
+
+From there the field takes appends like any other. Frames given again move it on: a field left
+for a while skips the frames between, which the store answers too. A batch gives a field appends
+or frames, not both.
 
 ## Follow a recording elsewhere
 

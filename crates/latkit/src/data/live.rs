@@ -1,7 +1,8 @@
 //! A live recording: sampled fields that grow by numbered batches of appends and archive
-//! themselves as time tiles. A field joins the recording with its first append. The writer, the
-//! ingest worker, and every view count entries from the recording's first frame, so each holds the
-//! same entries under the same numbers.
+//! themselves as time tiles. A field joins the recording with its first append. A batch may
+//! instead give a field frames, recorded or not: the end of its history, whose spans before are
+//! already in the store. The writer, the ingest worker, and every view count entries from the
+//! field's first frame, so each holds the same entries under the same numbers.
 //!
 //! A batch travels as `LR04`, its number, and one section for each field it carries: the field's
 //! file, the byte length of the rest, and the field's entries. A section holds either the entries
@@ -66,8 +67,9 @@ fn counters(rows: Vec<Vec<String>>) -> Result<Vec<Vec<u64>>> {
 }
 
 /// A recording of sampled fields that grows by batches of appends of every row, numbered from 1.
-/// A field joins with its first append, and its files take the next place in the archive. Each
-/// level of detail is archived in spans of the field's `chunk` entries:
+/// A field joins with its first append, or with frames that end a history the store holds the
+/// rest of, and its files take the next place in the archive. Each level of detail is
+/// archived in spans of the field's `chunk` entries:
 /// [`archive`](Recording::archive) encodes the spans completed since the last publication, and
 /// [`publish`](RecordingHead::publish), once they are readable, releases their entries from
 /// memory. Unarchived entries stay within `limit` bytes. Its checkpoint is a dataset holding the
@@ -154,8 +156,9 @@ fn pending(rows: usize, first: &[u64; STORED], end: u64) -> u64 {
 
 /// Where a publication's `row` leaves a field of spans of `chunk` entries, `archived` so far, whose
 /// frames end at `end`: at every entry for a `terminal` one, else at whole spans. One `ahead` of
-/// the field's frames reaches the whole spans they make. `None` when the row goes back, or past
-/// what the frames hold.
+/// the field's frames reaches the whole spans they make. A level's count behind `archived` leaves
+/// it there: frames a batch gave since moved the field on. `None` when the row goes past what the
+/// frames hold.
 fn fitted(
     archived: &[u64; STORED],
     chunk: u32,
@@ -171,9 +174,8 @@ fn fitted(
     }
     for (level, (&n, to)) in row.iter().zip(&mut to).enumerate() {
         let possible = end / bucket_frames(level as u32);
-        let n = if ahead { n.min(possible - possible % chunk) } else { n };
-        let fits = if terminal { n == possible } else { n <= possible && n.is_multiple_of(chunk) };
-        if n < *to || !fits {
+        let n = if ahead { n.min(possible - possible % chunk) } else { n }.max(*to);
+        if !(if terminal { n == possible } else { n <= possible && n.is_multiple_of(chunk) }) {
             return None;
         }
         *to = n;
@@ -189,11 +191,26 @@ impl std::ops::Deref for Recording {
     }
 }
 
+/// The fields of a batch as it is checked, those recorded and then those joining: each one's
+/// frames before the batch, where they will end, and its last coordinate.
+struct Checked {
+    first: Vec<u64>,
+    ends: Vec<u64>,
+    last: Vec<Option<f64>>,
+    /// Whether the batch gives each field frames, which it takes in place of appends. None until
+    /// the batch names the field.
+    past: Vec<Option<bool>>,
+    joined: Vec<Recorded>,
+    /// The bytes the fields' spans reserve.
+    reserved: u64,
+}
+
 /// The entries added by one append. Encoding a feed is optional.
 pub struct Appended<'a> {
     head: &'a RecordingHead,
-    /// Each field's frames before the batch.
-    first: Vec<u64>,
+    /// Each field's frames before the batch. None for a field the batch brings whole: one that
+    /// joined, or one it gave the end of its history.
+    since: Vec<Option<u64>>,
     /// How many fields the recording had before the batch.
     known: usize,
 }
@@ -206,20 +223,20 @@ impl Appended<'_> {
 
     /// Encodes the entries added since the previous batch to the fields `selection` names by file,
     /// in ascending order, or to every field when omitted, and after each, the head of a field
-    /// `heads` names. A field that joined in this batch comes as its head, selected or not, so
-    /// every reader learns its name. Every packet carries the batch's number, including one in
-    /// which none of its fields gained frames.
+    /// `heads` names. A field the batch brings whole comes as its head in place of its entries, and
+    /// one that joined comes selected or not, so every reader learns its name. Every packet carries
+    /// the batch's number, including one in which none of its fields gained frames.
     pub fn encode_fields(&self, selection: Option<&[u32]>, heads: &[u32]) -> Vec<u8> {
         let mut out = Out::default();
         out.bytes(b"LR04");
         out.u64(self.head.seq);
-        for (i, field) in self.head.fields.iter().enumerate() {
+        for (i, (field, &since)) in self.head.fields.iter().zip(&self.since).enumerate() {
             let named = |files: &[u32]| files.binary_search(&field.file).is_ok();
-            let joined = i >= self.known;
-            if !joined && selection.is_none_or(named) {
-                self.head.write_section(&mut out, field, Some(self.first[i]));
+            let taken = i >= self.known || selection.is_none_or(named);
+            if taken && since.is_some() {
+                self.head.write_section(&mut out, field, since);
             }
-            if joined || named(heads) {
+            if (taken && since.is_none()) || named(heads) {
                 self.head.write_section(&mut out, field, None);
             }
         }
@@ -269,6 +286,34 @@ impl Recording {
     /// Where field `field` of `table` sits in `by_name`, or where it would.
     fn slot(&self, table: &Name, field: &Name) -> std::result::Result<usize, usize> {
         slot(&self.head.fields, &self.by_name, table, field)
+    }
+
+    /// The place of field `field` of `table` among the fields of `batch`, which gives it frames
+    /// when `past`, and appends otherwise: one or the other. A field joins the first time a batch
+    /// names it.
+    fn place(&self, batch: &mut Checked, table: &Name, field: &Name, past: bool) -> Result<usize> {
+        let known = self.head.fields.len();
+        let named = |join: &Recorded| (&join.table, &join.field) == (table, field);
+        let i = match (self.slot(table, field), batch.joined.iter().position(named)) {
+            (Ok(slot), _) => self.by_name[slot],
+            (Err(_), Some(j)) => known + j,
+            (Err(_), None) => {
+                let join = self.head.joining(table, field, known + batch.joined.len(), batch.reserved)?;
+                let span = entry_bytes(self.head.rows(&join)).saturating_mul(u64::from(join.chunk));
+                batch.reserved = batch.reserved.saturating_add(span);
+                let frames = RecordingHead::sample(&self.head.head, table, field).map_or(0, Samples::end);
+                batch.first.push(frames);
+                batch.ends.push(frames);
+                batch.last.push(join.last);
+                batch.past.push(None);
+                batch.joined.push(join);
+                known + batch.joined.len() - 1
+            }
+        };
+        if batch.past[i].replace(past).is_some_and(|before| before != past) {
+            return Err(Error::invalid("a batch gives a field appends or frames, not both").at(field).at(table));
+        }
+        Ok(i)
     }
 }
 
@@ -435,13 +480,16 @@ impl RecordingHead {
             || self.finished
             || self.seq.checked_add(1) != Some(batch.head.seq)
             || self.fields.len() > batch.head.fields.len()
-            || self.fields.iter().zip(&batch.head.fields).any(|(held, next)| held.archived != next.archived)
+            || (self.fields.iter().zip(&batch.head.fields).zip(&batch.since))
+                .any(|((held, next), since)| since.is_some() && held.archived != next.archived)
         {
             return Err(Error::invalid("batch does not follow this recording head"));
         }
         let before = std::mem::replace(self, batch.head.clone());
         self.keeps = before.keeps;
-        for (field, held) in self.fields.iter_mut().zip(&before.fields) {
+        // A field the batch brought whole keeps only what its head holds.
+        let followed = self.fields.iter_mut().zip(&before.fields).zip(&batch.since).filter(|(_, since)| since.is_some());
+        for ((field, held), _) in followed {
             let kept = std::mem::replace(&mut field.kept, held.kept);
             if kept == held.kept {
                 continue;
@@ -701,6 +749,43 @@ impl RecordingHead {
         Ok(joined)
     }
 
+    /// Makes `field` what it is once a batch gave frames of it, which `data` holds: the end of its
+    /// history, whose spans before are in the store. The buckets the entries held make whole are
+    /// derived. Each level's entries from the first span boundary of the run that reaches its end
+    /// are then the recording's to archive, and those before are released as archived. Fails
+    /// unless the frames reach the field's last, and each level's entries run from a span boundary
+    /// to its end.
+    fn ends_with(field: &mut Recorded, data: &mut Snapshot) -> Result<()> {
+        let chunk = u64::from(field.chunk);
+        data.sampled(&field.table, &field.field, |samples| {
+            for level in 1..=LEVELS {
+                samples.derive(level);
+            }
+            let end = samples.end();
+            samples.reads(0..end);
+            let runs = samples.runs();
+            for (level, archived) in field.archived.iter_mut().enumerate() {
+                let entries = end / bucket_frames(level as u32);
+                let held = runs.iter().find(|run| run.level as usize == level && run.entries.end == entries);
+                let boundary = held.map_or(entries, |run| run.entries.start).div_ceil(chunk) * chunk;
+                *archived = boundary.max(*archived);
+                samples.release_level(level as u32, (*archived).min(entries));
+            }
+            true
+        });
+        let samples = Self::sample(data, &field.table, &field.field).expect("given frames");
+        let end = samples.end();
+        if field.archived.iter().enumerate().any(|(level, &from)| from > end / bucket_frames(level as u32)) {
+            return Err(Error::invalid("frames end a field's history with each level's entries from a span boundary on")
+                .at(&field.field)
+                .at(&field.table));
+        }
+        field.kept = field.archived;
+        field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
+        field.index = FieldIndex::joined(samples, field.chunk).map(Arc::new);
+        Self::whole(field, samples, field.last)
+    }
+
     /// Checks that `samples` hold what a head should of `field`, whose last frame is at `last`:
     /// every frame from the first, and the entries of every level not yet archived.
     fn whole(field: &Recorded, samples: &Samples, last: Option<f64>) -> Result<()> {
@@ -746,68 +831,100 @@ impl Section<'_> {
 }
 
 impl Recording {
-    /// Accepts the next ordered batch. A field it appends to for the first time joins the
-    /// recording. All validation precedes the first page mutation.
+    /// Accepts the next ordered batch: appends of every row, and frames that end a field's
+    /// history. A field the batch appends to for the first time joins the recording as recorded
+    /// from its first frame. Frames it gives of a field, recorded or not, are the end of that
+    /// field's history, and the store holds what lies before them (see
+    /// [`RecordingHead::ends_with`]). All validation precedes the first page mutation.
     pub fn append(&mut self, seq: u64, patch: Patch) -> Result<Appended<'_>> {
         if self.finished || self.seq.checked_add(1) != Some(seq) {
             return Err(Error::invalid("expected the next append sequence of an open recording"));
         }
         let known = self.head.fields.len();
-        let mut first: Vec<u64> = self.head.fields.iter().map(|f| self.head.samples(f).end()).collect();
-        let mut last: Vec<Option<f64>> = self.head.fields.iter().map(|f| f.last).collect();
-        let mut ends = first.clone();
-        let mut joined: Vec<Recorded> = Vec::new();
-        let mut reserved = self.head.reserved();
+        let first: Vec<u64> = self.head.fields.iter().map(|f| self.head.samples(f).end()).collect();
+        let mut batch = Checked {
+            ends: first.clone(),
+            first,
+            last: self.head.fields.iter().map(|f| f.last).collect(),
+            past: vec![None; known],
+            joined: Vec::new(),
+            reserved: self.head.reserved(),
+        };
         for op in &patch.ops {
-            let Op::Append { table, at, ids: None, fields } = op else {
-                return Err(Error::invalid("live recordings accept only appends of every row"));
-            };
-            if at.iter().any(|t| !t.is_finite()) || at.windows(2).any(|t| t[1] < t[0]) {
-                return Err(Error::invalid("invalid frame values or decreasing coordinates").at(table));
-            }
-            let rows = self.head.head.table(table).ok_or_else(|| Error::invalid("unknown table").at(table))?.len();
-            for (field, values) in fields {
-                let named = |join: &Recorded| (&join.table, &join.field) == (table, field);
-                let i = match (self.slot(table, field), joined.iter().position(named)) {
-                    (Ok(slot), _) => self.by_name[slot],
-                    (_, Some(j)) => known + j,
-                    (Err(_), None) => {
-                        let join = self.head.joining(table, field, known + joined.len(), reserved)?;
-                        reserved = reserved.saturating_add(entry_bytes(rows).saturating_mul(u64::from(join.chunk)));
-                        let frames = RecordingHead::sample(&self.head.head, table, field).map_or(0, Samples::end);
-                        first.push(frames);
-                        ends.push(frames);
-                        last.push(join.last);
-                        joined.push(join);
-                        known + joined.len() - 1
+            match op {
+                Op::Append { table, at, ids: None, fields } => {
+                    if at.iter().any(|t| !t.is_finite()) || at.windows(2).any(|t| t[1] < t[0]) {
+                        return Err(Error::invalid("invalid frame values or decreasing coordinates").at(table));
                     }
-                };
-                if at.len().checked_mul(rows) != Some(values.len())
-                    || at.first().zip(last[i]).is_some_and(|(&a, b)| a < b)
-                {
-                    return Err(Error::invalid("invalid frame values or decreasing coordinates").at(field).at(table));
+                    for (field, values) in fields {
+                        let i = self.place(&mut batch, table, field, false)?;
+                        let rows = self.head.head.table(table).expect("placed").len();
+                        if at.len().checked_mul(rows) != Some(values.len())
+                            || at.first().zip(batch.last[i]).is_some_and(|(&a, b)| a < b)
+                        {
+                            return Err(Error::invalid("invalid frame values or decreasing coordinates")
+                                .at(field)
+                                .at(table));
+                        }
+                        if let Some(&t) = at.last() {
+                            batch.last[i] = Some(t);
+                        }
+                        let end = batch.ends[i].checked_add(at.len() as u64);
+                        batch.ends[i] = end.ok_or_else(|| Error::invalid("too many frames"))?;
+                    }
                 }
-                if let Some(&t) = at.last() {
-                    last[i] = Some(t);
+                Op::Frames { table, field, run, .. } if run.level <= LEVELS => {
+                    self.place(&mut batch, table, field, true)?;
                 }
-                ends[i] = ends[i].checked_add(at.len() as u64).ok_or_else(|| Error::invalid("too many frames"))?;
+                _ => {
+                    return Err(Error::invalid(
+                        "a recording takes appends of every row, and frames that end a field's history",
+                    ));
+                }
             }
         }
-        let size = (self.head.fields.iter().chain(&joined).zip(&ends))
-            .map(|(field, &end)| pending(self.head.rows(field), &field.archived, end))
-            .fold(0, u64::saturating_add);
-        if size > self.limit {
-            return Err(Error::Limit("await archive publication before appending".into()));
-        }
+        let Checked { mut first, mut ends, mut last, past, joined, .. } = batch;
+        let given = |i: usize| past[i] == Some(true);
+        // The fields the batch brings whole, each as it leaves it at its place: those recorded
+        // that it gives frames, then those joining.
+        let moved = (0..known).filter(|&i| given(i)).map(|i| (i, self.head.fields[i].clone()));
+        let mut whole: Vec<(usize, Recorded)> = moved.chain((known..).zip(joined)).collect();
+        // Whether the entries not yet archived fit the limit once the fields' frames end at `ends`.
+        let fits = |whole: &[(usize, Recorded)], ends: &[u64]| {
+            let size = (ends.iter().enumerate())
+                .map(|(i, &end)| {
+                    let brought = whole.iter().find(|(place, _)| *place == i);
+                    let field = brought.map_or_else(|| &self.head.fields[i], |(_, field)| field);
+                    pending(self.head.rows(field), &field.archived, end)
+                })
+                .fold(0, u64::saturating_add);
+            if size > self.limit {
+                return Err(Error::Limit("await archive publication before appending".into()));
+            }
+            Ok(())
+        };
+        fits(&whole, &ends)?;
         let mut next = self.head.head.applied(patch)?;
-        for join in joined {
-            // An append of no frames leaves the field for its first frame to make.
-            if RecordingHead::sample(&next, &join.table, &join.field).is_none() {
-                next.sampled(&join.table, &join.field, |_| true);
+        if past.contains(&Some(true)) {
+            for (i, field) in whole.iter_mut().filter(|(i, _)| given(*i)) {
+                RecordingHead::ends_with(field, &mut next)?;
+                let end = RecordingHead::sample(&next, &field.table, &field.field).expect("given frames").end();
+                (first[*i], ends[*i], last[*i]) = (end, end, field.last);
             }
-            let slot = self.slot(&join.table, &join.field).expect_err("a field joins once");
+            fits(&whole, &ends)?;
+        }
+        for (i, field) in whole {
+            if i < known {
+                self.head.fields[i] = field;
+                continue;
+            }
+            // An append of no frames leaves the field for its first frame to make.
+            if RecordingHead::sample(&next, &field.table, &field.field).is_none() {
+                next.sampled(&field.table, &field.field, |_| true);
+            }
+            let slot = self.slot(&field.table, &field.field).expect_err("a field joins once");
             self.by_name.insert(slot, self.head.fields.len());
-            self.head.fields.push(join);
+            self.head.fields.push(field);
         }
         for ((field, &first), last) in self.head.fields.iter_mut().zip(&first).zip(last) {
             let samples = RecordingHead::sample(&next, &field.table, &field.field).expect("declared");
@@ -815,7 +932,8 @@ impl Recording {
             field.last = last;
         }
         (self.head.head, self.head.seq) = (next, seq);
-        Ok(Appended { head: &self.head, first, known })
+        let since = first.into_iter().enumerate().map(|(i, first)| (i < known && !given(i)).then_some(first));
+        Ok(Appended { head: &self.head, since: since.collect(), known })
     }
 }
 
@@ -1221,6 +1339,119 @@ mod tests {
         assert_eq!(power.snapshot().to_bytes(), worker.snapshot().to_bytes(), "a head brings a field back whole");
         assert_eq!(renderer.last(), [Some(11.), Some(4.)]);
         assert_eq!((renderer.archived()[0][0], renderer.archived()[1][0]), (8, 0));
+    }
+
+    #[test]
+    fn a_reader_takes_every_field_and_checkpoint_whatever_its_last_coordinate() {
+        const LIMIT: u64 = 4 << 20;
+        let mut worker = Recording::new(base(1), Some(8), LIMIT).unwrap();
+        let mut reader = (*worker).clone();
+        // A head and a checkpoint carry coordinates as JSON, and sums of steps seldom have short
+        // decimals.
+        let mut t = 0.0;
+        for seq in 1..=400 {
+            t += 1.0 / 240.0;
+            let patch = Patch::new().append("Bus", [0.0, t], [(seq.to_string(), vec![1.0; 2])]);
+            let batch = worker.append(seq, patch).unwrap().encode();
+            reader.install(seq, &batch, None).unwrap_or_else(|error| panic!("a field ending at {t}: {error}"));
+        }
+        let mut metadata: serde_json::Value = serde_json::from_str(&reader.frontier()).unwrap();
+        metadata["chunk"] = 8.into();
+        metadata["maxPendingBytes"] = LIMIT.into();
+        let opened = RecordingHead::open(&reader.snapshot().to_bytes(), &metadata.to_string()).unwrap();
+        assert_eq!(opened.last(), worker.last());
+    }
+
+    #[test]
+    fn frames_end_a_field_with_a_history_whose_spans_the_store_holds() {
+        const CHUNK: u32 = 8;
+        let rows = 3;
+        let frames = |frames: std::ops::Range<u64>| {
+            let at: Vec<f64> = frames.clone().map(|f| f as f64 / 4.0).collect();
+            let values: Vec<f32> = frames.flat_map(|f| (0..rows).map(move |r| ((f * 7 + r) % 13) as f32)).collect();
+            (at, values)
+        };
+        let appended = |range| {
+            let (at, values) = frames(range);
+            Patch::new().append("Bus", at, [("v", values)])
+        };
+        let recording = || Recording::new(base(rows as u32), Some(CHUNK), 1 << 20).unwrap();
+        // Writes the spans `recording` completed by batch `seq`, and publishes them.
+        let archive = |recording: &mut Recording, seq, store: &mut BTreeMap<String, Vec<u8>>| {
+            let ends = recording.publishable(false);
+            store.extend(recording.archive(false));
+            recording.publish(seq, &ends, false).unwrap();
+            (seq, ends)
+        };
+        // The entries `held` has yet to archive, and `runs` of them as frames.
+        let unarchived = |held: &Recording| held.samples(&held.fields[0]).runs();
+        let ending = |held: &Recording, runs: &[Run]| {
+            runs.iter().fold(Patch::new(), |patch, run| {
+                let (at, values) = held.samples(&held.fields[0]).read_all(run, rows as usize);
+                patch.frames("Bus", "v", run.level, run.entries.start, at, values)
+            })
+        };
+        let index = |held: &RecordingHead| held.fields[0].index.clone().expect("an index");
+        let placed = |anchors: &[f64], last| FieldIndex {
+            domain: Some([0.0, 12.0]),
+            stride: 64,
+            anchors: anchors.to_vec(),
+            last: Some(last),
+        };
+        // One recording takes the field from its first frame, and archives its whole spans.
+        let (mut whole, mut store) = (recording(), BTreeMap::new());
+        whole.append(1, appended(0..1003)).unwrap();
+        archive(&mut whole, 1, &mut store);
+        // Another takes it 1003 frames in, as the entries the first has yet to archive.
+        let runs = unarchived(&whole);
+        let (mut late, mut written) = (recording(), BTreeMap::new());
+        let mut reader = (*late).clone();
+        // Without its last frames, or a level's entries back to a span boundary, it does not join.
+        for missing in 0..runs.len() {
+            let rest: Vec<Run> = runs.iter().enumerate().filter(|(i, _)| *i != missing).map(|(_, r)| r.clone()).collect();
+            assert!(late.append(1, ending(&whole, &rest)).is_err(), "without {:?}", runs[missing]);
+            assert_eq!((late.sequence(), late.field_count()), (0, 0));
+        }
+        let batch = late.append(1, ending(&whole, &runs)).unwrap().encode();
+        reader.install(1, &batch, None).unwrap();
+        let mut behind = archive(&mut late, 1, &mut written);
+        // Its index places coordinates by the entries held, bounds every value, and goes on.
+        assert_eq!(*index(&late), placed(&[0.0, 128.0], 250.5));
+        // From there both take the same appends and write the same files, and frames given again
+        // move it past the appends it did not take.
+        let batches = [(2, 1003..1100, true), (3, 1100..1300, true), (4, 1300..2500, false), (5, 2500..2600, true)];
+        for (seq, range, appends) in batches {
+            whole.append(seq, appended(range.clone())).unwrap();
+            archive(&mut whole, seq, &mut store);
+            let patch = if appends { appended(range) } else { ending(&whole, &unarchived(&whole)) };
+            let batch = late.append(seq, patch).unwrap().encode();
+            reader.install(seq, &batch, None).unwrap();
+            // The reader takes each publication a batch behind: one pinned before frames moved
+            // the field on leaves it where they did.
+            let (prior, ends) = std::mem::replace(&mut behind, archive(&mut late, seq, &mut written));
+            assert!(reader.publish(prior, &ends, false).unwrap());
+            assert_eq!(late.snapshot().to_bytes(), whole.snapshot().to_bytes(), "batch {seq}");
+            assert_eq!((late.archived(), late.last()), (whole.archived(), whole.last()));
+        }
+        reader.publish(behind.0, &behind.1, false).unwrap();
+        store.extend(whole.archive(true));
+        written.extend(late.archive(true));
+        assert!(!written.is_empty() && written.iter().all(|(path, bytes)| store.get(path) == Some(bytes)));
+        assert_eq!(reader.snapshot().to_bytes(), whole.snapshot().to_bytes());
+        assert_eq!((reader.archived(), reader.last()), (whole.archived(), whole.last()));
+        for held in [&*late, &reader] {
+            assert_eq!(*index(held), placed(&[0.0, 128.0, 256.0, 384.0, 512.0, 640.0], 649.75));
+        }
+        assert_eq!(late.base_bytes(), whole.base_bytes());
+        let both = appended(2600..2601).frames("Bus", "v", 0, 2601, [650.25], [0.0; 3]);
+        assert!(late.append(6, both).is_err(), "a batch gives a field appends or frames");
+        // Frames alone join a short history: the buckets they make whole are derived.
+        let (at, values) = frames(0..20);
+        let (mut short, mut same) = (recording(), recording());
+        short.append(1, Patch::new().frames("Bus", "v", 0, 0, at, values)).unwrap();
+        same.append(1, appended(0..20)).unwrap();
+        assert_eq!(short.snapshot().to_bytes(), same.snapshot().to_bytes());
+        assert_eq!(short.frontier(), same.frontier());
     }
 
     #[test]

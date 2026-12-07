@@ -9,7 +9,7 @@
 import package::lib::types::{NONE, TRACE_GREATEST, THEME_LINE_FILL, VISIBLE};
 import package::lib::bind::{mark, eye, theme_word, program_words};
 import package::lib::words::word_quad;
-import package::lib::trace::{trace_cursor, trace_read, trace_at, projected_sample};
+import package::lib::trace::{TraceCursor, trace_cursor, trace_read, trace_at, trace_drawn, projected_sample};
 import package::lib::read::missing_bits;
 import package::lib::drawn::drawn_row;
 import package::lib::state::{row_at, line_at};
@@ -27,9 +27,9 @@ struct Varyings {
 
 // Whether point `point` of the plan draws the greatest of its entries: the second of a pixel
 // column's two points.
-fn greatest(base: vec3u, point: u32) -> bool {
+fn greatest(base: TraceCursor, point: u32) -> bool {
     let slot = (mark.trace_head + point) & (mark.trace_capacity - 1u);
-    return (word_quad(program_words, base.x + 4u * slot).w & TRACE_GREATEST) != 0u;
+    return (word_quad(program_words, base.records + 4u * slot).w & TRACE_GREATEST) != 0u;
 }
 
 // Where a point at coordinate `at` (high and low parts) and value bits `value` lies on screen, in
@@ -62,9 +62,9 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     // field's least, where the plan holds both.
     let place = trace_read(base, end);
     let top = trace_read(base, select(end, end + u32(right), columns));
-    var low = bitcast<u32>(mark.fill_value);
+    var low = trace_drawn(base, bitcast<u32>(mark.fill_value));
     if mark.fill != NONE {
-        let other = vec3u(base.x - mark.trace + mark.fill, base.yz);
+        let other = TraceCursor(base.records - mark.trace + mark.fill, base.points, base.row, base.scale);
         low = trace_at(other, select(end, end - u32(!right), columns), mark.fill_head).z;
     }
     if missing_bits(place.z) | missing_bits(top.z) | missing_bits(low) {

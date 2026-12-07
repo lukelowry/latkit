@@ -1433,9 +1433,10 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 {#lines-trace .member}
 **`trace`**`?: string |` [`ExprInput`](#exprinput) [¶](#lines-trace){.headerlink}
 : What each row traces across the data's axis: a sampled field's name, with or without `$`, or an
-  expression that multiplies the field by a number and adds one, such as
-  `{ "mul": ["$vm", 100] }`. Required on a plot, and allowed only there. A field with no frames
-  yet draws nothing until its first frame arrives.
+  expression that multiplies the field by a value and adds one, such as `{ "mul": ["$vm", 100] }`,
+  or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a number it holds. Required on a
+  plot, and allowed only there. A field with no frames yet draws nothing until its first frame
+  arrives.
 
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
@@ -1475,7 +1476,7 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 `type Trace = string |` [`ExprInput`](#exprinput)
 
 A sampled field's name, with or without `$`, or an expression that multiplies the field by a
-number and adds one.
+value and adds one. A value is a number or any expression that does not read the field.
 
 (fill)=
 

@@ -163,6 +163,11 @@ impl View {
         if camera == self.camera {
             return false;
         }
+        // A plot that gives up its value range shows it until its traces are measured.
+        if let (Camera::Plot { y: Some(shown), .. }, Camera::Plot { y: None, .. }) = (self.camera, camera) {
+            self.plot_y = Some(shown);
+            self.fitting.plot_fresh = true;
+        }
         self.camera = camera;
         self.fitting.plot_due = true;
         for shown in &mut self.marks {

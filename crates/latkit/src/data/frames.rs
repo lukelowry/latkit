@@ -17,7 +17,7 @@ use std::ops::Range;
 
 use super::name::Name;
 use super::patch::{Op, Patch};
-use super::samples::{Run, Samples};
+use super::samples::{LEVELS, NO_EXTENT, Run, Samples, bucket_frames, widen};
 use super::snapshot::Snapshot;
 use super::table::Field;
 use crate::{Error, Result};
@@ -83,14 +83,47 @@ impl FieldIndex {
             self.anchors.push(samples.at(at)?);
         }
         self.last = Some(samples.at(end - 1)?);
-        let extent = samples.value_extent(first..end);
-        if extent != super::samples::NO_EXTENT {
+        self.widen(samples.value_extent(&Run { level: 0, entries: first..end }))
+    }
+
+    /// Widens the field's bounds by `extent`, the bounds of entries added. `None` for bounds
+    /// that are not finite.
+    fn widen(&mut self, extent: [f32; 2]) -> Option<()> {
+        if extent != NO_EXTENT {
             if !extent.iter().all(|n| n.is_finite()) {
                 return None;
             }
-            self.domain = Some(self.domain.map_or(extent, |prior| super::samples::widen(prior, extent)));
+            self.domain = Some(self.domain.map_or(extent, |prior| widen(prior, extent)));
         }
         Some(())
+    }
+
+    /// The index of a field that joins a recording holding the end of its history: each level's
+    /// entries from a span boundary on. Its anchors come from the entries that begin at their
+    /// frames, at the least stride whose anchors are all held, and its bounds from every entry
+    /// held, which between them cover every frame. `None` when no entry begins at the first frame.
+    pub(super) fn joined(samples: &Samples, chunk: u32) -> Option<Self> {
+        let (end, chunk) = (samples.end(), u64::from(chunk));
+        let tiles = end.div_ceil(chunk);
+        let first = |frame: u64| {
+            let levels = (0..=LEVELS).filter(|&level| frame.is_multiple_of(bucket_frames(level)));
+            levels.into_iter().find_map(|level| samples.coordinate(level, frame / bucket_frames(level), 0))
+        };
+        let mut index = Self::empty();
+        index.stride = tiles.div_ceil(Self::CAP as u64).max(1).next_power_of_two();
+        index.anchors = loop {
+            let anchors = (0..tiles.div_ceil(index.stride)).map(|i| first(i * index.stride * chunk));
+            match anchors.collect::<Option<Vec<f64>>>() {
+                Some(anchors) => break anchors,
+                None if index.stride < tiles => index.stride *= 2,
+                None => return None,
+            }
+        };
+        index.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
+        for run in samples.runs() {
+            index.widen(samples.value_extent(&run))?;
+        }
+        Some(index)
     }
 
     pub(super) fn build(samples: &Samples, chunk: u32) -> Option<Self> {

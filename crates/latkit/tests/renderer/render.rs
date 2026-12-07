@@ -1027,6 +1027,58 @@ fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again(
 }
 
 #[test]
+fn a_plot_never_shows_less_while_a_trace_or_its_source_is_replaced() {
+    let gpu = gpu();
+    // Too little to draw or upload a trace in one frame.
+    gpu.set_budget(Budget { draw_per_frame: Some(64), upload_per_frame: Some(8 << 10), ..gpu.budget() });
+    let rows = 4_u32;
+    // Two fields that mirror each other, so each covers as many pixels as the other.
+    let recorded = |phase: f64| {
+        let data = Data::new("signals");
+        data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");
+        for t in 0..2000_u32 {
+            let v = |row: u32| 0.5 + 0.4 * (f64::from(t) * 0.01 * f64::from(row + 2) + phase).sin();
+            let (v, w): (Vec<f64>, Vec<f64>) = (0..rows).map(|row| (v(row), 1.0 - v(row))).unzip();
+            data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", v), ("w", w)])).expect("frame");
+        }
+        data
+    };
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = |trace: &str| {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("signals", "Signal").trace(trace).color(Color::rgb(1.0, 0.0, 0.0)).width(2.0))
+    };
+    let drawn = |pixels: &[[u8; 4]]| pixels.iter().filter(|p| p[0] > 128).count();
+    let shown = |view: &mut View| {
+        view.set_camera(Camera::Plot { x: [0.0, 1999.0], y: Some([0.0, 1.0]), follow: None });
+        frame(&gpu, view).pixels()
+    };
+    let (first, second) = (recorded(0.0), recorded(1.0));
+    let mut view = View::new(&gpu, scene("v"));
+    view.set_sources([&first]).expect("a source");
+    let whole = drawn(&shown(&mut view));
+    // Every frame until the view settles shows a whole plot: what it showed, then what replaced it.
+    let replaced = |view: &mut View, what: &str| {
+        let mut frames = 0;
+        while view.needs_render() {
+            let covered = drawn(&step(&gpu, view).pixels());
+            assert!(covered * 10 > whole * 9, "{what}, frame {frames}: {covered} of {whole} pixels");
+            frames += 1;
+        }
+        assert!(frames > 2, "{what} takes more than a frame's allowance: {frames}");
+    };
+    view.set_scene(scene("w"));
+    replaced(&mut view, "another field");
+    view.set_sources([&second]).expect("a source");
+    replaced(&mut view, "another source");
+    let mut fresh = View::new(&gpu, scene("w"));
+    fresh.set_sources([&second]).expect("a source");
+    assert!(shown(&mut view) == shown(&mut fresh), "replaced over several frames, it equals one drawn whole");
+    assert_eq!(common::errors(&mut view), []);
+}
+
+#[test]
 fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
     let gpu = gpu();
     // Two traces that cross: one rises as the other falls.
@@ -1206,14 +1258,22 @@ fn trace_bounds_include_last_points_and_ignore_missing_hidden_and_unfitted_rows(
         .draw(Lines::of("signals", "Signal").trace("v").visible(field("shown")));
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).unwrap();
-    for (fit, middle) in [
+    view.set_camera(Camera::Plot { x: [0.0, 1.0], y: Some([8.0, 9.0]), follow: None });
+    let middle = |view: &View| view.position([SIZE as f32 * 0.5; 2]).unwrap()[1];
+    for (fit, fitted) in [
+        (latkit::Fit::All, 5.0),
         (latkit::Fit::All, 5.0),
         (latkit::Fit::Rows(vec![latkit::Rows::new("signals", "Signal", [u64::from(rows - 1)])]), 8.5),
     ] {
         view.fit(fit);
+        // Until its traces are measured, a fit shows the value range the plot had, never the unit
+        // range: the one its camera set, and then with the camera already in place.
+        for _ in 0..8 {
+            step(&gpu, &mut view);
+            assert!(middle(&view) > 4.0, "the range it had, then the traces': {}", middle(&view));
+        }
         frame(&gpu, &mut view);
-        let center = view.position([SIZE as f32 * 0.5; 2]).unwrap();
-        assert!((center[1] - middle).abs() < 1e-4, "exact finite bounds: {center:?}");
+        assert!((middle(&view) - fitted).abs() < 1e-4, "exact finite bounds: {}", middle(&view));
         let Camera::Plot { x, .. } = *view.camera() else { panic!("plot camera") };
         assert_eq!(x, [0.0, 6.0]);
     }

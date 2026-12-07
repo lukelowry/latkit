@@ -573,7 +573,6 @@ impl Expr {
     }
 
     /// The field's name, when the expression is a plain field of the mark's own table.
-    #[cfg(feature = "gpu")]
     pub(crate) fn field_name(&self) -> Option<&Name> {
         self.own_field().filter(|f| f.lag == 0.0 && !f.step).map(|f| &f.name)
     }

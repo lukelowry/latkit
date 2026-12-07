@@ -15,7 +15,8 @@ use super::{Device, View};
 use crate::derive::Working;
 use crate::gpu::readback::Readback;
 use crate::gpu::shaders as wgsl;
-use crate::{Camera, Name, Row, wire};
+use crate::expr::cpu::Rows;
+use crate::{Camera, Expr, Name, Row, Snapshot, wire};
 
 /// A hit, with its depth (for dragging) and, for an edge, the nearer endpoint: 0 for the first,
 /// 1 for the second.
@@ -34,24 +35,27 @@ pub(crate) struct Answer {
     pub(crate) under: f32,
 }
 
-/// A record of what a frame drew, for decoding answers about it: each mark's held rows, and the
-/// frame's camera.
+/// A record of what a frame drew, for decoding answers about it: each mark's held rows, the
+/// frame's camera, and the datasets its rows read, each with the axis coordinate the frame showed
+/// it at.
 #[derive(Clone)]
 pub(crate) struct Drew {
     marks: Arc<[Held]>,
     projected: Projected,
+    data: Arc<[Snapshot]>,
+    shown: Arc<[f64]>,
 }
 
 /// One mark as its frame drew it: its dataset, table, and name, whether selection picks its rows,
-/// the rows its state held, and, for a line tracing a field, the field, the scale and offset it
-/// draws values at, and its trace plan.
+/// the rows its state held, and, for a line tracing a field, the field, the scale and offset each
+/// row draws its values at, and its trace plan.
 struct Held {
     data: Name,
     table: Name,
     name: Option<Name>,
     selects: bool,
     holding: Option<Holding>,
-    traced: Option<(Name, [f64; 2], Arc<Plan>)>,
+    traced: Option<(Name, [Expr; 2], Arc<Plan>)>,
 }
 
 impl Drew {
@@ -109,7 +113,10 @@ impl Drew {
             held.reduce(|a, b| if (side == 1 && b.1 > a.1) || (side == 0 && b.1 < a.1) { b } else { a })?;
         // A bucket shows its middle frame.
         let span = crate::data::bucket_frames(level);
-        let value = value * scale + offset;
+        // The row's scale and offset, read as the frame read them.
+        let shown = |data: &Name| self.data.iter().position(|d| d.name() == data).map_or(f64::NAN, |i| self.shown[i]);
+        let rows = Rows::new(table, &self.data).at(Some(shown(&mark.data))).joined_at(&shown);
+        let value = value * rows.number(scale, row)? + rows.number(offset, row)?;
         Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value })
     }
 }
@@ -300,10 +307,10 @@ impl View {
             .iter()
             .map(|shown| {
                 let style = shown.mark.style();
-                let traced = match (&shown.mark, &shown.compiled) {
-                    (crate::Mark::Lines(lines), Some(compiled)) => {
-                        shown.tables.plan().map(|plan| (lines.traced(), compiled.drawing.scale, plan.clone()))
-                    }
+                let traced = match &shown.mark {
+                    crate::Mark::Lines(lines) => lines.trace.as_ref().and_then(|trace| {
+                        Some((trace.field()?.clone(), trace.terms()?.clone(), shown.tables.plan()?.clone()))
+                    }),
                     _ => None,
                 };
                 Held {
@@ -316,7 +323,8 @@ impl View {
                 }
             })
             .collect();
-        Drew { marks: marks.into(), projected: self.projected() }
+        let shown = self.snapshots.iter().map(|data| self.derived.tiles.shown(data.name(), self.at)).collect();
+        Drew { marks: marks.into(), projected: self.projected(), data: self.snapshots.as_slice().into(), shown }
     }
 
     /// Hands a finished probe's answer to hover and gestures, unless a cancel or the pointer leaving

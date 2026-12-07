@@ -392,13 +392,16 @@ const LABEL_PLACE_SHIFT: u32 = 14u;
 // SIZE_RANGE: the CSS pixels a vertex's half size or a stroke's width stays within, packed (see
 // `pack_range`). FLOW_WIDTH, FLOW_LENGTH: a comet's head width and tail length. BLEND_FROM,
 // BLEND_TO: the fractions of a path where its color starts and ends changing. GLOW_OPACITY: the
-// glow's opacity.
+// glow's opacity. TRACE_SCALE, TRACE_OFFSET: what a line on a plot draws its field's values at,
+// each times the scale plus the offset.
 const VALUE_SIZE_RANGE: u32 = 0u;
 const VALUE_FLOW_WIDTH: u32 = 1u;
 const VALUE_FLOW_LENGTH: u32 = 2u;
 const VALUE_BLEND_FROM: u32 = 3u;
 const VALUE_BLEND_TO: u32 = 4u;
 const VALUE_GLOW_OPACITY: u32 = 5u;
+const VALUE_TRACE_SCALE: u32 = 6u;
+const VALUE_TRACE_OFFSET: u32 = 7u;
 const VALUES: u32 = 8u;
 
 // The draws that bind a copy of a mark's uniform. ROWS: its rows, and every pass but the draws.

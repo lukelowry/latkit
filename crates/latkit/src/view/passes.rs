@@ -317,6 +317,15 @@ impl Marks<'_> {
     ) {
         for i in range {
             let shown = &marks[i];
+            // A mark that draws on a slate shows it in place of its rows, whether or not they can
+            // draw yet. Its lit rows and comets draw over it.
+            if let Some((at, shader, group)) = &self.slates[i] {
+                let variant = Variant::draw(*shader, self.format, self.samples);
+                pass.set_bind_group(1, &self.groups.mark, &[offset(*at)]);
+                pass.set_pipeline(&inner.pipelines.render(self.device, variant));
+                pass.set_bind_group(2, group, &[]);
+                drawn.draw(pass, 3, 1);
+            }
             if !shown.drawable() || shown.instances() == 0 {
                 continue;
             }
@@ -453,16 +462,8 @@ impl Marks<'_> {
         if shown.compiled.is_none() || !shown.mark.draws_rows() {
             return;
         }
-        // A mark that draws on a slate shows it in place of its rows, which never draw into
-        // the frame. Its lit rows and comets draw over it.
+        // The rows of a mark that draws on a slate never draw into the frame (see `rows`).
         if shown.slate.is_some() && !matches!(draw, Draw::Lit | Draw::Comets) {
-            if let (Draw::Rows, Some((at, shader, group))) = (draw, &self.slates[i]) {
-                let variant = Variant::draw(*shader, self.format, self.samples);
-                pass.set_bind_group(1, &self.groups.mark, &[offset(*at)]);
-                pass.set_pipeline(&inner.pipelines.render(self.device, variant));
-                pass.set_bind_group(2, group, &[]);
-                drawn.draw(pass, 3, 1);
-            }
             return;
         }
         let variants = MarkVariants::shown(shown, self.scene);

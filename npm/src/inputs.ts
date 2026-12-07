@@ -1066,9 +1066,10 @@ export interface Lines extends MarkOptions, StrokeOptions {
   geometry?: string | null;
   /**
    * What each row traces across the data's axis: a sampled field's name, with or without `$`, or an
-   * expression that multiplies the field by a number and adds one, such as
-   * `{ "mul": ["$vm", 100] }`. Required on a plot, and allowed only there. A field with no frames
-   * yet draws nothing until its first frame arrives.
+   * expression that multiplies the field by a value and adds one, such as `{ "mul": ["$vm", 100] }`,
+   * or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a number it holds. Required on a
+   * plot, and allowed only there. A field with no frames yet draws nothing until its first frame
+   * arrives.
    */
   trace?: string | ExprInput;
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
@@ -1674,7 +1675,7 @@ export type Title =
 
 /**
  * A sampled field's name, with or without `$`, or an expression that multiplies the field by a
- * number and adds one.
+ * value and adds one. A value is a number or any expression that does not read the field.
  */
 export type Trace = string | ExprInput;
 
