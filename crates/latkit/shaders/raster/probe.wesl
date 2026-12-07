@@ -1,6 +1,6 @@
 import package::lib::types::{WordStep, NONE, MISSING, STROKES, PATH_TRACE};
 import package::lib::bind::{frame, mark};
-import package::lib::probe::{seen, reach, shown, allowed, instances, under, boxed};
+import package::lib::probe::{seen, reach, shown, allowed, instances, boxed};
 import package::lib::mark::PRIMITIVE;
 import package::lib::path::PATH;
 import package::lib::trace::{trace_cursor, trace_entry};
@@ -91,5 +91,5 @@ fn finish(@builtin(position) p: vec4f) -> @location(0) vec4u {
     let at = word_index(p, params.layer);
     if at == 0u { return a; }
     if at == 4u { return b; }
-    return vec4u(bitcast<u32>(under()), 0u, 0u, select(NONE, best.y - 1u, best.z != 0u));
+    return vec4u(0u, 0u, 0u, select(NONE, best.y - 1u, best.z != 0u));
 }

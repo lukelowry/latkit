@@ -231,14 +231,19 @@ fn earth(o: vec3f, d: vec3f, g: vec3f, ahead: bool) -> Ground {
     return Ground(color, depth);
 }
 
+// The direction the view looks through `ndc`. The far plane lies at infinity, so what unprojects
+// from it is a direction, not a point.
+fn view_ray(ndc: vec2f) -> vec3f {
+    return normalize((eye.world_from_clip * vec4f(ndc, FAR_Z, 1.0)).xyz);
+}
+
 // The ground's depth alone, under a still that holds its color. Only the round globe writes any:
 // that of the plane through its visible edge, where the view ray meets it (see `earth`).
 @fragment
 fn depth(v: Varyings) -> Out {
     let near = eye.world_from_clip * vec4f(v.ndc, NEAR_Z, 1.0);
-    let far = eye.world_from_clip * vec4f(v.ndc, FAR_Z, 1.0);
     let o = near.xyz / near.w;
-    let d = normalize(far.xyz / far.w - o);
+    let d = view_ray(v.ndc);
     let center = globe_center();
     let radius = -center.z;
     let along = dot(center - o, d);
@@ -253,9 +258,8 @@ fn depth(v: Varyings) -> Out {
 @fragment
 fn fragment(v: Varyings) -> Out {
     let near = eye.world_from_clip * vec4f(v.ndc, NEAR_Z, 1.0);
-    let far = eye.world_from_clip * vec4f(v.ndc, FAR_Z, 1.0);
     let o = near.xyz / near.w;
-    let d = normalize(far.xyz / far.w - o);
+    let d = view_ray(v.ndc);
     // Where the ray meets elevation 0.
     let t = -o.z / d.z;
     let g = o + d * max(t, 0.0);

@@ -269,16 +269,18 @@ export type CallNode =
 /** Where a view looks. */
 export type Camera =
   /**
-   * A camera over the earth or a plane: the point it looks at and turns about, its zoom, its tilt,
-   * and its rotation.
+   * A camera over the earth or a plane: the point on the ground it looks at and turns about, its
+   * zoom, its tilt, and its rotation.
    */ | {
       /**
-       * On the earth, longitude, latitude, and elevation, all in degrees (a degree of elevation is a
-       * degree of arc, about 111 km). On a plane, x, y, and elevation. In JSON, `[x, y]` is shorthand
-       * for elevation 0.
+       * The point on the ground in the middle of the view: longitude and latitude in degrees on the
+       * earth, x and y on a plane.
        */
-      center: [number, number] | [number, number, number];
-      /** The web mercator zoom level on the earth. Elsewhere, log₂ of CSS pixels per unit. */
+      center: [number, number];
+      /**
+       * How large the ground at the center draws: the web mercator zoom level on the earth, and
+       * elsewhere log₂ of CSS pixels per unit.
+       */
       zoom: number;
       /**
        * Tilt in degrees from looking straight down, up to 75. Looking straight down, elevation only
@@ -416,6 +418,11 @@ export type Controls =
        * Defaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and `pinch`
        * zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a draggable mark
        * drags the row, unless the input turns, tilts, or draws a box.
+       *
+       * Every camera move is about the ground under the pointer, or between two fingers: a pan takes it
+       * along, and a turn, a tilt, and a zoom leave it where it is. A released drag or pinch coasts, and
+       * a finger left down after a pinch pans on. A browser sends a trackpad pinch as the wheel with
+       * Control held, which then zooms as far as the fingers spread.
        */
       gestures?: Gestures;
       /**
@@ -463,7 +470,7 @@ export type Controls =
        * Lower it to spend less GPU time and send fewer frames to a remote screen. Defaults to 60.
        */
       fps?: number;
-      /** How far the camera may go from what fits have framed. Defaults to `fit`. */
+      /** How far gestures take the camera from what fits have framed. Defaults to `fit`. */
       reach?: Reach;
     };
 
@@ -522,9 +529,9 @@ export type Direction =
  * colors.
  *
  * A flat map shows the world once. Its ground ends at the antimeridian and at Web Mercator's
- * latitude limit. The camera zooms out until the whole world fits the view, and pans until the
- * world's edges meet the view's edges. On a globe, longitude wraps, and the camera zooms out until
- * the globe spans a third of the view's shorter side.
+ * latitude limit, and the background shows past it. The camera's center stays on the world, so the
+ * world's edge can come as far as the middle of the view. On a globe, longitude wraps. Gestures
+ * zoom out until the world, or the globe, spans a third of the view's shorter side.
  */
 export interface Earth {
   /** A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`. */
@@ -1362,9 +1369,13 @@ export interface Query {
 }
 
 /**
- * How far a map camera may go from the box fits have framed: a preset (`"fit"` or `"space"`), or
- * options that change `fit`. `fit` keeps the camera near that box, and `space` sets no limit of
- * its own. The space's limits always hold, as `Earth` describes, and a zoom never passes level 24.
+ * How far gestures take a map camera from the box fits have framed: a preset (`"fit"` or
+ * `"space"`), or options that change `fit`. `fit` keeps the camera near that box, and `space` sets
+ * no limit of its own. The space's limits always hold, as `Earth` describes, and a zoom never
+ * passes level 24.
+ *
+ * A gesture slows into a limit and never passes it. The limits bind only gestures: a camera that
+ * is set, flown, or fitted goes where it is told, and a gesture then only brings it back.
  *
  * The box is what the last fit to everything framed, grown by any rows fitted since.
  */

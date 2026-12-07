@@ -9,13 +9,16 @@
 //! Control, or Meta it toggles its row in the selection. With cycling on, clicking again where
 //! nothing moved selects the next row under the point. A secondary press opens a menu when it does
 //! not move, as does a touch or pen held still. A middle press only drags, and never clicks. Keys
-//! step. Every camera move is about the point under the pointer and goes through the rig, which lets a released drag
-//! coast and keeps the camera within its zoom and pan limits.
+//! step. Every camera move is about the point of the screen the pointer is on, and holds the ground
+//! under it there (see `view/rig.rs`): a drag slides it, a turn and a zoom leave it in place, and
+//! two fingers do all three at once. A released drag or pinch coasts, and a finger left down after
+//! a pinch pans on.
 //!
-//! The point under a press comes from the latest probe if it was taken where the press is,
-//! otherwise from its own probe a frame or two later. The press waits for it, then catches up.
-//! Menus and connections report the rows under their point once a pick resolves, in their place
-//! among the intents.
+//! What a press lies on comes from the latest probe if it was taken where the press is, otherwise
+//! from its own probe a frame or two later. A click waits for it, and so does a drag that a row
+//! there could take, to move it or to connect from it, which then catches up. Any other drag
+//! starts as soon as it moves. Menus and connections report the rows under their point once a pick
+//! resolves, in their place among the intents.
 //!
 //! A cancelled pointer, or the view losing focus, stops what it was doing without acting: a drag
 //! reports `cancel`, and nothing coasts, clicks, selects, connects, or opens a menu. Probes are
@@ -28,6 +31,7 @@
 //! hovered until the pointer acts.
 
 use super::View;
+use super::camera::Move;
 use super::event::{Awaited, Cursor, End, Event, Fit, Hit, Phase, Trigger};
 use super::input::{Button, Device, Input, Key, Modifiers};
 use super::marks::Shown;
@@ -50,6 +54,11 @@ const TURN: f64 = 0.3;
 const STEP: f64 = 100.0;
 const STEP_TURN: f64 = 15.0;
 const STEP_ZOOM: f64 = 0.5;
+/// CSS pixels of wheel per zoom level. A browser reports a trackpad pinch as the wheel with
+/// Control held, 100 pixels for each factor of e the fingers spread, so with Control the wheel
+/// zooms as far as the fingers spread.
+const WHEEL: f64 = 400.0;
+const WHEEL_PINCH: f64 = 100.0 * std::f64::consts::LN_2;
 
 #[derive(Default)]
 pub(crate) enum Gesture {
@@ -95,17 +104,17 @@ pub(crate) enum Gesture {
     },
     Pan {
         pointer: u32,
-        anchor: [f64; 3],
         last: [f32; 2],
     },
     /// A drag across a plot that moves the coordinate shown with the pointer.
     Scrub {
         pointer: u32,
     },
-    /// A drag turning a map or plane, or with `tilt` only tilting it.
+    /// A drag turning a map or plane about the ground under `about`, where it was pressed, or with
+    /// `tilt` only tilting it.
     Turn {
         pointer: u32,
-        anchor: [f64; 3],
+        about: [f32; 2],
         last: [f32; 2],
         tilt: bool,
     },
@@ -149,6 +158,11 @@ fn source(button: Button) -> Control {
     }
 }
 
+/// The point between two fingers.
+fn between(fingers: [(u32, [f32; 2]); 2]) -> [f32; 2] {
+    [f32::midpoint(fingers[0].1[0], fingers[1].1[0]), f32::midpoint(fingers[0].1[1], fingers[1].1[1])]
+}
+
 /// Whether two fingers do anything with `modifiers` held.
 fn two_fingers(inputs: &Inputs, modifiers: Modifiers) -> bool {
     [Control::Pinch, Control::Twist, Control::Slide].into_iter().any(|s| inputs.get(s, modifiers) != Action::None)
@@ -166,8 +180,8 @@ pub(crate) struct Gestures {
     time: f64,
     /// The last click: when, where, on which row, and where the camera was.
     clicked: Option<(f64, [f32; 2], Option<Row>, Camera)>,
-    /// How fast the current pan or turn moves, per second, and when it last moved.
-    velocity: [f64; 2],
+    /// How fast the current drag or pinch moves the camera, per second, and when it last moved.
+    velocity: Move,
     moved: Option<f64>,
 }
 
@@ -201,23 +215,29 @@ impl Gestures {
         }
     }
 
-    /// Blends a move of `delta` into the velocity, smoothed over about 50 ms of input time.
-    fn track(&mut self, delta: [f64; 2]) {
+    /// Blends a move of `by` into the velocity, smoothed over about 50 ms of input time.
+    fn track(&mut self, by: Move) {
         let dt = self.moved.map_or(0.0, |at| self.time - at);
         self.moved = Some(self.time);
         if dt > 0.0 {
             let k = (dt / 0.05).min(1.0);
-            self.velocity = [0, 1].map(|i| self.velocity[i] + (delta[i] / dt - self.velocity[i]) * k);
+            let blend = |v: f64, moved: f64| v + (moved / dt - v) * k;
+            let Move { pan, turn, zoom } = self.velocity;
+            self.velocity = Move {
+                pan: [blend(pan[0], by.pan[0]), blend(pan[1], by.pan[1])],
+                turn: [blend(turn[0], by.turn[0]), blend(turn[1], by.turn[1])],
+                zoom: blend(zoom, by.zoom),
+            };
         }
     }
 
-    /// The velocity a release coasts with: zero if the pointer never moved, or stopped for over
+    /// The velocity a release coasts with: none if the pointer never moved, or stopped for over
     /// `HELD` before the release.
-    fn release(&mut self) -> [f64; 2] {
+    fn release(&mut self) -> Move {
         let held = self.moved.is_none_or(|at| self.time - at > HELD);
         let velocity = std::mem::take(&mut self.velocity);
         self.moved = None;
-        if held { [0.0; 2] } else { velocity }
+        if held { Move::default() } else { velocity }
     }
 }
 
@@ -314,6 +334,7 @@ impl View {
                 if first != pointer && two_fingers(&inputs, trigger.modifiers) =>
             {
                 self.rig.hold();
+                self.gestures.release();
                 self.gestures.now = Gesture::Pinch { pointers: [(first, at), (pointer, point)] };
                 return true;
             }
@@ -350,20 +371,17 @@ impl View {
                 *to = point;
                 self.probing.wanted = Some(point);
             }
-            Gesture::Pan { pointer: p, anchor, last } if *p == pointer => {
-                let (anchor, from) = (*anchor, std::mem::replace(last, point));
-                let delta = [f64::from(point[0] - from[0]), f64::from(point[1] - from[1])];
-                self.gestures.track(delta);
-                let camera = self.camera.panned(&self.projected(), anchor, delta);
-                self.move_camera(camera);
+            Gesture::Pan { pointer: p, last } if *p == pointer => {
+                let from = std::mem::replace(last, point);
+                self.drive(
+                    from,
+                    Move { pan: [point[0] - from[0], point[1] - from[1]].map(f64::from), ..Move::default() },
+                );
             }
-            Gesture::Turn { pointer: p, anchor, last, tilt } if *p == pointer => {
-                let (anchor, from, tilt) = (*anchor, std::mem::replace(last, point), *tilt);
+            Gesture::Turn { pointer: p, about, last, tilt } if *p == pointer => {
+                let (about, from, tilt) = (*about, std::mem::replace(last, point), *tilt);
                 let across = if tilt { 0.0 } else { f64::from(point[0] - from[0]) * TURN };
-                let degrees = [across, -f64::from(point[1] - from[1]) * TURN];
-                self.gestures.track(degrees);
-                let camera = self.camera.turned(&self.projected(), anchor, degrees);
-                self.move_camera(camera);
+                self.drive(about, Move { turn: [across, -f64::from(point[1] - from[1]) * TURN], ..Move::default() });
             }
             Gesture::Pinch { pointers } => {
                 let Some(i) = pointers.iter().position(|(p, _)| *p == pointer) else { return };
@@ -376,34 +394,46 @@ impl View {
         }
     }
 
+    /// Moves the camera by `by` about screen point `about`, as a drag or a pinch does, and notes
+    /// how fast for when it is released.
+    fn drive(&mut self, about: [f32; 2], by: Move) {
+        self.gestures.track(by);
+        self.steer(about.map(f64::from), by);
+    }
+
+    /// Ends a drag or pinch: the camera coasts on about screen point `about` at the speed it left
+    /// the hand with.
+    fn coast(&mut self, about: [f32; 2]) {
+        let velocity = self.gestures.release();
+        if self.moves() {
+            self.rig.fling(about.map(f64::from), velocity);
+        }
+        self.gestures.now = Gesture::Idle;
+    }
+
     /// Moves the camera as two fingers moved from `before` to `after`, as the gestures say: sliding
-    /// together pans or tilts, twisting turns, and pinching zooms, each about the point under where
-    /// the fingers were.
+    /// together pans or tilts, twisting turns, and pinching zooms, all in one move about the point
+    /// between where the fingers were.
     fn pinched(&mut self, before: [(u32, [f32; 2]); 2], after: [(u32, [f32; 2]); 2]) {
-        let middle =
-            |p: [(u32, [f32; 2]); 2]| [f32::midpoint(p[0].1[0], p[1].1[0]), f32::midpoint(p[0].1[1], p[1].1[1])];
         let spread = |p: [(u32, [f32; 2]); 2]| (p[0].1[0] - p[1].1[0]).hypot(p[0].1[1] - p[1].1[1]).max(1.0);
         let angle = |p: [(u32, [f32; 2]); 2]| f64::from(p[1].1[1] - p[0].1[1]).atan2(f64::from(p[1].1[0] - p[0].1[0]));
-        let (from, to) = (middle(before), middle(after));
-        let anchor = self.anchor(from, None);
-        let delta = [f64::from(to[0] - from[0]), f64::from(to[1] - from[1])];
-        let (inputs, modifiers) = (self.scene.controls.gestures, self.pointing().modifiers);
-        let mut camera = self.camera;
+        let (from, to) = (between(before), between(after));
+        let slide = [to[0] - from[0], to[1] - from[1]].map(f64::from);
+        let (inputs, modifiers, turns) = (self.scene.controls.gestures, self.pointing().modifiers, self.turns());
+        let mut by = Move::default();
         match inputs.get(Control::Slide, modifiers) {
-            Action::Pan => camera = camera.panned(&self.projected(), anchor, delta),
-            Action::Tilt if self.turns() => camera = camera.turned(&self.projected(), anchor, [0.0, -delta[1] * TURN]),
+            Action::Pan => by.pan = slide,
+            Action::Tilt if turns => by.turn[1] = -slide[1] * TURN,
             _ => {}
         }
-        if inputs.get(Control::Twist, modifiers) == Action::Turn && self.turns() {
+        if inputs.get(Control::Twist, modifiers) == Action::Turn && turns {
             // Fingers turning clockwise turn the ground with them, so the bearing turns the other way.
-            let twist = ((angle(after) - angle(before)).to_degrees() + 540.0).rem_euclid(360.0) - 180.0;
-            camera = camera.turned(&self.projected_with(&camera), anchor, [-twist, 0.0]);
+            by.turn[0] = -(((angle(after) - angle(before)).to_degrees() + 540.0).rem_euclid(360.0) - 180.0);
         }
         if inputs.get(Control::Pinch, modifiers) == Action::Zoom {
-            let levels = f64::from(spread(after) / spread(before)).log2();
-            camera = camera.zoomed(&self.projected_with(&camera), anchor, levels, &self.limits());
+            by.zoom = f64::from(spread(after) / spread(before)).log2();
         }
-        self.move_camera(camera);
+        self.drive(from, by);
     }
 
     fn up(&mut self, pointer: u32, point: [f32; 2]) -> bool {
@@ -418,27 +448,30 @@ impl View {
                 self.drag(Phase::End, pointing);
                 self.gestures.now = Gesture::Idle;
             }
-            Gesture::Pan { pointer: p, anchor, .. } if *p == pointer => {
-                let anchor = *anchor;
-                let velocity = self.gestures.release();
-                if self.moves() {
-                    self.rig.fling(anchor, velocity, [0.0; 2]);
-                }
-                self.gestures.now = Gesture::Idle;
-            }
-            Gesture::Turn { pointer: p, anchor, .. } if *p == pointer => {
-                let anchor = *anchor;
-                let velocity = self.gestures.release();
-                if self.moves() {
-                    self.rig.fling(anchor, [0.0; 2], velocity);
-                }
-                self.gestures.now = Gesture::Idle;
+            Gesture::Pan { pointer: p, last: about } | Gesture::Turn { pointer: p, about, .. } if *p == pointer => {
+                let about = *about;
+                self.coast(about);
             }
             Gesture::Held { pointer: p } | Gesture::Scrub { pointer: p } if *p == pointer => {
                 self.gestures.now = Gesture::Idle;
             }
             Gesture::Pinch { pointers } if pointers.iter().any(|(p, _)| *p == pointer) => {
-                self.gestures.now = Gesture::Idle;
+                // The motion coasts on from between the fingers. Where one finger pans, the finger
+                // still down pans on instead, at the speed the two were sliding.
+                let (about, [first, second]) = (between(*pointers), *pointers);
+                let (rest, last) = if first.0 == pointer { second } else { first };
+                let inputs = self.scene.controls.gestures;
+                let pans = inputs.get(source(Button::Primary), pointing.modifiers) == Action::Pan;
+                let slid = self.gestures.velocity.pan;
+                if pans {
+                    self.gestures.velocity.pan = [0.0; 2];
+                }
+                self.coast(about);
+                if pans {
+                    self.gestures.velocity.pan = slid;
+                    self.gestures.moved = Some(self.gestures.time);
+                    self.gestures.now = Gesture::Pan { pointer: rest, last };
+                }
             }
             Gesture::Box { pointer: p, from, zooms, .. } if *p == pointer => {
                 let (corners, zooms) = ([*from, point], *zooms);
@@ -497,9 +530,10 @@ impl View {
             self.select_box(corners, trigger);
             return;
         }
-        // The box frames the positions under its four corners.
+        // The box frames the ground under its four corners.
         let [a, b] = corners;
-        let under = [a, [a[0], b[1]], b, [b[0], a[1]]].map(|p| self.anchor(p, None));
+        let view = self.projected();
+        let under = [a, [a[0], b[1]], b, [b[0], a[1]]].map(|p| view.position(view.under(p.map(f64::from), 0.0)));
         let min = std::array::from_fn(|k| under.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
         let max = std::array::from_fn(|k| under.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
         self.fit(Fit::Bounds { min, max });
@@ -541,49 +575,58 @@ impl View {
     }
 
     /// Decides what a press does, by what its input does. A box starts regardless of what lies
-    /// under the press. Otherwise, once the probe's answer is known, a release clicks or opens a
-    /// menu, and a move turns, connects, drags the row, or does its input's action.
+    /// under the press. Otherwise a release clicks or opens a menu, and a move turns, connects,
+    /// drags the row, or does its input's action. A click, and a drag that a row under the press
+    /// could take, wait for the probe's answer to say what lies there. A turn takes no row.
     fn pressed(&mut self) {
-        let Gesture::Press { pointer, button, from, trigger, answer, released, earlier, .. } = &mut self.gestures.now
+        let Gesture::Press { pointer, button, from, trigger, answer, released, earlier, .. } = &self.gestures.now
         else {
             return;
         };
-        let action = self.scene.controls.gestures.get(source(*button), trigger.modifiers);
-        if matches!(action, Action::Box | Action::ZoomBox) && !near(*from, trigger.point, SLOP) {
-            let (pointer, corners, trigger, released) = (*pointer, [*from, trigger.point], *trigger, *released);
+        let (pointer, button, from, trigger, released) = (*pointer, *button, *from, *trigger, *released);
+        let (answer, clicked) = (answer.clone(), earlier.is_some());
+        let action = self.scene.controls.gestures.get(source(button), trigger.modifiers);
+        let to = trigger.point;
+        if matches!(action, Action::Box | Action::ZoomBox) && !near(from, to, SLOP) {
             let zooms = action == Action::ZoomBox;
             if released {
                 self.gestures.now = Gesture::Idle;
-                self.boxed(corners, zooms, trigger);
+                self.boxed([from, to], zooms, trigger);
             } else {
-                self.gestures.now = Gesture::Box { pointer, from: corners[0], to: corners[1], zooms };
+                self.gestures.now = Gesture::Box { pointer, from, to, zooms };
             }
             return;
         }
-        let Some(answer) = answer.clone() else { return };
-        let (pointer, button, from, trigger, released, earlier) =
-            (*pointer, *button, *from, *trigger, *released, earlier.take());
+        let turns = matches!(action, Action::Turn | Action::Tilt) && self.turns();
+        let takes = !turns && (self.connects() || self.scene.marks.iter().any(|m| m.style().interaction.drag));
+        let hit = match answer {
+            Some(answer) => answer.hit,
+            None if released || clicked || takes => return,
+            None => None,
+        };
+        let earlier = match &mut self.gestures.now {
+            Gesture::Press { earlier, .. } => earlier.take(),
+            _ => None,
+        };
         if let Some((button, trigger)) = earlier {
-            self.tap(button, answer.hit.clone(), trigger);
+            self.tap(button, hit.clone(), trigger);
         }
         if released {
             self.gestures.now = Gesture::Idle;
-            self.tap(button, answer.hit, trigger);
+            self.tap(button, hit, trigger);
             return;
         }
-        let to = trigger.point;
         if near(from, to, SLOP) {
             return;
         }
-        if matches!(action, Action::Turn | Action::Tilt) && self.turns() {
-            let anchor = self.anchor(from, Some(&answer));
-            self.gestures.now = Gesture::Turn { pointer, anchor, last: from, tilt: action == Action::Tilt };
+        if turns {
+            self.gestures.now = Gesture::Turn { pointer, about: from, last: from, tilt: action == Action::Tilt };
             self.moved(pointer, to);
             return;
         }
         if self.connects()
             && let Some((from, edge, anchor)) =
-                answer.hit.as_ref().and_then(|probed| self.connect_from(probed, action == Action::Connect))
+                hit.as_ref().and_then(|probed| self.connect_from(probed, action == Action::Connect))
         {
             let locating = anchor.is_none().then(|| self.screen_of(&from.row));
             self.gestures.now = Gesture::Connect { pointer, from, edge, anchor, locating, to };
@@ -591,7 +634,7 @@ impl View {
         }
         let drags =
             |probed: &Probed| self.scene.marks.get(probed.hit.index).is_some_and(|m| m.style().interaction.drag);
-        match answer.hit {
+        match hit {
             Some(probed) if drags(&probed) => {
                 let grab = [probed.hit.point[0] - from[0], probed.hit.point[1] - from[1]];
                 let held = self.held(&probed.hit);
@@ -605,11 +648,8 @@ impl View {
             // Every other action pans here: a turn where the camera cannot turn, a scrub off a
             // plot, and a connection from nothing that connects.
             _ if action != Action::None => {
-                let anchor = self.anchor(from, Some(&answer));
-                let delta = [f64::from(to[0] - from[0]), f64::from(to[1] - from[1])];
-                self.gestures.now = Gesture::Pan { pointer, anchor, last: to };
-                let camera = self.camera.panned(&self.projected(), anchor, delta);
-                self.move_camera(camera);
+                self.gestures.now = Gesture::Pan { pointer, last: from };
+                self.moved(pointer, to);
             }
             _ => self.gestures.now = Gesture::Idle,
         }
@@ -883,18 +923,20 @@ impl View {
 
     /// Zooms, pans, turns, or tilts about the point under the wheel, as the wheel's input says.
     /// Otherwise leaves the wheel to the page. The wheel scrolls the view as it would a page, so it
-    /// pans and turns the opposite way to a drag.
+    /// pans and turns the opposite way to a drag. One event zooms a level at most.
     fn wheel(&mut self, point: [f32; 2], delta: [f32; 2], modifiers: Modifiers) -> bool {
         let [dx, dy] = delta.map(f64::from);
-        let (pan, turn, zoom) = match self.scene.controls.gestures.get(Control::Wheel, modifiers) {
-            Action::Zoom => ([0.0; 2], [0.0; 2], (-dy / 400.0).clamp(-1.0, 1.0)),
-            Action::Turn if self.turns() => ([0.0; 2], [-dx * TURN, dy * TURN], 0.0),
-            Action::Tilt if self.turns() => ([0.0; 2], [0.0, dy * TURN], 0.0),
-            Action::Pan | Action::Turn | Action::Tilt => ([-dx, -dy], [0.0; 2], 0.0),
+        let by = match self.scene.controls.gestures.get(Control::Wheel, modifiers) {
+            Action::Zoom => {
+                let per_level = if modifiers.control { WHEEL_PINCH } else { WHEEL };
+                Move { zoom: (-dy / per_level).clamp(-1.0, 1.0), ..Move::default() }
+            }
+            Action::Turn if self.turns() => Move { turn: [-dx * TURN, dy * TURN], ..Move::default() },
+            Action::Tilt if self.turns() => Move { turn: [0.0, dy * TURN], ..Move::default() },
+            Action::Pan | Action::Turn | Action::Tilt => Move { pan: [-dx, -dy], ..Move::default() },
             _ => return false,
         };
-        let anchor = self.anchor(point, self.probing.at(point).as_ref());
-        self.rig.owe(anchor, pan, turn, zoom);
+        self.rig.owe(point.map(f64::from), by);
         true
     }
 
@@ -947,13 +989,7 @@ impl View {
     /// whether the key was used.
     fn camera_by_key(&mut self, key: Key, trigger: Trigger) -> bool {
         let (controls, modifiers) = (self.scene.controls, trigger.modifiers);
-        let anchor = match self.camera {
-            Camera::Map { center, .. } => center,
-            Camera::Plot { .. } => {
-                let area = self.edges();
-                self.anchor([area[0].midpoint(area[2]) as f32, area[1].midpoint(area[3]) as f32], None)
-            }
-        };
+        let about = self.middle().map(f64::from);
         let arrow = match key {
             Key::Left => Some([1.0, 0.0]),
             Key::Right => Some([-1.0, 0.0]),
@@ -966,13 +1002,17 @@ impl View {
         let turns = self.turns() && (inputs.any(Action::Turn) || inputs.any(Action::Tilt));
         match (key, arrow) {
             (_, Some([dx, dy])) if modifiers.shift && turns => {
-                self.rig.owe(anchor, [0.0; 2], [-dx * STEP_TURN, dy * STEP_TURN], 0.0);
+                self.rig.owe(about, Move { turn: [-dx * STEP_TURN, dy * STEP_TURN], ..Move::default() });
             }
             (_, Some([dx, dy])) if inputs.any(Action::Pan) => {
-                self.rig.owe(anchor, [dx * STEP, dy * STEP], [0.0; 2], 0.0);
+                self.rig.owe(about, Move { pan: [dx * STEP, dy * STEP], ..Move::default() });
             }
-            (Key::Plus, _) if inputs.any(Action::Zoom) => self.rig.owe(anchor, [0.0; 2], [0.0; 2], STEP_ZOOM),
-            (Key::Minus, _) if inputs.any(Action::Zoom) => self.rig.owe(anchor, [0.0; 2], [0.0; 2], -STEP_ZOOM),
+            (Key::Plus, _) if inputs.any(Action::Zoom) => {
+                self.rig.owe(about, Move { zoom: STEP_ZOOM, ..Move::default() });
+            }
+            (Key::Minus, _) if inputs.any(Action::Zoom) => {
+                self.rig.owe(about, Move { zoom: -STEP_ZOOM, ..Move::default() });
+            }
             (Key::Home, _) => self.fit(Fit::All),
             (Key::Escape, _) => self.reselect(Vec::new(), Some(trigger)),
             _ => return false,

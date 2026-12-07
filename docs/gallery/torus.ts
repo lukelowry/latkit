@@ -90,6 +90,6 @@ export default function (): Picture {
         },
       ],
     },
-    camera: { center: [0, 14, 60], zoom: 0.62, pitch: 52, bearing: -18 },
+    camera: { center: [-23.7, 87], zoom: 0.48, pitch: 52, bearing: -18 },
   };
 }

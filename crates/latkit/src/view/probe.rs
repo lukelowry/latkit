@@ -1,4 +1,4 @@
-//! Probes: the nearest row and the nearest drawn depth under a point.
+//! Probes: the nearest row under a point.
 //!
 //! Raster passes run over what the frame drew, and its result is read back a frame or two later.
 //! One probe is in flight at a time, and a newer point waits for it. The answer is decoded against
@@ -30,8 +30,6 @@ pub(crate) struct Probed {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Answer {
     pub(crate) hit: Option<Probed>,
-    /// The nearest depth drawn around the point. 0 where nothing was drawn.
-    pub(crate) under: f32,
 }
 
 /// The marks' held rows and the camera of the frame that answered a probe.
@@ -209,7 +207,7 @@ impl View {
     }
 
     /// The area where a hover at `point` reads depth: its radius around the point, and two target
-    /// pixels more for the pixels read around each place.
+    /// pixels more for rounding.
     pub(super) fn hover_area(&self, point: [f32; 2]) -> super::camera::Area {
         let reach = f64::from(self.probe_radius()) + 2.0 / f64::from(self.pixel_ratio);
         let [x, y] = point.map(f64::from);
@@ -319,36 +317,6 @@ impl View {
             Probe::Hover(_) => {}
         }
     }
-
-    /// The position gestures pivot on under screen point `point`: what the frame drew there, or
-    /// else the ground level the camera looks at, or else a point as far away as the camera's
-    /// center.
-    pub(super) fn anchor(&self, point: [f32; 2], answer: Option<&Answer>) -> [f64; 3] {
-        let view = self.projected();
-        let p = point.map(f64::from);
-        let drawn = answer.and_then(|a| if a.under > 0.0 { Some(a.under) } else { a.hit.as_ref().map(|h| h.depth) });
-        // The globe's depth lies behind its ground: it hides by the plane through its visible
-        // edge. So what the frame drew counts there only where it lies nearer than the ground.
-        let ground = if view.globe >= 0.5 { view.ground(p) } else { None };
-        let away = |w: glam::DVec3| (w - view.eye).length_squared();
-        let nearer = drawn
-            .map(|depth| view.unproject(p, f64::from(depth)))
-            .filter(|&w| ground.is_none_or(|ground| away(w) <= away(ground)));
-        if let Some(w) = nearer {
-            return view.position(w);
-        }
-        let Camera::Map { center, .. } = self.camera else {
-            return view.on_plane(p, 0.0).map_or([0.0; 3], |w| view.position(w));
-        };
-        let reach = 50.0 * (view.eye - view.world(center)).length();
-        let level = if view.globe >= 0.5 { view.ground(p) } else { view.on_plane(p, view.height(center[2])) };
-        if let Some(w) = level.filter(|w| view.grazing(p) > 0.1 && (*w - view.eye).length() < reach) {
-            view.position(w)
-        } else {
-            let depth = view.screen(view.world(center)).map_or(0.5, |s| s[2]);
-            view.position(view.unproject(p, depth))
-        }
-    }
 }
 
 /// Decodes a probe's words against what its frame drew.
@@ -357,7 +325,7 @@ fn answer(words: &[u32], drew: &Drew) -> Answer {
     let hit = drew
         .hit(words[wgsl::PROBE_MARK as usize] as usize, words.first_chunk().expect("hit record"))
         .map(|hit| Probed { hit, depth: f32::from_bits(words[5]), end: words[2] });
-    Answer { hit, under: f32::from_bits(words[wgsl::PROBE_UNDER as usize]) }
+    Answer { hit }
 }
 
 impl super::marks::Shown {

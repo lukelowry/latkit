@@ -17,6 +17,7 @@ use super::View;
 use super::camera::Bounds;
 use super::event::Fit;
 use super::marks::Shown;
+use super::trace_fit::PlotExtent;
 use super::variants::Stage;
 use crate::derive::Working;
 use crate::gpu::readback::Readback;
@@ -37,6 +38,8 @@ pub(crate) struct Fitting {
     pub(crate) plot_due: bool,
     /// Whether the next measure of a plot's traces replaces its value range, where another grows it.
     pub(crate) plot_fresh: bool,
+    /// Even a data-only transform needs the GPU when a finite endpoint overflows.
+    plot_gpu: bool,
     /// Callers waiting for the fit asked for to apply: each gets the camera it framed, or `None`
     /// when a camera move or another fit replaced it.
     answers: Vec<Resolver<Option<Camera>>>,
@@ -301,20 +304,26 @@ impl View {
         }
         let auto = matches!(self.camera, Camera::Plot { y: None, .. });
         let lines = self.marks.iter().any(|m| m.kind() == MarkKind::Lines);
-        if auto && self.fitting.plot_due && lines && self.fits_traces() {
-            // The traces' plans hold the least and greatest value they draw this frame, so the
-            // value range follows them at once, with no pass and no readback.
-            if let Some([lo, hi]) = self.traced_values() {
-                self.fitting.plot_due = false;
-                if lo <= hi {
-                    self.fit_values(f64::from(lo), f64::from(hi));
-                }
+        if auto && self.fitting.plot_due && lines {
+            let extent = self.plot_extent();
+            let gpu = matches!(extent, PlotExtent::NeedsGpu);
+            if gpu && !self.fitting.plot_gpu {
+                self.wake();
             }
-            return None;
-        }
-        if auto && self.fitting.plot_due && ready && lines && self.can_use(Stage::Fit) {
-            self.fitting.plot_due = false;
-            return Some(Measure { rows: false, fit: None });
+            self.fitting.plot_gpu = gpu;
+            match extent {
+                PlotExtent::Ready([lo, hi]) => {
+                    self.fitting.plot_due = false;
+                    if lo <= hi {
+                        self.fit_values(f64::from(lo), f64::from(hi));
+                    }
+                }
+                PlotExtent::NeedsGpu if ready && self.can_use(Stage::Fit) => {
+                    self.fitting.plot_due = false;
+                    return Some(Measure { rows: false, fit: None });
+                }
+                PlotExtent::Pending | PlotExtent::NeedsGpu => {}
+            }
         }
         None
     }
@@ -324,49 +333,43 @@ impl View {
     }
 
     /// Whether a fit will measure rows on the GPU: one asked for that is not a box, or a plot's value
-    /// range following marks the CPU cannot fit it to (see `fits_traces`). Its passes are then as
+    /// range following marks whose bound depends on GPU state. Its passes are then as
     /// urgent as drawing.
     pub(super) fn measures(&self) -> bool {
         let asked = self.fitting.wanted.as_ref().is_some_and(|fit| !matches!(fit, Fit::Bounds { .. }))
             && !self.fits_trace_span();
         let traced = matches!(self.camera, Camera::Plot { y: None, .. })
             && self.marks.iter().any(|m| m.kind() == MarkKind::Lines)
-            && !self.fits_traces();
+            && (self.fitting.plot_gpu || self.marks.iter().any(|m| m.measured() && matches!(m.plot_fit(), PlotFit::Gpu)));
         asked || traced
     }
 
-    /// Whether a plot's value range follows its marks on the CPU: every mark a fit frames traces a
-    /// sampled field at one scale and draws all its rows, so the values its plan draws are the
-    /// values shown. A row's visibility, scale, and offset otherwise come from the GPU, which then
-    /// measures.
-    fn fits_traces(&self) -> bool {
-        self.marks.iter().filter(|m| m.measured()).all(|m| {
-            matches!(&m.mark, crate::Mark::Lines(lines) if lines.trace.as_ref().is_some_and(|trace| !trace.by_row()))
-                && matches!(*m.mark.style().visible.0, crate::expr::Node::Bool(true))
-        })
-    }
-
-    /// The least and greatest value a plot's traces draw this frame, at each trace's scale
-    /// (`NO_EXTENT` for none), or `None` until every trace with rows is planned.
-    fn traced_values(&self) -> Option<[f32; 2]> {
-        let traces = self.marks.iter().filter(|m| m.measured() && m.held() > 0);
-        traces
-            .map(|m| {
-                let [lo, hi] = m.tables.traced_values()?;
-                let scale = match &m.mark {
-                    crate::Mark::Lines(lines) => lines.trace.as_ref().and_then(crate::Trace::scale),
-                    _ => None,
-                };
-                let Some([scale, offset]) = scale.map(|scale| scale.map(|k| k as f32)) else {
-                    return Some([lo, hi]);
-                };
-                let ends = [lo * scale + offset, hi * scale + offset];
-                let drawn = if lo > hi { [lo, hi] } else { [ends[0].min(ends[1]), ends[0].max(ends[1])] };
-                // A line that fills to a value shows the value too.
-                let filled = m.compiled.as_ref().and_then(|c| c.drawing.fill_value).map(|v| v as f32 * scale + offset);
-                Some(filled.filter(|_| lo <= hi).map_or(drawn, |v| crate::data::widen(drawn, [v, v])))
-            })
-            .try_fold(crate::data::NO_EXTENT, |values, traced| Some(crate::data::widen(values, traced?)))
+    fn plot_extent(&mut self) -> PlotExtent {
+        if self.marks.iter().any(|m| m.measured() && m.held() > 0 && matches!(m.plot_fit(), PlotFit::Gpu)) {
+            return PlotExtent::NeedsGpu;
+        }
+        let mut bounds = crate::data::NO_EXTENT;
+        for mark in self.marks.iter_mut().filter(|m| m.measured() && m.held() > 0) {
+            let extent = match mark.plot_fit() {
+                PlotFit::Gpu => return PlotExtent::NeedsGpu,
+                PlotFit::Uniform([gain, offset]) => {
+                    let Some(raw) = mark.tables.traced_values() else { return PlotExtent::Pending };
+                    super::trace_fit::transformed(raw, [gain, offset])
+                        .map_or(PlotExtent::NeedsGpu, PlotExtent::Ready)
+                }
+                PlotFit::Rows => {
+                    let (Some(compiled), Some(holding), Some(fit)) =
+                        (&mark.compiled, &mark.holding, &mut mark.trace_fit)
+                    else { return PlotExtent::Pending };
+                    fit.measure(&mark.tables, &compiled.drawing, holding)
+                }
+            };
+            match extent {
+                PlotExtent::Ready(row) => bounds = crate::data::widen(bounds, row),
+                other => return other,
+            }
+        }
+        PlotExtent::Ready(bounds)
     }
 
     /// Whether a fit is due and can measure: the view is not limited, the passes measuring rows
@@ -501,7 +504,7 @@ impl View {
                     .screen(view.world(middle))
                     .is_some_and(|s| s[0] >= area[0] && s[0] <= area[2] && s[1] >= area[1] && s[1] <= area[3]);
                 if !inside {
-                    let camera = self.camera.centered(middle);
+                    let camera = self.camera.centered(&self.projected(), middle);
                     self.fly_to(camera, None);
                 }
             }
@@ -611,7 +614,27 @@ impl View {
     }
 }
 
-impl super::marks::Shown {
+enum PlotFit {
+    Uniform([f32; 2]),
+    Rows,
+    Gpu,
+}
+
+impl Shown {
+    fn plot_fit(&self) -> PlotFit {
+        if self.exits == 0 && self.trace_fit.is_some() {
+            return PlotFit::Rows;
+        }
+        if let crate::Mark::Lines(lines) = &self.mark
+            && lines.fill.is_none()
+            && matches!(*self.mark.style().visible.0, crate::expr::Node::Bool(true))
+            && let Some(scale) = lines.trace.as_ref().and_then(crate::Trace::scale)
+        {
+            return PlotFit::Uniform(scale.map(|v| v as f32));
+        }
+        PlotFit::Gpu
+    }
+
     /// Whether fits frame this mark's extents: every kind's but edges', which lie between their
     /// vertices unless they pass through bends.
     pub(crate) fn measured(&self) -> bool {

@@ -253,19 +253,6 @@ fn shown(r: Reach) -> bool {
     return drawn_depth(texel) <= r.drawn * 1.01 + 1e-7;
 }
 
-// The nearest depth drawn around the probe.
-fn under() -> f32 {
-    let size = vec2i(textureDimensions(depth));
-    let at = vec2i(frame.probe * eye.pixel_ratio);
-    var nearest = 0.0;
-    for (var dy = -1; dy <= 1; dy++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            nearest = max(nearest, drawn_depth(clamp(at + vec2i(dx, dy), vec2i(0), size - 1)));
-        }
-    }
-    return nearest;
-}
-
 // Instances of the mark's primitive: rows, a stroke's segments, or triangles.
 fn instances() -> u32 {
     if PRIMITIVE == STROKES {

@@ -29,6 +29,11 @@ pub struct Controls {
     /// Defaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and
     /// `pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a
     /// draggable mark drags the row, unless the input turns, tilts, or draws a box.
+    ///
+    /// Every camera move is about the ground under the pointer, or between two fingers: a pan
+    /// takes it along, and a turn, a tilt, and a zoom leave it where it is. A released drag or
+    /// pinch coasts, and a finger left down after a pinch pans on. A browser sends a trackpad
+    /// pinch as the wheel with Control held, which then zooms as far as the fingers spread.
     pub gestures: Gestures,
     /// Whether the keyboard controls the view. Defaults to `true`. Tab steps to the row nearest the
     /// view's center, and the next Tab or Shift+Tab leaves the view, so it is one stop in the
@@ -68,14 +73,17 @@ pub struct Controls {
     /// with it. Lower it to spend less GPU time and send fewer frames to a remote screen.
     /// Defaults to 60.
     pub fps: f32,
-    /// How far the camera may go from what fits have framed. Defaults to `fit`.
+    /// How far gestures take the camera from what fits have framed. Defaults to `fit`.
     pub reach: Reach,
 }
 
-/// How far a map camera may go from the box fits have framed: a preset (`"fit"` or `"space"`), or
-/// options that change `fit`. `fit` keeps the camera near that box, and `space` sets no limit of
-/// its own. The space's limits always hold, as [`Earth`](crate::Earth) describes, and a zoom never
-/// passes level 24.
+/// How far gestures take a map camera from the box fits have framed: a preset (`"fit"` or
+/// `"space"`), or options that change `fit`. `fit` keeps the camera near that box, and `space`
+/// sets no limit of its own. The space's limits always hold, as [`Earth`](crate::Earth) describes,
+/// and a zoom never passes level 24.
+///
+/// A gesture slows into a limit and never passes it. The limits bind only gestures: a camera that
+/// is set, flown, or fitted goes where it is told, and a gesture then only brings it back.
 ///
 /// The box is what the last fit to everything framed, grown by any rows fitted since.
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize, JsonSchema)]

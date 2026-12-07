@@ -797,7 +797,7 @@ mod tests {
                 .draw(Vertices::of("d", "Node").position(field("x"), field("y")).radius(1.0))
                 .draw(Edges::of("d", "Link").ends("from", "to"));
             let mut view = View::new(&gpu, scene);
-            view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+            view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
             view.set_sources([&data]).unwrap();
             view
         };
@@ -812,7 +812,7 @@ mod tests {
         assert!(list.kept < list.items * 3, "room for the fans of rows off the middle, not for every row's");
         data.apply(Table::new("Node", [1_u64]).field("y", vec![3.0])).unwrap();
         let moved = built(&mut view);
-        view.set_camera(Camera::Map { center: [1.0, 0.0, 0.0], zoom: 2.0, pitch: 40.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [1.0, 0.0], zoom: 2.0, pitch: 40.0, bearing: 0.0 });
         let turned = built(&mut view);
         assert_eq!([moved, turned], [first; 2], "parallel edges keep their list wherever they lie");
         // Squeezed or straight, every edge is one segment, so none needs a list.
@@ -847,7 +847,7 @@ mod tests {
                 .draw(Edges::of("d", "Link").ends("from", "to"))
         };
         let mut view = View::new(&gpu, scene(0.0));
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).unwrap();
         let mut time = 0.0;
         let mut render = |view: &mut View| {
@@ -902,7 +902,7 @@ mod tests {
             Scene::new(Plane { grid: Grid::Off, ..Plane::default() }).ease(std::time::Duration::ZERO).draw(raised);
         let mut view = View::new(gpu, scene);
         // Tilted, depth varies, so the raised rows draw lowest first.
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 50.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 50.0, bearing: 0.0 });
         view.set_sources([data]).unwrap();
         let device = gpu.device();
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -972,7 +972,7 @@ mod tests {
         let scene =
             |line| Scene::new(Plane { grid: Grid::Off, ..Plane::default() }).ease(std::time::Duration::ZERO).draw(line);
         let mut view = View::new(&gpu, scene(line.clone()));
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).unwrap();
         let device = gpu.device();
         let target = device.create_texture(&wgpu::TextureDescriptor {

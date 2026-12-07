@@ -90,6 +90,35 @@ fn trace_pair(row: u32, point: u32) -> array<vec3u, 2> {
     return array<vec3u, 2>(trace_read(base, point), trace_read(base, point + 1u));
 }
 
+// A column's second point selects its greatest value. A missing cursor breaks the line.
+fn trace_greatest(base: TraceCursor, point: u32) -> bool {
+    let slot = (mark.trace_head + point) & (mark.trace_capacity - 1u);
+    let record = word_quad(program_words, base.records + 4u * slot);
+    return point < base.points && record.z != NONE && (record.w & TRACE_GREATEST) != 0u;
+}
+
+// The coordinate, top and bottom of a fill vertex, shared by drawing and bounds. From a
+// column's greatest point a segment reaches the following column's least. The vertical
+// segment within one column has no area.
+fn trace_fill(base: TraceCursor, k: u32, right: bool) -> vec4u {
+    let columns = trace_greatest(base, k);
+    if !columns && trace_greatest(base, k + 1u) {
+        return vec4u(0u, 0u, MISSING, MISSING);
+    }
+    let end = k + u32(right);
+    let place = trace_read(base, end);
+    let top = trace_read(base, select(end, end + u32(right), columns)).z;
+    var low = trace_drawn(base, bitcast<u32>(mark.fill_value));
+    if mark.fill != NONE {
+        let other = TraceCursor(base.records - mark.trace + mark.fill, base.points, base.row, base.scale);
+        low = trace_at(other, select(end, end - u32(!right), columns), mark.fill_head).z;
+    }
+    if missing_bits(place.z) | missing_bits(top) | missing_bits(low) {
+        return vec4u(0u, 0u, MISSING, MISSING);
+    }
+    return vec4u(place.xy, top, low);
+}
+
 // A visible sample in clip XY and source XY. Keeping the high and low coordinate
 // parts through projection preserves sub-pixel timing at large plot origins.
 fn projected_sample(sample: vec3u) -> vec4u {

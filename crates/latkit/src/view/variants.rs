@@ -906,7 +906,7 @@ mod tests {
         assert_eq!(view.asked[0].stages.of(Stage::Layers), [], "rows on the ground need no height sort");
         // Straight down at a plane, marks draw in order. Tilted, opaque pixels draw first at once.
         assert!(!view.layered());
-        view.set_camera(crate::Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 40.0, bearing: 0.0 });
+        view.set_camera(crate::Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 40.0, bearing: 0.0 });
         assert!(view.ready_for(format, 1.0, true) && view.layered() && view.sorted());
         // Raised rows make depth vary straight down too, and sort once the sorts land.
         let raised = Vertices::of("g", "V").elevation(crate::field("z"));
@@ -982,7 +982,7 @@ mod tests {
         assert!(view.waiting().compiling && !view.measure_due());
         assert!(view.under_way().compiling, "every frame meanwhile waits on it");
         assert!(view.compiling.is_some(), "and a compile landing wakes the view to draw it");
-        view.set_camera(crate::Camera::Map { center: [5.0, 0.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(crate::Camera::Map { center: [5.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
         assert!(matches!(view.camera, crate::Camera::Map { center: [0.0, ..], .. }), "a camera set waits for it");
         for need in &new {
             gpu.0.lock().pipelines.release(need);

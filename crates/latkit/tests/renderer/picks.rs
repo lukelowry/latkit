@@ -104,7 +104,7 @@ fn a_hit_reports_the_row_and_position_from_its_frame() {
         Table::new("Node", vec![3_u64, 2, 1]).field("x", vec![-40.0, 10.0, 0.0]).field("y", vec![30.0, 0.0, 0.0]);
     data.apply(Patch::new().replace(reordered)).expect("valid");
     view.set_sources([&data]).expect("a source");
-    view.set_camera(Camera::Map { center: [500.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [500.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     let hits = answer(&gpu, &mut view, pending);
     let first = hits.first().expect("a hit");
     assert_eq!(first.row, latkit::Row::new("graph", "Node", 1_u64), "{hits:?}");
@@ -203,7 +203,7 @@ fn a_bent_parallel_edges_pick_and_anchor_use_its_unjoined_centerline() {
     let make = |zoom| {
         let mut view = View::new(&gpu, scene.clone());
         view.set_sources([&data]).unwrap();
-        view.set_camera(Camera::Map { center: [0.0; 3], zoom, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [0.0; 2], zoom, pitch: 0.0, bearing: 0.0 });
         view
     };
     let (mut near, mut far) = (make(0.0), make(-1.0));

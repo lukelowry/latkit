@@ -20,7 +20,7 @@ use super::words::Kept;
 use super::{Camera, Event, Frame, View, uniforms};
 use crate::data::Keyed;
 use crate::derive::order::Order;
-use crate::expr::compile::Deps;
+use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
 use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
@@ -730,7 +730,14 @@ impl View {
             let rows = drawing.map_or(Rows::Own, |drawing| Rows::Held(drawing));
             let window = Window { steps: compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER), ..window };
             let orders = orders.get(&style.data).map_or(&[][..], Vec::as_slice);
-            let inputs = Inputs { all: &self.snapshots, at, tiles: &self.derived.tiles, window, orders };
+            let inputs = Inputs {
+                all: &self.snapshots,
+                at,
+                tiles: &self.derived.tiles,
+                window,
+                orders,
+                fit_rows: shown.trace_fit.is_some(),
+            };
             let staged = self.staged.get(&style.data).and_then(|s| s.of(i));
             if let Some(rebuilt) = shown.tables.rebuild(&compiled.program, &source, rows, &inputs, staged, inner) {
                 self.staged.entry(style.data.clone()).or_default().put(i, rebuilt, inner);
@@ -851,6 +858,20 @@ impl View {
         }
         let before = shown.holding.take();
         let alike = before.as_ref().is_some_and(|old| holds_alike(old, &holding));
+        if shown.kind() == MarkKind::Lines {
+            let affects_fit = published.as_ref().is_some_and(|changed| {
+                if shown.trace_fit.is_none() {
+                    return true;
+                }
+                let samples = [compiled.drawing.trace, compiled.drawing.fill]
+                    .into_iter()
+                    .filter(|&i| i != wgsl::NONE)
+                    .fold(0, |bits, i| bits | Reads::column(i as usize));
+                changed.columns & samples != 0
+                    || program.channels.iter().any(|c| &*c.name == "trace" && c.reads.columns & changed.data != 0)
+            });
+            self.fitting.plot_due |= !alike || affects_fit;
+        }
         let moved = before.as_ref().and_then(|old| moved(old, &holding));
         // A path morphs from its previous shape only while every row keeps its place. Rows that
         // moved, as they do between orders, fade instead.
@@ -919,9 +940,6 @@ impl View {
                     shown.constants[at + 1..at + 3].copy_from_slice(&domain.ends(extent).map(f32::to_bits));
                 }
             }
-        }
-        if shown.kind() == MarkKind::Lines {
-            self.fitting.plot_due = true;
         }
         // Rows may have moved under the focus words.
         if !alike {

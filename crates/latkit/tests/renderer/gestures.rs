@@ -1,5 +1,5 @@
 //! Interaction events. A secondary click, or a touch held still, requests a menu of the rows under
-//! it. Dragging from a vertex with the connect input connects to the vertex it is released over,
+//! it. Two fingers move the camera as their inputs say, and one left down pans on. Dragging from a vertex with the connect input connects to the vertex it is released over,
 //! and dragging an edge detaches its nearer end. A dragged row keeps its grab point under the pointer, and the drag's
 //! patch moves it there. Scrubbing a plot moves the coordinate shown. A double click opens the row
 //! it hits, clicking again cycles through the rows under the point, and Delete reports the
@@ -7,8 +7,8 @@
 //!
 //! Hover is reported whether or not it glows, and follows the frame. Setters emit no events. A scene's first frame requests every pipeline its input can use.
 //! The wheel zooms as the controls say, and reduced motion applies every move at once. A flight
-//! takes the seconds it is given. A flat map keeps the camera over its one world, and a frame
-//! reports moving it there.
+//! takes the seconds it is given. A zoom slows into its limit, and a flat map shows past its edge
+//! with the camera's center on the world.
 
 use std::time::Duration;
 
@@ -367,7 +367,7 @@ fn arrows_step_to_the_nearest_row_their_way_from_where_it_lies_now() {
     assert_eq!(press(Key::Down), node(5), "any row within 45° of the way");
     // Moved 20 pixels left, row 5 lies nearer row 1 than row 2. Stepping from where row 5 was
     // would reach row 2.
-    view.set_camera(Camera::Map { center: [20.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [20.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     frame(&gpu, &mut view);
     assert_eq!(after(&gpu, &mut view, &[key(Key::Up)], stepped), node(1), "steps start where the row lies now");
     assert_eq!(after(&gpu, &mut view, &[key(Key::Down)], stepped), node(5));
@@ -437,13 +437,13 @@ fn hover_is_reported_without_glow_and_follows_the_frame() {
 fn setters_emit_no_events_but_a_flight_reports_the_camera() {
     let gpu = gpu();
     let mut view = view(&gpu, editing());
-    let set = Camera::Map { center: [10.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
+    let set = Camera::Map { center: [10.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
     view.set_camera(set);
     view.set_selection([Rows::new("graph", "Node", [1_u64])]);
     frame(&gpu, &mut view);
     let told: Vec<Event> = view.events().filter(|e| matches!(e, Event::Camera(_) | Event::Selection { .. })).collect();
     assert_eq!(told, Vec::new(), "setters emit no events");
-    view.fly(Camera::Map { center: [-10.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 }, None);
+    view.fly(Camera::Map { center: [-10.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 }, None);
     let flown = after(&gpu, &mut view, &[], |e| if let Event::Camera(camera) = e { Some(*camera) } else { None });
     assert_ne!(flown, set, "a flight reports where it moved");
 }
@@ -454,7 +454,7 @@ fn a_flight_takes_the_seconds_it_is_given() {
     let mut view = view(&gpu, editing());
     let Camera::Map { center, zoom, pitch, bearing } = *view.camera() else { unreachable!("a plane's camera") };
     let x = |view: &View| if let Camera::Map { center, .. } = view.camera() { center[0] } else { f64::NAN };
-    let to = Camera::Map { center: [center[0] + 1.0, center[1], center[2]], zoom, pitch, bearing };
+    let to = Camera::Map { center: [center[0] + 1.0, center[1]], zoom, pitch, bearing };
     view.fly(to, Some(Duration::from_secs(2)));
     // One second of frames in, halfway through the two seconds, smoothstep puts the camera halfway.
     let second = (1.0 / TICK).round() as usize;
@@ -538,29 +538,65 @@ fn the_wheel_zooms_as_the_controls_say() {
     assert!(view.input(&wheel(true), common::now()), "Control+wheel (a trackpad pinch) zooms");
     let mut view = view_off(&gpu);
     assert!(!view.input(&wheel(true), common::now()), "nothing zooms");
+    // A browser sends a trackpad pinch as the wheel with Control held, 100 pixels for each factor
+    // of e the fingers spread, so half of 100 ln 2 pixels zooms half a level.
+    let mut view = on_plane(&gpu, &[]);
+    let pinch = Input::Wheel {
+        point: [C, C],
+        delta: [0.0, -50.0 * std::f32::consts::LN_2],
+        modifiers: Modifiers { control: true, ..Modifiers::default() },
+    };
+    view.input(&pinch, common::now());
+    step(&gpu, &mut view);
+    assert!((zoom(&view) - 0.5).abs() < 1e-6, "the pinch zooms as far as the fingers spread: {}", zoom(&view));
 }
 
 #[test]
-fn zooming_at_the_zoom_limit_moves_nothing() {
+fn gestures_slow_into_the_limits_a_fit_sets_and_a_set_camera_goes_past_them() {
     let gpu = gpu();
     let reach = latkit::Reach { zoom_in: Some(8.0), ..latkit::Reach::default() };
     let mut view = view(&gpu, Controls { motion: Motion::Reduced, reach, ..Controls::default() });
     view.fit(latkit::Fit::All);
     frame(&gpu, &mut view);
     let Camera::Map { zoom: framed, .. } = *view.camera() else { panic!("a map camera") };
-    // Just short of the deepest zoom the reach allows past the fit, the wheel zooms toward a corner.
-    let near = Camera::Map { center: [5.0, -3.0, 0.0], zoom: framed + 7.95, pitch: 0.0, bearing: 0.0 };
-    view.set_camera(near);
-    let wheel = Input::Wheel { point: [C + 30.0, C - 20.0], delta: [0.0, -400.0], modifiers: Modifiers::default() };
-    view.input(&wheel, common::now());
-    step(&gpu, &mut view);
-    let at_limit = *view.camera();
-    assert!((zoom(&view) - (framed + 8.0)).abs() < 1e-9, "the zoom stops at its limit: {}", zoom(&view));
-    for _ in 0..3 {
-        view.input(&wheel, common::now());
+    // A level short of the deepest zoom the reach allows past the fit, each notch of the wheel
+    // zooms a level toward a corner, less and less of it.
+    let limit = framed + 8.0;
+    view.set_camera(Camera::Map { center: [5.0, -3.0], zoom: limit - 1.0, pitch: 0.0, bearing: 0.0 });
+    let wheel =
+        |delta| Input::Wheel { point: [C + 30.0, C - 20.0], delta: [0.0, delta], modifiers: Modifiers::default() };
+    let mut last = zoom(&view);
+    for _ in 0..4 {
+        view.input(&wheel(-400.0), common::now());
         step(&gpu, &mut view);
-        assert_eq!(*view.camera(), at_limit, "past the limit neither the zoom nor the center moves");
+        assert!(zoom(&view) > last && zoom(&view) < limit, "nearer the limit, never past: {}", zoom(&view));
+        last = zoom(&view);
     }
+    assert!(limit - last < 0.01, "four notches reach the limit: {}", limit - last);
+    // Drags take the center no farther from the nodes the fit framed, 80 units across, than about
+    // their width again.
+    view.set_camera(Camera::Map { center: [0.0; 2], zoom: framed, pitch: 0.0, bearing: 0.0 });
+    for _ in 0..6 {
+        for input in
+            [down([C - 30.0, C + 50.0], Button::Primary), moved([C + 30.0, C + 50.0]), up([C + 30.0, C + 50.0])]
+        {
+            view.input(&input, common::now());
+            step(&gpu, &mut view);
+        }
+    }
+    let (center, ..) = map(&view);
+    assert!(center[0] < -110.0 && center[0] > -160.0, "a box width past the box, and no farther: {center:?}");
+    // The limits bind gestures alone. A camera set past one stays, and a gesture only brings it back.
+    let past = Camera::Map { center: [5.0, -3.0], zoom: limit + 2.0, pitch: 0.0, bearing: 0.0 };
+    view.set_camera(past);
+    frame(&gpu, &mut view);
+    assert_eq!(*view.camera(), past, "the camera goes where it is set");
+    view.input(&wheel(-400.0), common::now());
+    step(&gpu, &mut view);
+    assert_eq!(zoom(&view), limit + 2.0, "no gesture zooms farther past");
+    view.input(&wheel(400.0), common::now());
+    step(&gpu, &mut view);
+    assert!((zoom(&view) - (limit + 1.0)).abs() < 1e-9, "and one zooms back freely: {}", zoom(&view));
 }
 
 fn view_off(gpu: &latkit::Gpu) -> View {
@@ -597,7 +633,7 @@ fn reduced_motion_applies_every_move_at_once() {
     // its end.
     let mut system = view(&gpu, Controls { motion: Motion::System, ..Controls::default() });
     system.set_reduced_motion(true);
-    let to = Camera::Map { center: [-10.0, 5.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 };
+    let to = Camera::Map { center: [-10.0, 5.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 };
     system.fly(to, None);
     step(&gpu, &mut system);
     step(&gpu, &mut system);
@@ -606,22 +642,37 @@ fn reduced_motion_applies_every_move_at_once() {
 }
 
 #[test]
-fn a_flat_map_keeps_the_camera_over_its_one_world() {
+fn a_flat_map_shows_past_its_edge_with_the_camera_s_center_on_the_world() {
     let gpu = gpu();
-    let mut view = View::new(&gpu, Scene::new(latkit::Earth::default()).theme(plain_theme()));
-    // Set before the first frame gives the view its size, the camera moves within its limits on
-    // that frame, which reports it. At zoom 4 the world is 4096 pixels across, and the center keeps
-    // half the view's width from the antimeridian.
-    view.set_camera(Camera::Map { center: [180.0, 0.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 });
+    let controls = Controls { motion: Motion::Reduced, ..Controls::default() };
+    let mut view = View::new(&gpu, Scene::new(latkit::Earth::default()).theme(plain_theme()).controls(controls));
+    // Set over the antimeridian, the camera stays there, half its view past the world's edge, and
+    // no frame moves it.
+    let edge = Camera::Map { center: [180.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 };
+    view.set_camera(edge);
     frame(&gpu, &mut view);
-    let Camera::Map { center, .. } = *view.camera() else { panic!("a map camera") };
-    assert!((center[0] - 180.0 * (1.0 - f64::from(SIZE) / 4096.0)).abs() < 1e-9, "{center:?}");
-    assert!(view.events().any(|e| matches!(e, Event::Camera(_))), "the frame reports the move");
-    // Once the view has its size, a camera set past its limits is kept within them at once. Zoomed
-    // all the way out, the whole world just fits the view, centered.
-    view.set_camera(Camera::Map { center: [90.0, 60.0, 0.0], zoom: -3.0, pitch: 0.0, bearing: 0.0 });
-    let Camera::Map { center, zoom, .. } = *view.camera() else { panic!("a map camera") };
-    assert!((zoom + 1.0).abs() < 1e-9 && center[0].abs() < 1e-9 && center[1].abs() < 1e-9, "{center:?} {zoom}");
+    assert_eq!(*view.camera(), edge);
+    assert!(!view.events().any(|e| matches!(e, Event::Camera(_))), "no frame moves the camera");
+    // A drag that would take the center off the world leaves it at the edge. One back onto the
+    // world moves it as far as the drag: 40 of the 4096 pixels the world spans at zoom 4.
+    for (to, x) in [(C - 40.0, 180.0), (C + 40.0, 180.0 - 360.0 * 40.0 / 4096.0)] {
+        for input in [down([C, C], Button::Primary), moved([to, C]), up([to, C])] {
+            view.input(&input, common::now());
+        }
+        frame(&gpu, &mut view);
+        let (center, ..) = map(&view);
+        assert!((center[0] - x).abs() < 1e-9 && center[1].abs() < 1e-9, "dragged to {to}: {center:?}");
+    }
+    // The wheel zooms out until the world spans a third of the view.
+    let least = (f64::from(SIZE) / 3.0 / 256.0).log2();
+    for _ in 0..12 {
+        view.input(
+            &Input::Wheel { point: [C, C], delta: [0.0, 400.0], modifiers: Modifiers::default() },
+            common::now(),
+        );
+        step(&gpu, &mut view);
+    }
+    assert!(zoom(&view) > least && zoom(&view) - least < 0.01, "{} past {least}", zoom(&view) - least);
 }
 
 /// A plane with a draggable node at the origin and one 40 units right, seen from straight above,
@@ -645,7 +696,7 @@ fn plane_view(gpu: &latkit::Gpu, controls: Controls) -> View {
     view
 }
 
-fn map(view: &View) -> ([f64; 3], f64, f64, f64) {
+fn map(view: &View) -> ([f64; 2], f64, f64, f64) {
     let Camera::Map { center, zoom, pitch, bearing } = *view.camera() else { panic!("a map camera") };
     (center, zoom, pitch, bearing)
 }
@@ -717,7 +768,7 @@ fn a_cancelled_drag_restores_the_row_exactly_wherever_the_camera_went() {
         _ => None,
     };
     data.apply(after(&gpu, &mut view, &inputs, started).expect("a patch")).expect("valid");
-    view.set_camera(Camera::Map { center: [25.0, -15.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [25.0, -15.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
     step(&gpu, &mut view);
     assert!(view.input(&Input::Cancel { pointer: 1 }, common::now()), "the cancel stops the drag");
     let (position, patch) = view
@@ -909,6 +960,14 @@ fn two_fingers_twist_and_slide_as_bound() {
     step(&gpu, &mut view);
     let (_, zoom, tilted, _) = map(&view);
     assert!((tilted - pitch - 3.0).abs() < 0.1 && zoom == 0.0, "sliding up 10 tilts 3°: {pitch} to {tilted}");
+    // One finger lifts, and the other pans on from where it is: 10 pixels, 10 units of ground.
+    let (held, ..) = map(&view);
+    view.input(&Input::Up { pointer: 2, point: [C + c, C + 20.0 + s], modifiers: Modifiers::default() }, common::now());
+    view.input(&touch(1, [C - c + 10.0, C + 20.0 - s], false), common::now());
+    step(&gpu, &mut view);
+    let (panned, _, pitch, _) = map(&view);
+    let far = (panned[0] - held[0]).hypot(panned[1] - held[1]);
+    assert!((far - 10.0).abs() < 1.0 && pitch == tilted, "the finger left down pans: {far} units");
 }
 
 #[test]

@@ -80,6 +80,7 @@ pub(crate) struct Shown {
     pub(crate) key: Key,
     pub(crate) compiled: Option<Compiled>,
     pub(crate) tables: Tables,
+    pub(super) trace_fit: Option<Box<super::trace_fit::RowFit>>,
     /// Rows the mark draws, as of the last published tables.
     pub(crate) rows: u32,
     /// Rows that left and are fading out, held after the live rows.
@@ -211,6 +212,7 @@ impl Shown {
             mark,
             compiled: None,
             tables: Tables::default(),
+            trace_fit: None,
             rows: 0,
             exits: 0,
             before: 0,
@@ -642,10 +644,14 @@ impl Shown {
         }
         self.tables.release(gpu);
         self.compiled = None;
+        self.trace_fit = None;
         self.fitted.clear();
         self.packed = false;
         self.failures = match compile::compile(&self.mark, all, context) {
             Ok(Some(mut compiled)) => {
+                if compiled.failures.is_empty() {
+                    self.trace_fit = super::trace_fit::RowFit::for_mark(&self.mark, all).map(Box::new);
+                }
                 self.fitted.resize(compiled.program.domains.len(), None);
                 self.code.clone_from(&compiled.program.code);
                 self.constants.clone_from(&compiled.program.constants);

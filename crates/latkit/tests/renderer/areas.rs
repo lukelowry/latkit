@@ -63,7 +63,7 @@ fn areas_triangulated_in_a_job_ease_in_with_each_row_s_color() {
     let color = latkit::field("v").colormap(latkit::Colormap::VIRIDIS).domain(0.0..=1.0);
     let mut view = view(&gpu, Scene::new(plane()).draw(Areas::of("map", "Zone").color(color)), &data);
     let middle = f64::from(side) / 2.0;
-    view.set_camera(Camera::Map { center: [middle, middle, 0.0], zoom: 0.75, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [middle, middle], zoom: 0.75, pitch: 0.0, bearing: 0.0 });
     // The triangles landing start a transition. Once it settles, each row shows its own color.
     let pixels = frame(&gpu, &mut view).pixels();
     let cell = |x: f64, y: f64| {
@@ -121,7 +121,7 @@ fn earth_areas_stay_whole_across_the_antimeridian() {
     // A flat map is one world, so the camera looks just short of the antimeridian, whose edge lies
     // past the view's at zoom 4. An area streaked the other way around the world would leave this
     // side of it empty.
-    view.set_camera(Camera::Map { center: [174.0, 0.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [174.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 });
     let pixels = frame(&gpu, &mut view).pixels();
     assert!(red(at(&pixels, C, C)), "whole up to the antimeridian: {:?}", at(&pixels, C, C));
     assert!(red(at(&pixels, C - 10, C)) && red(at(&pixels, C + 10, C)), "on both sides of the middle");
@@ -139,7 +139,7 @@ fn an_area_on_the_globe_fills_to_the_globe_s_edge() {
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default().projection(latkit::Projection::Globe) };
     let scene = Scene::new(earth).draw(Areas::of("map", "Zone").color(Color::hex("#ff0000").expect("hex")));
     let mut view = view(&gpu, scene, &data);
-    view.set_camera(Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
     let pixels = frame(&gpu, &mut view).pixels();
     // Places on the equator from the middle of the globe out to 10° short of its edge. The globe
     // shades its fill toward the edge, so the fill shows as red over the other channels.

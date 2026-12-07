@@ -1,6 +1,6 @@
 use std::f64::consts::{PI, TAU};
 
-use glam::{DMat3, DMat4, DVec3, DVec4};
+use glam::{DMat4, DVec3, DVec4};
 
 use crate::geo::mercator::{self, MAX_LATITUDE, latitude};
 use crate::gpu::shaders as wgsl;
@@ -10,16 +10,14 @@ use crate::{Reach, Space};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Camera {
-    /// A camera over the earth or a plane: the point it looks at and turns about, its zoom, its
-    /// tilt, and its rotation.
+    /// A camera over the earth or a plane: the point on the ground it looks at and turns about, its
+    /// zoom, its tilt, and its rotation.
     Map {
-        /// On the earth, longitude, latitude, and elevation, all in degrees (a degree of elevation is
-        /// a degree of arc, about 111 km). On a plane, x, y, and elevation. In JSON,
-        /// `[x, y]` is shorthand for elevation 0.
-        #[serde(with = "center")]
-        #[schemars(with = "center::Center")]
-        center: [f64; 3],
-        /// The web mercator zoom level on the earth. Elsewhere, log₂ of CSS pixels per unit.
+        /// The point on the ground in the middle of the view: longitude and latitude in degrees on
+        /// the earth, x and y on a plane.
+        center: [f64; 2],
+        /// How large the ground at the center draws: the web mercator zoom level on the earth, and
+        /// elsewhere log₂ of CSS pixels per unit.
         zoom: f64,
         /// Tilt in degrees from looking straight down, up to 75. Looking
         /// straight down, elevation only decides which rows show on top, and each row draws over
@@ -58,32 +56,6 @@ pub enum Follow {
     Center,
 }
 
-mod center {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
-    /// The JSON forms of a center: `[x, y]` at elevation 0, or `[x, y, elevation]`.
-    #[derive(schemars::JsonSchema)]
-    #[serde(untagged)]
-    #[schemars(inline)]
-    #[allow(dead_code, reason = "its schema only")]
-    pub(super) enum Center {
-        Ground([f64; 2]),
-        Point([f64; 3]),
-    }
-
-    pub(super) fn serialize<S: Serializer>(center: &[f64; 3], serializer: S) -> Result<S::Ok, S::Error> {
-        if center[2] == 0.0 { [center[0], center[1]].serialize(serializer) } else { center.serialize(serializer) }
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[f64; 3], D::Error> {
-        match Vec::<f64>::deserialize(deserializer)?[..] {
-            [x, y] => Ok([x, y, 0.0]),
-            [x, y, z] => Ok([x, y, z]),
-            _ => Err(de::Error::custom("a center is [x, y] or [x, y, elevation]")),
-        }
-    }
-}
-
 /// Vertical field of view in radians, chosen so the camera stands 1.5 view heights from its center.
 const FOV: f64 = 0.643_501_108_793_284_4;
 pub(crate) const MAX_PITCH: f64 = 75.0;
@@ -98,6 +70,13 @@ fn parallax(pitch: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 const MAX_ZOOM: f64 = 24.0;
+/// The least a ray under a screen point dips toward the ground, as the sine of its angle below
+/// level. A ray that runs flatter, toward the horizon or above it, meets the ground as one dipping
+/// this much would, so no drag reaches for ground far out of sight.
+const DIP: f64 = 0.1;
+/// How far before a limit a gesture starts to slow: zoom levels, and CSS pixels of pan.
+const SLOW_ZOOM: f64 = 0.5;
+const SLOW_PAN: f64 = 64.0;
 
 /// The closest zoom a fit frames in `space`: the earth at a neighborhood's scale. A plane has no
 /// natural scale.
@@ -141,62 +120,101 @@ impl Bounds {
     }
 }
 
-/// A map camera's zoom and pan limits: the zoom range, and the box the center stays in at each
-/// zoom. The space sets the limits and fits narrow them.
+/// What a gesture moves a camera by, about a point on screen: CSS pixels of pan, degrees of bearing
+/// and pitch, and levels of zoom.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Move {
+    pub(crate) pan: [f64; 2],
+    pub(crate) turn: [f64; 2],
+    pub(crate) zoom: f64,
+}
+
+/// How far gestures take a map camera: its zoom range, and the range its center stays in along x
+/// and y. The space sets the limits and fits narrow them. A camera that is set, flown, or fitted
+/// goes where it is told.
 ///
-/// A flat map is one world. The camera zooms out until the whole world just fits the area it
-/// frames. Its center stays where, seen from above, the world's edges stay outside that area.
-/// Along an axis where the world is no wider than the area, the center stays on the world's middle.
-/// The globe zooms out until it spans a third of the area's shorter side, and its longitude wraps.
-/// A plane and a plot set no limits. Fits narrow the limits as far as the scene's
-/// [`Reach`] says: the zoom to so many levels out past the widest fit and in past the closest,
-/// and the center to so many box sizes from the framed box, or as many half views at the widest
-/// fit's zoom for a smaller box, with its elevation within the box's. Where the space and the fits
-/// disagree, the space wins.
+/// The earth zooms out until it spans a third of the shorter side of the area the camera frames:
+/// the world's width on a flat map, and the globe's on a globe. A flat map is one world, so its
+/// center stays on it, and the world's edge can come as far as the middle of the view. A globe's
+/// longitude wraps. A plane and a plot set no limits. Fits narrow the limits as far as the scene's
+/// [`Reach`] says: the zoom to so many levels out past the widest fit and in past the closest, and
+/// the center to so many box sizes from the framed box, or as many half views at the widest fit's
+/// zoom for a smaller box.
+///
+/// A gesture slows into a limit and never passes it. A camera already past one moves back freely
+/// and no farther out, so a view that changes size, or a camera set past a limit, stays where it is.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Limits {
     /// The lowest and highest zoom.
     pub(crate) zoom: [f64; 2],
-    /// The box fits have framed, and how far from it the center may stray, in units of position.
-    /// `None` when no fit framed a box, or the reach lets the center go anywhere.
-    near: Option<(Bounds, f64)>,
-    /// On a flat map, the size in CSS pixels of the area the camera frames. The world's edges stay
-    /// outside it.
-    world: Option<[f64; 2]>,
+    /// The least and greatest center along x and y, infinite where nothing bounds it.
+    center: [[f64; 2]; 2],
 }
 
 impl Limits {
+    /// No limits but the zoom levels a camera can hold.
+    pub(crate) const NONE: Limits =
+        Limits { zoom: [-MAX_ZOOM, MAX_ZOOM], center: [[f64::NEG_INFINITY, f64::INFINITY]; 2] };
+
     /// The limits of a camera looking at `space` that frames an area of `room` CSS pixels, narrowed
     /// by the box fits `framed` as far as `reach` says. Without `room`, as before a view's first
-    /// frame, the space sets no limits.
+    /// frame, the earth zooms out as far as any camera.
     pub(crate) fn new(space: &Space, room: Option<[f64; 2]>, framed: Option<Bounds>, reach: Reach) -> Limits {
         let projection = match space {
             Space::Earth(earth) => Some(earth.projection),
             _ => None,
         };
         // The world is 256 * 2^zoom CSS pixels across, and the globe 1/π of that.
-        let least = match (projection, room) {
-            (Some(crate::Projection::Mercator), Some([w, h])) => (w.min(h) / 256.0).log2(),
-            (Some(crate::Projection::Globe), Some([w, h])) => (w.min(h) / 3.0 * PI / 256.0).log2(),
-            _ => -MAX_ZOOM,
-        };
+        let across = projection.map(|projection| if projection == crate::Projection::Globe { PI } else { 1.0 });
+        let least = across.zip(room).map_or(-MAX_ZOOM, |(across, [w, h])| (w.min(h) / 3.0 * across / 256.0).log2());
         let (mut low, mut high) = (least.max(-MAX_ZOOM), MAX_ZOOM);
+        let mut center = Limits::NONE.center;
+        if projection == Some(crate::Projection::Mercator) {
+            center = [[-180.0, 180.0], [-MAX_LATITUDE, MAX_LATITUDE]];
+        }
         if let Some(framed) = framed {
             low = reach.zoom_out.map_or(low, |levels| low.max(framed.zoom[0] - levels.max(0.0)));
             high = reach.zoom_in.map_or(high, |levels| high.min(framed.zoom[1] + levels.max(0.0)));
+            // The center strays the larger of the box's size and half the view's span at the widest
+            // fit's zoom, as many times over as the reach says.
+            if let Some(pan) = reach.pan {
+                let view = room.map_or(0.0, |[w, h]| 0.5 * w.max(h) / pixels_per_unit(space, framed.zoom[0]));
+                let size = (0..2).map(|k| framed.max[k] - framed.min[k]).fold(view, f64::max).max(1e-9);
+                let stray = pan.max(0.0) * size;
+                for (k, [lo, hi]) in center.iter_mut().enumerate() {
+                    *hi = hi.min(framed.max[k] + stray);
+                    *lo = lo.max(framed.min[k] - stray).min(*hi);
+                }
+            }
         }
-        // The center strays the larger of the box's size and half the view's span at the widest
-        // fit's zoom, as many times over as the reach says.
-        let near = framed.zip(reach.pan).map(|(framed, pan)| {
-            let view = room.map_or(0.0, |[w, h]| 0.5 * w.max(h) / pixels_per_unit(space, framed.zoom[0]));
-            let size = (0..2).map(|k| framed.max[k] - framed.min[k]).fold(view, f64::max).max(1e-9);
-            (framed, pan.max(0.0) * size)
-        });
-        Limits {
-            zoom: [low, high.max(low)],
-            near,
-            world: room.filter(|_| projection == Some(crate::Projection::Mercator)),
-        }
+        Limits { zoom: [low, high.max(low)], center }
+    }
+
+    /// The zoom `levels` in from `zoom`, slowed into the zoom range.
+    fn zoomed(&self, zoom: f64, levels: f64) -> f64 {
+        slowed(zoom, zoom + levels, self.zoom, SLOW_ZOOM)
+    }
+
+    /// The center a move from `from` to `to` reaches, slowed into its range over the last `margin`
+    /// units of position.
+    fn centered(&self, from: [f64; 2], to: [f64; 2], margin: f64) -> [f64; 2] {
+        std::array::from_fn(|k| slowed(from[k], to[k], self.center[k], margin))
+    }
+}
+
+/// Where a move from `from` toward `to` ends within `lo..hi`. Over the last `margin` before an end
+/// it covers ever less ground: each step takes the share of the margin still ahead, so it nears the
+/// end and never passes it. Starting past an end, it moves back freely and no farther out.
+fn slowed(from: f64, to: f64, [lo, hi]: [f64; 2], margin: f64) -> f64 {
+    let (end, way) = if to > from { (hi, 1.0) } else { (lo, -1.0) };
+    let (left, step) = ((end - from) * way, (to - from) * way);
+    let free = (left - margin).max(0.0);
+    if step <= free {
+        to
+    } else if left <= 0.0 {
+        from
+    } else {
+        end - way * left.min(margin) * (-(step - free) / margin.max(f64::MIN_POSITIVE)).exp()
     }
 }
 
@@ -204,8 +222,8 @@ impl Camera {
     /// The camera a view of `space` starts with.
     pub(crate) fn default_for(space: &Space) -> Camera {
         match space {
-            Space::Earth(_) => Camera::Map { center: [0.0, 20.0, 0.0], zoom: 1.5, pitch: 0.0, bearing: 0.0 },
-            Space::Plane(_) => Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 0.0, bearing: 0.0 },
+            Space::Earth(_) => Camera::Map { center: [0.0, 20.0], zoom: 1.5, pitch: 0.0, bearing: 0.0 },
+            Space::Plane(_) => Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 },
             Space::Plot(_) => Camera::Plot { x: [0.0, 1.0], y: None, follow: None },
         }
     }
@@ -232,11 +250,7 @@ impl Camera {
                 Camera::Map { center: c0, zoom: z0, pitch: p0, bearing: b0 },
                 Camera::Map { center: c1, zoom: z1, pitch: p1, bearing: b1 },
             ) => Camera::Map {
-                center: [
-                    if globe { turn(c0[0], c1[0], 360.0) } else { lerp(c0[0], c1[0]) },
-                    lerp(c0[1], c1[1]),
-                    lerp(c0[2], c1[2]),
-                ],
+                center: [if globe { turn(c0[0], c1[0], 360.0) } else { lerp(c0[0], c1[0]) }, lerp(c0[1], c1[1])],
                 zoom: lerp(*z0, *z1),
                 pitch: lerp(*p0, *p1),
                 bearing: turn(*b0, *b1, 360.0),
@@ -276,130 +290,53 @@ impl Camera {
         Camera::Plot { x, y, follow: Some(follow) }
     }
 
-    /// The camera moved so `anchor` moves `delta` CSS pixels on screen. A map slides along the
-    /// horizontal plane through where the anchor appears. Where that plane runs off toward the
-    /// horizon, it uses the point at the anchor's screen depth instead, still moving level. On a
-    /// globe, the center moves so the anchor appears at the new point.
-    pub(crate) fn panned(&self, view: &Projected, anchor: [f64; 3], delta: [f64; 2]) -> Camera {
-        match *self {
-            Camera::Plot { x, y, follow } => {
-                let dx = delta[0] / view.px_per_unit[0];
-                let dy = delta[1] / view.px_per_unit[1];
-                // A range moved along x by hand stays where it is put.
-                let follow = follow.filter(|_| dx == 0.0);
-                Camera::Plot { x: [x[0] - dx, x[1] - dx], y: y.map(|y| [y[0] + dy, y[1] + dy]), follow }
+    /// The camera as a view of `space` can show it: a map's zoom within 24 levels of 0, its pitch
+    /// within `0..=MAX_PITCH`, and on the earth its center on the world, with its latitude within
+    /// Web Mercator's and its longitude on the flat map's one world or wrapped around the globe.
+    pub(crate) fn valid(self, space: &Space) -> Camera {
+        let Camera::Map { center: [x, y], zoom, pitch, bearing } = self else { return self };
+        let center = match space {
+            Space::Earth(earth) if earth.projection == crate::Projection::Globe => {
+                [wrap(x), y.clamp(-MAX_LATITUDE, MAX_LATITUDE)]
             }
-            Camera::Map { center, zoom, pitch, bearing } => {
-                let a = view.apparent(anchor);
-                let Some(s) = view.screen(a) else { return *self };
-                let to = [s[0] + delta[0], s[1] + delta[1]];
-                if view.globe >= 0.5 {
-                    // Off the globe there is nothing to pin the anchor to.
-                    if view.ground(to).is_none() {
-                        return *self;
-                    }
-                    return view.keeping(*self, anchor, to);
-                }
-                let reach = 50.0 * (view.eye - a).length();
-                let level = view.on_plane(to, a.z).filter(|p| (*p - view.eye).length() < reach);
-                let p = match level {
-                    Some(p) if view.grazing(to) > 0.1 => p,
-                    _ => view.unproject(to, s[2]),
-                };
-                Camera::Map { center: view.shifted(center, a - p, 0.0), zoom, pitch, bearing }
-            }
-        }
-    }
-
-    /// The camera turned by `degrees` of bearing and pitch about `anchor`, which keeps its screen
-    /// position. Pitch stays within `0..=MAX_PITCH`.
-    pub(crate) fn turned(&self, view: &Projected, anchor: [f64; 3], degrees: [f64; 2]) -> Camera {
-        let Camera::Map { center, zoom, pitch, bearing } = *self else { return *self };
-        let to_pitch = (pitch + degrees[1]).clamp(0.0, MAX_PITCH);
-        let to_bearing = (bearing + degrees[0]).rem_euclid(360.0);
-        if view.globe >= 0.5 {
-            let turned = Camera::Map { center, zoom, pitch: to_pitch, bearing: to_bearing };
-            return match view.screen(view.apparent(anchor)) {
-                Some(s) => view.keeping(turned, anchor, [s[0], s[1]]),
-                None => turned,
-            };
-        }
-        // Rotate the camera rigidly about where the anchor will appear. Tilting changes how raised
-        // it appears, so the camera first slides to put that point where the anchor appears now.
-        let rig = |p: f64, b: f64| DMat3::from_rotation_z(-b.to_radians()) * DMat3::from_rotation_x(p.to_radians());
-        let r = rig(to_pitch, to_bearing) * rig(pitch, bearing).transpose();
-        let a = view.apparent(anchor);
-        let pivot = view.surface([anchor[0], anchor[1], anchor[2] * parallax(to_pitch)]);
-        let slide = if pivot == a {
-            DVec3::ZERO
-        } else {
-            view.screen(a).and_then(|s| view.on_plane([s[0], s[1]], pivot.z)).map_or(DVec3::ZERO, |q| pivot - q)
+            Space::Earth(_) => [x.clamp(-180.0, 180.0), y.clamp(-MAX_LATITUDE, MAX_LATITUDE)],
+            _ => [x, y],
         };
-        let c = DVec3::new(0.0, 0.0, view.height(center[2]));
-        let moved = pivot + r * (c + slide - pivot);
-        let d = moved - c;
-        Camera::Map { center: view.shifted(center, d, d.z), zoom, pitch: to_pitch, bearing: to_bearing }
+        Camera::Map { center, zoom: zoom.clamp(-MAX_ZOOM, MAX_ZOOM), pitch: pitch.clamp(0.0, MAX_PITCH), bearing }
     }
 
-    /// The camera zoomed in by `levels` (out when negative) toward `anchor`, which keeps its screen
-    /// position. A map's zoom is clamped to the zoom range of `limits` before the center moves, so a
-    /// zoom at its limit moves nothing.
-    pub(crate) fn zoomed(&self, view: &Projected, anchor: [f64; 3], levels: f64, limits: &Limits) -> Camera {
+    /// The camera a gesture moves to: `by`, about screen point `at` of `view`, which projects this
+    /// camera. The ground under `at` goes where the pan takes it, and turns and zooms in place, so
+    /// it stays under the pointer whatever the move. `limits` slow the zoom into its range before
+    /// the center moves, then the center into its own.
+    pub(crate) fn moved(&self, view: &Projected, at: [f64; 2], by: Move, limits: &Limits) -> Camera {
+        let held = view.position(view.under(at, 0.0));
+        let to = [at[0] + by.pan[0], at[1] + by.pan[1]];
         match *self {
             Camera::Plot { x, y, follow } => {
-                let scale = (-levels).exp2();
-                let about = |range: [f64; 2], pivot: f64| {
-                    [pivot + (range[0] - pivot) * scale, pivot + (range[1] - pivot) * scale]
+                let scale = (-by.zoom).exp2();
+                let about = |range: [f64; 2], k: usize, way: f64| {
+                    let slide = way * by.pan[k] / view.px_per_unit[k];
+                    range.map(|v| held[k] + (v - held[k] + slide) * scale)
                 };
-                Camera::Plot { x: about(x, anchor[0]), y: y.map(|y| about(y, anchor[1])), follow }
+                // A range moved along x by hand stays where it is put.
+                let follow = follow.filter(|_| by.pan[0] == 0.0);
+                Camera::Plot { x: about(x, 0, -1.0), y: y.map(|y| about(y, 1, 1.0)), follow }
             }
             Camera::Map { center, zoom, pitch, bearing } => {
-                let [least, most] = limits.zoom;
-                // A zoom already past a limit stays put rather than snapping back to it.
-                let to = (zoom + levels).clamp(least.min(zoom), most.max(zoom));
-                if to == zoom {
-                    return *self;
-                }
-                if view.globe >= 0.5 {
-                    let zoomed = Camera::Map { center, zoom: to, pitch, bearing };
-                    return match view.screen(view.apparent(anchor)) {
-                        Some(s) => view.keeping(zoomed, anchor, [s[0], s[1]]),
-                        None => zoomed,
-                    };
-                }
-                let a = view.apparent(anchor);
-                let c = DVec3::new(0.0, 0.0, view.height(center[2]));
-                let d = (a + (c - a) * (zoom - to).exp2()) - c;
-                Camera::Map { center: view.shifted(center, d, d.z), zoom: to, pitch, bearing }
+                let zoom = limits.zoomed(zoom, by.zoom);
+                let pitch = (pitch + by.turn[1]).clamp(0.0, MAX_PITCH);
+                let bearing = if by.turn[0] == 0.0 { bearing } else { (bearing + by.turn[0]).rem_euclid(360.0) };
+                let turned = view.through(center, zoom, pitch, bearing);
+                let center = limits.centered(center, turned.holding(held, to), turned.span(SLOW_PAN));
+                Camera::Map { center, zoom, pitch, bearing }
             }
         }
-    }
-
-    /// The camera clamped to `limits`. Clamps the zoom first, then the center to the fits' box and
-    /// to a flat map's world at that zoom, and pitch to `0..=MAX_PITCH`. A camera already within
-    /// the limits comes back unchanged.
-    pub(crate) fn within(&self, limits: &Limits) -> Camera {
-        let Camera::Map { mut center, zoom, pitch, bearing } = *self else { return *self };
-        let zoom = zoom.clamp(limits.zoom[0], limits.zoom[1]);
-        if let Some((framed, stray)) = limits.near {
-            let across = |k: usize| center[k].clamp(framed.min[k] - stray, framed.max[k] + stray);
-            center = [across(0), across(1), center[2].clamp(framed.min[2], framed.max[2])];
-        }
-        if let Some([w, h]) = limits.world {
-            // The world is 256 * 2^zoom CSS pixels across. Its edges stay outside the framed area
-            // while the center stays half the area's width and height from them.
-            let world = 256.0 * zoom.exp2();
-            let east = 180.0 * (1.0 - w / world).max(0.0);
-            let north = latitude(PI * (1.0 - h / world).max(0.0));
-            center[0] = center[0].clamp(-east, east);
-            center[1] = center[1].clamp(-north, north);
-        }
-        Camera::Map { center, zoom, pitch: pitch.clamp(0.0, MAX_PITCH), bearing }
     }
 
     /// The camera framing the box `min..max` of positions inside `area` with 24 CSS pixels of
-    /// padding beyond a `margin` of CSS pixels, looking at the box's middle and keeping pitch and
-    /// bearing.
+    /// padding beyond a `margin` of CSS pixels, keeping pitch and bearing. Its center is the ground
+    /// that puts the box in the middle of `area`.
     pub(crate) fn framing(
         &self,
         space: &Space,
@@ -415,8 +352,8 @@ impl Camera {
             Camera::Map { pitch, bearing, .. } => (pitch.clamp(0.0, MAX_PITCH), bearing),
             Camera::Plot { .. } => (0.0, 0.0),
         };
-        let height = min[2].midpoint(max[2]);
         let closest = closest_fit(space);
+        let most = closest.unwrap_or(MAX_ZOOM);
         // A box with no extent, such as one point's, has no zoom of its own. It frames at the
         // closest zoom a fit frames, or on a plane, which has no natural scale, at the camera's zoom.
         if let Camera::Map { zoom, .. } = *self
@@ -424,14 +361,10 @@ impl Camera {
             && max[0] - min[0] <= 1e-9
             && max[1] - min[1] <= 1e-9
         {
-            return Camera::Map { center: [min[0], min[1], height], zoom: closest.unwrap_or(zoom), pitch, bearing };
+            let camera = Camera::Map { center: [min[0], min[1]], zoom: closest.unwrap_or(zoom), pitch, bearing };
+            let middle = [min[0], min[1], min[2].midpoint(max[2])];
+            return camera.centered(&Projected::new(space, &camera, size, area, 0.0), middle);
         }
-        let capped = |camera: Camera| match (camera, closest) {
-            (Camera::Map { center, zoom, pitch, bearing }, Some(most)) => {
-                Camera::Map { center, zoom: zoom.min(most), pitch, bearing }
-            }
-            (camera, _) => camera,
-        };
         match space {
             Space::Plot(_) => {
                 let pad = |lo: f64, hi: f64, px: f64| {
@@ -448,48 +381,65 @@ impl Camera {
                 let dy = (y1 - y0).max(1e-9);
                 let px_per_radian = (room[0] / dx).min(room[1] / dy);
                 let zoom = (px_per_radian * TAU / 256.0).log2().clamp(0.0, 22.0);
-                let center = [min[0].midpoint(max[0]), latitude(y0.midpoint(y1)), height];
-                capped(Camera::Map { center, zoom, pitch, bearing }.framed(space, min, max, size, area, room))
+                let center = [min[0].midpoint(max[0]), latitude(y0.midpoint(y1))];
+                Camera::Map { center, zoom, pitch, bearing }.framed(space, [min, max], size, area, room, most)
             }
             Space::Plane(_) => {
                 let dx = (max[0] - min[0]).max(1e-9);
                 let dy = (max[1] - min[1]).max(1e-9);
                 let zoom = (room[0] / dx).min(room[1] / dy).log2().clamp(-MAX_ZOOM, MAX_ZOOM);
-                let center = [min[0].midpoint(max[0]), min[1].midpoint(max[1]), height];
-                capped(Camera::Map { center, zoom, pitch, bearing }.framed(space, min, max, size, area, room))
+                let center = [min[0].midpoint(max[0]), min[1].midpoint(max[1])];
+                Camera::Map { center, zoom, pitch, bearing }.framed(space, [min, max], size, area, room, most)
             }
         }
     }
 
-    /// Refines a map camera's zoom, still looking at the box's middle, until the box's eight
-    /// corners fit within `room` around the middle of `area`. Perspective changes with zoom, so
-    /// this iterates, up to 12 rounds.
-    fn framed(self, space: &Space, min: [f64; 3], max: [f64; 3], size: [f64; 2], area: Area, room: [f64; 2]) -> Camera {
+    /// Refines a map camera until the eight corners of `corners`' box fill `room` around the middle
+    /// of `area`, zooming no closer than `most`: it zooms about the middle of where they show and
+    /// brings that to the middle of the area. Perspective changes with both, so this iterates, up
+    /// to 24 rounds.
+    fn framed(
+        self,
+        space: &Space,
+        corners: [[f64; 3]; 2],
+        size: [f64; 2],
+        area: Area,
+        room: [f64; 2],
+        most: f64,
+    ) -> Camera {
         let middle = [area[0].midpoint(area[2]), area[1].midpoint(area[3])];
         let mut camera = self;
-        for _ in 0..12 {
-            let Camera::Map { center, zoom, pitch, bearing } = camera else { break };
+        for _ in 0..24 {
+            let Camera::Map { zoom, .. } = camera else { break };
             let view = Projected::new(space, &camera, size, area, 0.0);
-            let mut reach = [1e-9_f64; 2];
+            let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
             for i in 0..8 {
-                let corner = [[min, max][i & 1][0], [min, max][(i >> 1) & 1][1], [min, max][i >> 2][2]];
+                let corner = [corners[i & 1][0], corners[(i >> 1) & 1][1], corners[i >> 2][2]];
                 let Some(s) = view.screen(view.world(corner)) else { continue };
-                reach = [reach[0].max((s[0] - middle[0]).abs()), reach[1].max((s[1] - middle[1]).abs())];
+                (lo, hi) = ([lo[0].min(s[0]), lo[1].min(s[1])], [hi[0].max(s[0]), hi[1].max(s[1])]);
             }
-            let scale = (0.5 * room[0] / reach[0]).min(0.5 * room[1] / reach[1]);
-            camera = Camera::Map { center, zoom: (zoom + scale.log2()).clamp(-MAX_ZOOM, MAX_ZOOM), pitch, bearing };
-            if (scale - 1.0).abs() < 1e-4 {
+            if lo[0] > hi[0] {
+                break;
+            }
+            let scale = (room[0] / (hi[0] - lo[0]).max(1e-9)).min(room[1] / (hi[1] - lo[1]).max(1e-9));
+            let levels = scale.log2().min(most - zoom);
+            let shown = [lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])];
+            let pan = [middle[0] - shown[0], middle[1] - shown[1]];
+            camera = camera.moved(&view, shown, Move { pan, zoom: levels, ..Move::default() }, &Limits::NONE);
+            if levels.abs() < 1e-4 && pan[0].hypot(pan[1]) < 1e-2 {
                 break;
             }
         }
         camera
     }
 
-    /// The camera looking at `position`, otherwise unchanged. A plot centers only x, keeping its
-    /// x span.
-    pub(crate) fn centered(&self, position: [f64; 3]) -> Camera {
+    /// The camera that shows the row at `position` in the middle of the area `view` frames, where
+    /// `view` projects this camera. A plot centers only x, keeping its x span.
+    pub(crate) fn centered(&self, view: &Projected, position: [f64; 3]) -> Camera {
         match *self {
-            Camera::Map { zoom, pitch, bearing, .. } => Camera::Map { center: position, zoom, pitch, bearing },
+            Camera::Map { zoom, pitch, bearing, .. } => {
+                Camera::Map { center: view.holding(position, view.middle()), zoom, pitch, bearing }
+            }
             Camera::Plot { x, y, .. } => {
                 let half = (x[1] - x[0]) / 2.0;
                 Camera::Plot { x: [position[0] - half, position[0] + half], y, follow: None }
@@ -508,14 +458,14 @@ fn wrap(lon: f64) -> f64 {
 ///
 /// World coordinates are what the shaders project. On a plane or plot they are position units
 /// relative to the camera's center. On the earth they are mercator radians (or the globe).
-/// Elevation is up.
+/// Elevation is up, from the ground at 0.
 #[derive(Clone)]
 pub(crate) struct Projected {
     pub(crate) clip_from_world: DMat4,
     pub(crate) world_from_clip: DMat4,
     /// The camera's position.
     pub(crate) eye: DVec3,
-    pub(crate) center: [f64; 3],
+    pub(crate) center: [f64; 2],
     pub(crate) px_per_unit: [f64; 2],
     /// The camera's zoom: the web mercator level on the earth, log₂ pixels per unit elsewhere.
     pub(crate) zoom: f64,
@@ -524,6 +474,10 @@ pub(crate) struct Projected {
     /// How much of its elevation a row appears raised by. See [`parallax`].
     pub(crate) parallax: f64,
     pub(crate) space: u32,
+    pitch: f64,
+    bearing: f64,
+    /// -1 on a plane whose y grows down, which mirrors its positions about the center.
+    mirror: f64,
     size: [f64; 2],
     area: Area,
 }
@@ -542,98 +496,99 @@ impl Projected {
     /// shows `0..1`. A camera that does not fit `space` is replaced by that space's default.
     pub(crate) fn new(space: &Space, camera: &Camera, size: [f64; 2], area: Area, globe: f64) -> Projected {
         let camera = if camera.fits(space) { *camera } else { Camera::default_for(space) };
-        let (w, h) = (size[0].max(1.0), size[1].max(1.0));
         let room = [(area[2] - area[0]).max(1.0), (area[3] - area[1]).max(1.0)];
-        let (center, px_per_unit, pitch, bearing, space_code) = match (space, camera) {
+        let (center, px_per_unit, pitch, bearing, code) = match (space, camera) {
             (Space::Earth(_), Camera::Map { center, zoom, pitch, bearing }) => {
-                let px = 256.0 * zoom.exp2() / TAU;
-                (center, [px, px], pitch, bearing, wgsl::SPACE_EARTH)
+                (center, [scale(wgsl::SPACE_EARTH, zoom); 2], pitch, bearing, wgsl::SPACE_EARTH)
             }
             (Space::Plane(_), Camera::Map { center, zoom, pitch, bearing }) => {
-                let px = zoom.exp2();
-                (center, [px, px], pitch, bearing, wgsl::SPACE_PLANE)
+                (center, [scale(wgsl::SPACE_PLANE, zoom); 2], pitch, bearing, wgsl::SPACE_PLANE)
             }
             (_, Camera::Plot { x, y, .. }) => {
                 let y = y.unwrap_or([0.0, 1.0]);
                 let px = [room[0] / (x[1] - x[0]).abs().max(1e-12), room[1] / (y[1] - y[0]).abs().max(1e-12)];
-                ([x[0].midpoint(x[1]), y[0].midpoint(y[1]), 0.0], px, 0.0, 0.0, wgsl::SPACE_PLOT)
+                ([x[0].midpoint(x[1]), y[0].midpoint(y[1])], px, 0.0, 0.0, wgsl::SPACE_PLOT)
             }
             _ => unreachable!("the camera matches the space"),
         };
         // A plane whose y grows down mirrors its positions about the camera's center. World
         // coordinates stay position units, so everything that reads this projection follows.
         let down = matches!(space, Space::Plane(plane) if plane.y == crate::Vertical::Down);
-        let mirror = if down { -1.0 } else { 1.0 };
-        let distance = 0.5 * h / (0.5 * FOV).tan();
-        let pitch = pitch.clamp(0.0, MAX_PITCH);
-        // Reversed depth: the near plane maps to 1 and the far plane to 0.
-        let projection = perspective(FOV, w / h, distance * 100.0, distance * 0.01);
-        let view = DMat4::from_translation(DVec3::new(0.0, 0.0, -distance))
-            * DMat4::from_rotation_x(-pitch.to_radians())
-            * DMat4::from_rotation_z(bearing.to_radians())
-            * DMat4::from_scale(DVec3::new(px_per_unit[0], mirror * px_per_unit[1], px_per_unit[0]))
-            * DMat4::from_translation(DVec3::new(0.0, 0.0, -height(space_code, center[2])));
-        let middle = [area[0].midpoint(area[2]) / w * 2.0 - 1.0, 1.0 - area[1].midpoint(area[3]) / h * 2.0];
-        let offset = DMat4::from_cols(DVec4::X, DVec4::Y, DVec4::Z, DVec4::new(middle[0], middle[1], 0.0, 1.0));
-        let clip_from_world = offset * projection * view;
-        let world_from_view = view.inverse();
-        let eye = world_from_view.transform_point3(DVec3::ZERO);
-        let mercator = if space_code == wgsl::SPACE_EARTH { mercator::y(center[1]) } else { 0.0 };
-        Projected {
-            clip_from_world,
-            world_from_clip: clip_from_world.inverse(),
-            eye,
-            center,
-            px_per_unit,
-            zoom: px_per_unit[0].max(1e-300).log2()
-                - if space_code == wgsl::SPACE_EARTH { (256.0 / TAU).log2() } else { 0.0 },
-            mercator_y: mercator,
-            globe: if space_code == wgsl::SPACE_EARTH { globe } else { 0.0 },
-            parallax: parallax(pitch),
-            space: space_code,
-            size: [w, h],
+        let frame = Frame {
+            space: code,
+            globe: if code == wgsl::SPACE_EARTH { globe } else { 0.0 },
+            mirror: if down { -1.0 } else { 1.0 },
+            size: [size[0].max(1.0), size[1].max(1.0)],
             area,
-        }
+        };
+        frame.project(center, px_per_unit, pitch, bearing)
     }
 
-    /// `camera` with its center moved on the globe so that `anchor` appears at screen point `to`,
-    /// found by Newton's method on the center's longitude and latitude. Returns `camera` unchanged
-    /// if no center puts the anchor there on the globe's front side.
-    pub(crate) fn keeping(&self, camera: Camera, anchor: [f64; 3], to: [f64; 2]) -> Camera {
-        let Camera::Map { center, zoom, pitch, bearing } = camera else { return camera };
-        let earth = Space::Earth(crate::Earth::default().projection(crate::Projection::Globe));
-        let at = |center: [f64; 3]| {
-            let camera = Camera::Map { center, zoom, pitch, bearing };
-            let view = Projected::new(&earth, &camera, self.size, self.area, self.globe);
-            let w = view.apparent(anchor);
-            let radius = 1.0 / center[1].to_radians().cos();
-            let front = (w - DVec3::new(0.0, 0.0, -radius)).dot(view.eye - w) > 0.0;
-            view.screen(w).filter(|_| front).map(|s| [s[0], s[1]])
+    /// This projection through another map camera: the same space, view, and area.
+    fn through(&self, center: [f64; 2], zoom: f64, pitch: f64, bearing: f64) -> Projected {
+        let frame =
+            Frame { space: self.space, globe: self.globe, mirror: self.mirror, size: self.size, area: self.area };
+        frame.project(center, [scale(self.space, zoom); 2], pitch, bearing)
+    }
+
+    /// The middle of the area the camera frames, CSS pixels from the top left.
+    fn middle(&self) -> [f64; 2] {
+        [self.area[0].midpoint(self.area[2]), self.area[1].midpoint(self.area[3])]
+    }
+
+    /// How many units of position `px` CSS pixels span at the center.
+    fn span(&self, px: f64) -> f64 {
+        let units = px / self.px_per_unit[0];
+        if self.space == wgsl::SPACE_EARTH { units.to_degrees() } else { units }
+    }
+
+    /// The center, with this projection's zoom, pitch, and bearing, that shows the row at
+    /// `position` at screen point `to`. The camera slides across the ground until the level the
+    /// row appears on meets the ray under `to` there. On a globe it turns the globe instead, as
+    /// far as the edge nearest `to` when the point lies off it.
+    pub(crate) fn holding(&self, position: [f64; 3], to: [f64; 2]) -> [f64; 2] {
+        let shown = self.apparent(position);
+        // The eye looks down on no level above it, so a row standing that high goes by its ground.
+        let shown = if shown.z < 0.5 * self.eye.z { shown } else { self.surface([position[0], position[1], 0.0]) };
+        let under = self.under(to, shown.z);
+        if self.globe >= 0.5 {
+            return self.turned_to(position, self.screen(under).map_or(to, |s| [s[0], s[1]]));
+        }
+        self.shifted(self.center, shown - under)
+    }
+
+    /// The center on the globe that shows the row at `position` at screen point `to`, found by
+    /// Newton's method on its longitude and latitude. This projection's center if none puts the
+    /// row there on the globe's front side.
+    fn turned_to(&self, position: [f64; 3], to: [f64; 2]) -> [f64; 2] {
+        let at = |center: [f64; 2]| {
+            let view = self.through(center, self.zoom, self.pitch, self.bearing);
+            let w = view.apparent(position);
+            view.screen(w).filter(|_| view.shows(w)).map(|s| [s[0], s[1]])
         };
-        // A step of about 4 pixels measures how the anchor moves with the center.
-        let step = 4.0 * 360.0 / (256.0 * zoom.exp2());
-        let mut c = center;
+        // A step of about 4 pixels measures how the row moves with the center.
+        let step = self.span(4.0);
+        let mut c = self.center;
         for _ in 0..8 {
-            let Some(s) = at(c) else { return camera };
+            let Some(s) = at(c) else { return self.center };
             let miss = [to[0] - s[0], to[1] - s[1]];
             if miss[0].hypot(miss[1]) < 0.01 {
                 break;
             }
-            let moved = |dc: [f64; 2]| {
-                at([c[0] + dc[0], c[1] + dc[1], c[2]]).map(|m| [(m[0] - s[0]) / step, (m[1] - s[1]) / step])
-            };
-            let (Some(dx), Some(dy)) = (moved([step, 0.0]), moved([0.0, step])) else { return camera };
+            let moved =
+                |dc: [f64; 2]| at([c[0] + dc[0], c[1] + dc[1]]).map(|m| [(m[0] - s[0]) / step, (m[1] - s[1]) / step]);
+            let (Some(dx), Some(dy)) = (moved([step, 0.0]), moved([0.0, step])) else { return self.center };
             let det = dx[0] * dy[1] - dy[0] * dx[1];
             if det.abs() < 1e-12 {
-                return camera;
+                return self.center;
             }
             let along = [(miss[0] * dy[1] - dy[0] * miss[1]) / det, (dx[0] * miss[1] - miss[0] * dx[1]) / det];
             let scale = (30.0 / along[0].hypot(along[1]).max(1e-12)).min(1.0);
-            c = [wrap(c[0] + along[0] * scale), (c[1] + along[1] * scale).clamp(-MAX_LATITUDE, MAX_LATITUDE), c[2]];
+            c = [wrap(c[0] + along[0] * scale), (c[1] + along[1] * scale).clamp(-MAX_LATITUDE, MAX_LATITUDE)];
         }
         match at(c) {
-            Some(s) if (s[0] - to[0]).hypot(s[1] - to[1]) < 0.5 => Camera::Map { center: c, zoom, pitch, bearing },
-            _ => camera,
+            Some(s) if (s[0] - to[0]).hypot(s[1] - to[1]) < 0.5 => c,
+            _ => self.center,
         }
     }
 
@@ -662,8 +617,7 @@ impl Projected {
         self.eye + (apparent - self.eye) * (self.view_depth(raised) / depth)
     }
 
-    /// Where a row at `position` appears: raised by `parallax` of its elevation. The point holds
-    /// still as the camera moves at one pitch, so gestures pivot on it.
+    /// Where a row at `position` appears: raised by `parallax` of its elevation.
     pub(crate) fn apparent(&self, position: [f64; 3]) -> DVec3 {
         self.surface([position[0], position[1], position[2] * self.parallax])
     }
@@ -679,8 +633,12 @@ impl Projected {
         if self.space != wgsl::SPACE_EARTH || self.globe < 1.0 {
             return true;
         }
-        let center = DVec3::new(0.0, 0.0, -1.0 / self.center[1].to_radians().cos());
-        (w - center).dot(self.eye - w) > 0.0
+        (w - self.globe_center()).dot(self.eye - w) > 0.0
+    }
+
+    /// The middle of the globe, which the center's latitude scales as it scales the map.
+    fn globe_center(&self) -> DVec3 {
+        DVec3::new(0.0, 0.0, -1.0 / self.center[1].to_radians().cos())
     }
 
     /// The world coordinates of `position` raised by its elevation.
@@ -752,82 +710,126 @@ impl Projected {
         })
     }
 
-    /// The world point drawn at screen point `p` at `depth`.
+    /// The world point drawn at screen point `p` at `depth`, which is above 0: depth 0 lies
+    /// infinitely far away.
     pub(crate) fn unproject(&self, p: [f64; 2], depth: f64) -> DVec3 {
         let ndc = DVec4::new(p[0] / self.size[0] * 2.0 - 1.0, 1.0 - p[1] / self.size[1] * 2.0, depth, 1.0);
         let w = self.world_from_clip * ndc;
         w.truncate() / w.w
     }
 
-    /// The ray under screen point `p`: where it leaves the near plane, and its direction.
+    /// The ray under screen point `p`: the eye, and its direction.
     fn ray(&self, p: [f64; 2]) -> (DVec3, DVec3) {
-        let near = self.unproject(p, 1.0);
-        (near, (self.unproject(p, 0.0) - near).normalize_or_zero())
-    }
-
-    /// How steeply the ray under `p` meets a horizontal plane: 1 looking straight down, 0 along the
-    /// horizon.
-    pub(crate) fn grazing(&self, p: [f64; 2]) -> f64 {
-        self.ray(p).1.z.abs()
-    }
-
-    /// Where the ray under `p` meets the horizontal plane at elevation `z`, in front of the camera.
-    pub(crate) fn on_plane(&self, p: [f64; 2], z: f64) -> Option<DVec3> {
-        let (o, d) = self.ray(p);
-        let t = (z - o.z) / d.z;
-        (t.is_finite() && t >= 0.0).then(|| o + d * t)
+        (self.eye, (self.unproject(p, 1.0) - self.eye).normalize_or_zero())
     }
 
     /// Where the ray under `p` meets the ground: elevation 0 on a plane or flat map, or the globe's
-    /// surface.
+    /// surface. `None` where it misses.
     pub(crate) fn ground(&self, p: [f64; 2]) -> Option<DVec3> {
-        if self.globe < 0.5 {
-            return self.on_plane(p, 0.0);
-        }
-        let radius = 1.0 / self.center[1].to_radians().cos();
         let (o, d) = self.ray(p);
-        let to = DVec3::new(0.0, 0.0, -radius) - o;
+        if self.globe < 0.5 {
+            let t = -o.z / d.z;
+            return (t.is_finite() && t >= 0.0).then(|| o + d * t);
+        }
+        let center = self.globe_center();
+        let to = center - o;
         let along = to.dot(d);
-        let miss = (to - d * along).length_squared();
-        let half = (radius * radius - miss).sqrt();
+        let half = (center.z * center.z - (to - d * along).length_squared()).sqrt();
         (half.is_finite() && along - half >= 0.0).then(|| o + d * (along - half))
     }
 
-    /// `center` moved by world offset `d` across the ground, and up by `raise`. Longitude wraps on
-    /// the globe. A flat map is one world, drawn once, so its longitude runs past the antimeridian
-    /// and the camera's pan limits stop it.
-    pub(crate) fn shifted(&self, center: [f64; 3], d: DVec3, raise: f64) -> [f64; 3] {
+    /// The point a gesture holds under screen point `p`, on the level at world height `z`, which
+    /// lies below the eye: where the ray under `p` meets it. Every screen point has one. A ray
+    /// that runs toward the horizon or above it meets the level as one dipping [`DIP`] would, and
+    /// on a globe, whose surface is its only level, a ray that misses meets the edge nearest it.
+    pub(crate) fn under(&self, p: [f64; 2], z: f64) -> DVec3 {
+        let (o, d) = self.ray(p);
+        if self.globe >= 0.5 {
+            if let Some(ground) = self.ground(p) {
+                return ground;
+            }
+            // The globe's edge is where the eye's rays touch it. Just short of the edge, on the side
+            // the ray passes, the ground still shows.
+            let center = self.globe_center();
+            let to_eye = o - center;
+            let out = to_eye.normalize();
+            let side = (d - out * d.dot(out)).normalize_or_zero();
+            let edge = 0.98 * (-center.z / to_eye.length()).min(1.0).acos();
+            return center + (out * edge.cos() + side * edge.sin()) * -center.z;
+        }
+        let d =
+            if -d.z >= DIP { d } else { (d.truncate().normalize_or_zero() * (1.0 - DIP * DIP).sqrt()).extend(-DIP) };
+        o + d * ((z - o.z) / d.z)
+    }
+
+    /// `center` moved by world offset `d` across the ground. Longitude wraps on the globe. A flat
+    /// map is one world, drawn once, so its longitude runs on past the antimeridian.
+    fn shifted(&self, center: [f64; 2], d: DVec3) -> [f64; 2] {
         if self.space != wgsl::SPACE_EARTH {
-            return [center[0] + d.x, center[1] + d.y, center[2] + raise];
+            return [center[0] + d.x, center[1] + d.y];
         }
         let lat = latitude(self.mercator_y + d.y).clamp(-MAX_LATITUDE, MAX_LATITUDE);
         let lon = center[0] + d.x.to_degrees();
-        [if self.globe >= 0.5 { wrap(lon) } else { lon }, lat, center[2] + raise.to_degrees()]
+        [if self.globe >= 0.5 { wrap(lon) } else { lon }, lat]
     }
 }
 
-/// A right-handed perspective projection onto wgpu's clip space, depth `0..=1` from `near` to
-/// `far`. Passing the far distance as `near` reverses depth.
-fn perspective(fov: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
+/// What a projection keeps whatever camera looks through it: the space, the view's size, and the
+/// area the camera frames.
+struct Frame {
+    space: u32,
+    globe: f64,
+    mirror: f64,
+    size: [f64; 2],
+    area: Area,
+}
+
+impl Frame {
+    /// The projection of a camera looking at `center`, drawing `px_per_unit` CSS pixels to a world
+    /// unit across and up, tilted by `pitch` and turned by `bearing`.
+    fn project(self, center: [f64; 2], px_per_unit: [f64; 2], pitch: f64, bearing: f64) -> Projected {
+        let Frame { space, globe, mirror, size: [w, h], area } = self;
+        let distance = 0.5 * h / (0.5 * FOV).tan();
+        let pitch = pitch.clamp(0.0, MAX_PITCH);
+        let view = DMat4::from_translation(DVec3::new(0.0, 0.0, -distance))
+            * DMat4::from_rotation_x(-pitch.to_radians())
+            * DMat4::from_rotation_z(bearing.to_radians())
+            * DMat4::from_scale(DVec3::new(px_per_unit[0], mirror * px_per_unit[1], px_per_unit[0]));
+        let middle = [area[0].midpoint(area[2]) / w * 2.0 - 1.0, 1.0 - area[1].midpoint(area[3]) / h * 2.0];
+        let offset = DMat4::from_cols(DVec4::X, DVec4::Y, DVec4::Z, DVec4::new(middle[0], middle[1], 0.0, 1.0));
+        let clip_from_world = offset * perspective(FOV, w / h, distance * 0.01) * view;
+        let earth = space == wgsl::SPACE_EARTH;
+        Projected {
+            clip_from_world,
+            world_from_clip: clip_from_world.inverse(),
+            eye: view.inverse().transform_point3(DVec3::ZERO),
+            center,
+            px_per_unit,
+            zoom: px_per_unit[0].max(1e-300).log2() - if earth { (256.0 / TAU).log2() } else { 0.0 },
+            mercator_y: if earth { mercator::y(center[1]) } else { 0.0 },
+            globe,
+            parallax: parallax(pitch),
+            space,
+            pitch,
+            bearing,
+            mirror,
+            size: [w, h],
+            area,
+        }
+    }
+}
+
+/// CSS pixels per world unit at `zoom` in space `space` (a `SPACE_` code): per mercator radian on
+/// the earth, otherwise per unit of position.
+fn scale(space: u32, zoom: f64) -> f64 {
+    if space == wgsl::SPACE_EARTH { 256.0 * zoom.exp2() / TAU } else { zoom.exp2() }
+}
+
+/// A right-handed perspective projection onto wgpu's clip space with depth reversed: 1 at `near`,
+/// falling toward 0 with distance and never reaching it, so nothing lies too far to draw.
+fn perspective(fov: f64, aspect: f64, near: f64) -> DMat4 {
     let f = 1.0 / (0.5 * fov).tan();
-    DMat4::from_cols_array(&[
-        f / aspect,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        f,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        far / (near - far),
-        -1.0,
-        0.0,
-        0.0,
-        near * far / (near - far),
-        0.0,
-    ])
+    DMat4::from_cols_array(&[f / aspect, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, near, 0.0])
 }
 
 /// The world height of elevation `z` in space `space` (a `SPACE_` code). On the earth, elevation is
@@ -855,6 +857,31 @@ mod tests {
         Space::Plane(Plane::default())
     }
 
+    fn flat() -> Space {
+        Space::Earth(Earth::default())
+    }
+
+    fn globe() -> Space {
+        Space::Earth(Earth::default().projection(Projection::Globe))
+    }
+
+    fn map(center: [f64; 2], zoom: f64, pitch: f64, bearing: f64) -> Camera {
+        Camera::Map { center, zoom, pitch, bearing }
+    }
+
+    fn project(space: &Space, camera: &Camera) -> Projected {
+        Projected::new(space, camera, SIZE, AREA, Projected::globe_of(space))
+    }
+
+    fn to_screen(view: &Projected, p: [f64; 3]) -> [f64; 2] {
+        let s = view.screen(view.world(p)).expect("in front");
+        [s[0], s[1]]
+    }
+
+    fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6
+    }
+
     #[test]
     fn a_plot_range_follows_the_coordinate_each_way_and_stays_put_without_one() {
         let plot = |x: [f64; 2], follow| Camera::Plot { x, y: None, follow };
@@ -875,48 +902,36 @@ mod tests {
         assert_eq!(serde_json::to_string(&plot([0.0, 1.0], None)).unwrap(), r#"{"x":[0.0,1.0],"y":null}"#);
     }
 
-    fn flat() -> Space {
-        Space::Earth(Earth::default())
-    }
-
-    fn globe() -> Space {
-        Space::Earth(Earth::default().projection(Projection::Globe))
-    }
-
-    fn to_screen(view: &Projected, p: [f64; 3]) -> [f64; 2] {
-        let s = view.screen(view.world(p)).expect("in front");
-        [s[0], s[1]]
-    }
-
-    fn near(a: [f64; 2], b: [f64; 2]) -> bool {
-        (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6
-    }
-
     #[test]
-    fn plane_centers_and_scales() {
-        let camera = Camera::Map { center: [10.0, 20.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
+    fn a_map_camera_looks_at_a_point_on_the_ground() {
+        let camera = map([10.0, 20.0], 1.0, 0.0, 0.0);
+        let view = project(&plane(), &camera);
         assert!(near(to_screen(&view, [10.0, 20.0, 0.0]), [400.0, 300.0]));
         assert!(near(to_screen(&view, [11.0, 21.0, 0.0]), [402.0, 298.0]), "two pixels per unit, y up");
+        let tilted = project(&plane(), &map([1.0, 2.0], 3.0, 60.0, 40.0));
+        assert!(near(to_screen(&tilted, [1.0, 2.0, 0.0]), [400.0, 300.0]), "tilted and turned, still in the middle");
+        let read: Camera =
+            serde_json::from_str(r#"{"center": [1, 2], "zoom": 3, "pitch": 60, "bearing": 40}"#).unwrap();
+        assert_eq!(read, map([1.0, 2.0], 3.0, 60.0, 40.0));
+        let raised = r#"{"center": [1, 2, 5], "zoom": 3, "pitch": 60, "bearing": 40}"#;
+        assert!(serde_json::from_str::<Camera>(raised).is_err(), "a center has no elevation");
     }
 
     #[test]
-    fn the_center_is_a_point_in_space() {
-        let camera = Camera::Map { center: [1.0, 2.0, 5.0], zoom: 3.0, pitch: 60.0, bearing: 40.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
-        assert!(near(to_screen(&view, [1.0, 2.0, 5.0]), [400.0, 300.0]), "the center is in the middle");
-    }
-
-    #[test]
-    fn depth_is_reversed_and_unprojects() {
-        let camera = Camera::Map { center: [0.0; 3], zoom: 2.0, pitch: 50.0, bearing: 30.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
+    fn depth_is_reversed_and_unprojects_however_far() {
+        let camera = map([0.0; 2], 2.0, 50.0, 30.0);
+        let view = project(&plane(), &camera);
         let low = view.screen(view.world([0.0, 0.0, 0.0])).expect("in front");
         let high = view.screen(view.world([0.0, 0.0, 30.0])).expect("in front");
         assert!(high[2] > low[2], "nearer points have greater depth: {low:?} {high:?}");
         let back = view.position(view.unproject([high[0], high[1]], high[2]));
         assert!((back[2] - 30.0).abs() < 1e-6 && back[0].abs() < 1e-6, "{back:?}");
         assert!(view.ground([low[0], low[1]]).expect("the ground").length() < 1e-6);
+        // A row a million view heights below the ground still has a depth, and comes back from it.
+        let deep = view.screen(view.world([0.0, 0.0, -1e8])).expect("in front");
+        assert!(deep[2] > 0.0 && deep[2] < low[2], "{deep:?}");
+        let back = view.position(view.unproject([deep[0], deep[1]], deep[2]));
+        assert!((back[2] + 1e8).abs() < 1.0, "{back:?}");
     }
 
     #[test]
@@ -924,8 +939,7 @@ mod tests {
         let raised = [30.0, -20.0, 40.0];
         let ground = [30.0, -20.0, 0.0];
         for pitch in [0.0, 4.0, 10.0, 30.0] {
-            let camera = Camera::Map { center: [5.0, 5.0, 0.0], zoom: 2.0, pitch, bearing: 25.0 };
-            let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
+            let view = project(&plane(), &map([5.0, 5.0], 2.0, pitch, 25.0));
             let drawn = view.screen(view.world(raised)).expect("in front");
             let lifted = view.screen(view.surface(raised)).expect("in front");
             let on_ground = to_screen(&view, ground);
@@ -944,113 +958,142 @@ mod tests {
         }
     }
 
+    /// Every move holds the ground under its point: it goes where the pan takes it, and a turn, a
+    /// tilt, and a zoom leave it there, each alone and all at once, whatever stands on it.
     #[test]
-    fn raised_anchors_keep_their_place_while_the_camera_tilts_into_view() {
-        let anchor = [3.0, -2.0, 6.0];
-        let camera = Camera::Map { center: [0.0; 3], zoom: 3.0, pitch: 2.0, bearing: 10.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
-        let at = to_screen(&view, anchor);
-        let limits = Limits::new(&plane(), Some(SIZE), None, Reach::default());
-        let check = |moved: Camera, want: [f64; 2]| {
-            let after = Projected::new(&plane(), &moved, SIZE, AREA, 0.0);
-            let s = to_screen(&after, anchor);
-            assert!((s[0] - want[0]).abs() < 1e-6 && (s[1] - want[1]).abs() < 1e-6, "{s:?} for {want:?}");
-        };
-        check(camera.panned(&view, anchor, [60.0, -30.0]), [at[0] + 60.0, at[1] - 30.0]);
-        check(camera.turned(&view, anchor, [15.0, 5.0]), at);
-        check(camera.turned(&view, anchor, [0.0, 20.0]), at);
-        check(camera.zoomed(&view, anchor, 1.0, &limits), at);
-        let globe = globe();
-        let camera = Camera::Map { center: [-97.0, 31.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 };
-        let view = Projected::new(&globe, &camera, SIZE, AREA, 1.0);
-        let raised = [-95.5, 29.75, 0.4];
-        let back = view.position(view.world(raised));
-        assert!((0..3).all(|k| (back[k] - raised[k]).abs() < 1e-6), "on the globe: {back:?}");
+    fn a_move_holds_the_ground_under_its_point() {
+        let moves = [
+            Move { pan: [120.0, -50.0], ..Move::default() },
+            Move { turn: [35.0, 12.0], ..Move::default() },
+            Move { turn: [0.0, -30.0], ..Move::default() },
+            Move { zoom: 1.5, ..Move::default() },
+            Move { zoom: -1.0, ..Move::default() },
+            Move { pan: [-90.0, 40.0], turn: [-20.0, 8.0], zoom: 0.75 },
+        ];
+        let cases = [
+            (plane(), map([3.0, -2.0], 3.0, 40.0, 10.0), 1e-6),
+            (plane(), map([0.0; 2], 3.0, 2.0, 10.0), 1e-6),
+            (
+                Space::Plane(Plane { y: crate::Vertical::Down, ..Plane::default() }),
+                map([3.0, -2.0], 3.0, 40.0, 10.0),
+                1e-6,
+            ),
+            (flat(), map([-97.0, 31.0], 4.0, 45.0, 15.0), 1e-6),
+            (globe(), map([-97.0, 31.0], 4.0, 20.0, 15.0), 0.5),
+        ];
+        for (space, camera, slack) in cases {
+            let view = project(&space, &camera);
+            let at = [520.0, 260.0];
+            let held = view.position(view.ground(at).expect("the ground"));
+            for by in moves {
+                let moved = camera.moved(&view, at, by, &Limits::NONE);
+                let s = to_screen(&project(&space, &moved), held);
+                let want = [at[0] + by.pan[0], at[1] + by.pan[1]];
+                assert!((s[0] - want[0]).hypot(s[1] - want[1]) < slack, "{space:?} {by:?}: {s:?} for {want:?}");
+            }
+        }
     }
 
+    /// A zoom in over a tilted map draws the ground twice as large each level, whatever it starts
+    /// over: the camera's center never leaves the ground, so no zoom stalls short of it.
     #[test]
-    fn framing_fits_a_tilted_box_and_looks_at_its_middle() {
-        let camera = Camera::Map { center: [0.0; 3], zoom: 0.0, pitch: 58.0, bearing: 30.0 };
-        let (min, max) = ([-4.0, -4.0, 0.0], [4.0, 4.0, 2.4]);
-        let framed = camera.framing(&plane(), min, max, SIZE, AREA, 0.0);
-        let Camera::Map { center, .. } = framed else { panic!("a map camera") };
-        assert_eq!(center, [0.0, 0.0, 1.2], "turns about the box's middle");
-        let view = Projected::new(&plane(), &framed, SIZE, AREA, 0.0);
-        for i in 0..8 {
-            let s = to_screen(&view, [[min, max][i & 1][0], [min, max][(i >> 1) & 1][1], [min, max][i >> 2][2]]);
-            assert!((23.0..=777.0).contains(&s[0]) && (23.0..=577.0).contains(&s[1]), "corner {i}: {s:?}");
+    fn each_level_in_doubles_the_ground_however_far_in() {
+        let space = flat();
+        let mut camera = map([-76.7, 40.2], 5.0, 45.0, 0.0);
+        let spread = |camera: &Camera| {
+            let Camera::Map { center: [x, y], zoom, .. } = *camera else { unreachable!() };
+            let view = project(&space, camera);
+            let step = 50.0 * 360.0 / (256.0 * zoom.exp2());
+            let (a, b) = (to_screen(&view, [x, y, 0.0]), to_screen(&view, [x + step, y, 0.0]));
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        };
+        for level in 0..18 {
+            camera = camera.moved(
+                &project(&space, &camera),
+                [430.0, 280.0],
+                Move { zoom: 1.0, ..Move::default() },
+                &Limits::NONE,
+            );
+            let Camera::Map { zoom, .. } = camera else { unreachable!() };
+            assert!((zoom - 6.0 - f64::from(level)).abs() < 1e-9, "{camera:?}");
+            assert!(
+                (spread(&camera) - 50.0).abs() < 1e-3,
+                "level {zoom}: 50 pixels of ground span {}",
+                spread(&camera)
+            );
         }
     }
 
     #[test]
-    fn panning_turning_and_zooming_keep_the_anchor_in_place() {
-        let camera = Camera::Map { center: [0.0, 0.0, 1.0], zoom: 3.0, pitch: 40.0, bearing: 10.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
-        let anchor = [3.0, -2.0, 1.5];
-        let at = to_screen(&view, anchor);
-        let check = |camera: Camera, want: [f64; 2]| {
-            let after = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
-            let s = to_screen(&after, anchor);
-            assert!((s[0] - want[0]).abs() < 1e-6 && (s[1] - want[1]).abs() < 1e-6, "{s:?} for {want:?}");
+    fn a_drag_toward_the_horizon_or_off_the_globe_moves_the_camera_a_short_way() {
+        let camera = map([0.0; 2], 4.0, 75.0, 0.0);
+        let view = project(&plane(), &camera);
+        // 600 pixels up from near the bottom, across the horizon and into the sky.
+        let by = Move { pan: [0.0, -600.0], ..Move::default() };
+        let Camera::Map { center, .. } = camera.moved(&view, [400.0, 590.0], by, &Limits::NONE) else { panic!() };
+        assert!(center[1] < 0.0 && center[1] > -400.0, "{center:?}");
+        // And back down again, it returns.
+        let up = map(center, 4.0, 75.0, 0.0);
+        let by = Move { pan: [0.0, 600.0], ..Move::default() };
+        let Camera::Map { center, .. } = up.moved(&project(&plane(), &up), [400.0, -10.0], by, &Limits::NONE) else {
+            panic!()
         };
-        let limits = Limits::new(&plane(), Some(SIZE), None, Reach::default());
-        check(camera.panned(&view, anchor, [120.0, -50.0]), [at[0] + 120.0, at[1] - 50.0]);
-        check(camera.turned(&view, anchor, [35.0, 12.0]), at);
-        check(camera.zoomed(&view, anchor, 1.5, &limits), at);
-        check(camera.zoomed(&view, anchor, -2.0, &limits), at);
+        assert!(center[0].abs() < 1e-9 && center[1].abs() < 1e-6, "{center:?}");
+        // A drag from the globe out past its edge turns it until that point reaches where the edge
+        // was, still in view.
+        let camera = map([-97.0, 31.0], 1.0, 0.0, 0.0);
+        let view = project(&globe(), &camera);
+        let edge = (0..1600).map(|i| 400.0 + f64::from(i) * 0.25).find(|&x| view.ground([x, 300.0]).is_none());
+        let edge = edge.expect("the globe's edge");
+        let held = view.position(view.ground([400.0, 300.0]).expect("the globe"));
+        let by = Move { pan: [390.0, 0.0], ..Move::default() };
+        let moved = camera.moved(&view, [400.0, 300.0], by, &Limits::NONE);
+        assert_ne!(moved, camera);
+        let after = project(&globe(), &moved);
+        let s = to_screen(&after, held);
+        assert!((s[0] - edge).abs() < 1.0 && (s[1] - 300.0).abs() < 1.0, "at the globe's edge, {edge}: {s:?}");
+        assert!(after.ground(s).is_some(), "{s:?}");
     }
 
     #[test]
-    fn panning_toward_the_horizon_does_not_jump_far() {
-        let camera = Camera::Map { center: [0.0; 3], zoom: 4.0, pitch: 75.0, bearing: 0.0 };
-        let view = Projected::new(&plane(), &camera, SIZE, AREA, 0.0);
-        let anchor = view.position(view.ground([400.0, 200.0]).expect("ground"));
-        let Camera::Map { center, .. } = camera.panned(&view, anchor, [0.0, -190.0]) else { panic!("a map") };
-        assert!(center[1].abs() < 100.0, "a drag toward the horizon moves the center a short way: {center:?}");
+    fn framing_fits_a_tilted_box_in_the_middle_from_the_ground() {
+        let camera = map([0.0; 2], 0.0, 58.0, 30.0);
+        let (min, max) = ([-4.0, -4.0, 0.0], [4.0, 4.0, 2.4]);
+        let framed = camera.framing(&plane(), min, max, SIZE, AREA, 0.0);
+        let view = project(&plane(), &framed);
+        let corners: Vec<[f64; 2]> = (0..8)
+            .map(|i| to_screen(&view, [[min, max][i & 1][0], [min, max][(i >> 1) & 1][1], [min, max][i >> 2][2]]))
+            .collect();
+        let span = |k: usize| {
+            let at = corners.iter().map(|s| s[k]);
+            (at.clone().fold(f64::INFINITY, f64::min), at.fold(f64::NEG_INFINITY, f64::max))
+        };
+        let ((left, right), (top, bottom)) = (span(0), span(1));
+        assert!((left + right - 800.0).abs() < 0.1 && (top + bottom - 600.0).abs() < 0.1, "in the middle: {corners:?}");
+        assert!(left >= 23.9 && bottom <= 576.1, "inside its padding: {corners:?}");
+        assert!((left - 24.0).abs() < 0.1 || (top - 24.0).abs() < 0.1, "and as large as fits: {corners:?}");
     }
 
     #[test]
     fn earth_positions_round_trip() {
-        for globe in [0.0, 1.0] {
-            let space = Space::Earth(if globe > 0.0 {
-                Earth::default().projection(Projection::Globe)
-            } else {
-                Earth::default()
-            });
-            let camera = Camera::Map { center: [-97.0, 31.0, 0.0], zoom: 4.0, pitch: 0.0, bearing: 0.0 };
-            let view = Projected::new(&space, &camera, SIZE, AREA, globe);
+        for space in [flat(), globe()] {
+            let view = project(&space, &map([-97.0, 31.0], 4.0, 0.0, 0.0));
             let p = [-95.5, 29.75, 0.0];
             let back = view.position(view.world(p));
-            assert!((back[0] - p[0]).abs() < 1e-9 && (back[1] - p[1]).abs() < 1e-9, "globe {globe}: {back:?}");
+            assert!((back[0] - p[0]).abs() < 1e-9 && (back[1] - p[1]).abs() < 1e-9, "{space:?}: {back:?}");
             let s = to_screen(&view, p);
             let ground = view.position(view.ground(s).expect("the ground"));
-            assert!((ground[0] - p[0]).abs() < 1e-6 && (ground[1] - p[1]).abs() < 1e-6, "globe {globe}: {ground:?}");
+            assert!((ground[0] - p[0]).abs() < 1e-6 && (ground[1] - p[1]).abs() < 1e-6, "{space:?}: {ground:?}");
+            let raised = [-95.5, 29.75, 0.4];
+            let back = view.position(view.world(raised));
+            assert!((0..3).all(|k| (back[k] - raised[k]).abs() < 1e-6), "{space:?}, raised: {back:?}");
         }
     }
 
     #[test]
-    fn globe_gestures_keep_the_anchor_under_the_pointer() {
-        let space = Space::Earth(Earth::default().projection(Projection::Globe));
-        let camera = Camera::Map { center: [-97.0, 31.0, 0.0], zoom: 3.0, pitch: 20.0, bearing: 15.0 };
-        let view = Projected::new(&space, &camera, SIZE, AREA, 1.0);
-        let anchor = view.position(view.ground([520.0, 260.0]).expect("the globe"));
-        let at = to_screen(&view, anchor);
-        let check = |moved: Camera, want: [f64; 2]| {
-            let after = Projected::new(&space, &moved, SIZE, AREA, 1.0);
-            let s = to_screen(&after, anchor);
-            assert!((s[0] - want[0]).abs() < 0.5 && (s[1] - want[1]).abs() < 0.5, "{s:?} for {want:?}");
-        };
-        let limits = Limits::new(&space, Some(SIZE), None, Reach::default());
-        check(camera.panned(&view, anchor, [-90.0, 40.0]), [at[0] - 90.0, at[1] + 40.0]);
-        check(camera.zoomed(&view, anchor, 1.25, &limits), at);
-        check(camera.zoomed(&view, anchor, -0.75, &limits), at);
-        check(camera.turned(&view, anchor, [25.0, 10.0]), at);
-    }
-
-    #[test]
     fn longitude_eases_the_short_way_only_on_the_globe() {
-        let a = Camera::Map { center: [170.0, 0.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 350.0 };
-        let b = Camera::Map { center: [-170.0, 0.0, 0.0], zoom: 1.0, pitch: 0.0, bearing: 10.0 };
+        let a = map([170.0, 0.0], 1.0, 0.0, 350.0);
+        let b = map([-170.0, 0.0], 1.0, 0.0, 10.0);
         let Camera::Map { center, bearing, .. } = a.ease(&b, 0.5, &globe()) else { panic!("a map camera") };
         assert!((center[0] - 180.0).abs() < 1e-9);
         assert!((bearing - 360.0).abs() < 1e-9);
@@ -1061,108 +1104,107 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_map_zooms_out_until_the_whole_world_fits() {
-        assert_eq!(
-            Limits::new(&flat(), None, None, Reach::default()).zoom,
-            [-MAX_ZOOM, MAX_ZOOM],
-            "a view without a size"
-        );
-        let limits = Limits::new(&flat(), Some(SIZE), None, Reach::default());
-        // The world is 256 * 2^zoom pixels across. All the way out, it fits the view's 600 pixels
-        // of height, and the center sits on the world's middle.
-        assert!((limits.zoom[0] - (600.0_f64 / 256.0).log2()).abs() < 1e-12, "{:?}", limits.zoom);
-        let out = Camera::Map { center: [170.0, 80.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
-        let fitted = out.within(&limits);
-        let Camera::Map { center, zoom, .. } = fitted else { panic!("a map camera") };
-        assert!((zoom - limits.zoom[0]).abs() < 1e-12, "{fitted:?}");
-        assert!(center[0].abs() < 1e-9 && center[1].abs() < 1e-9, "the world's middle: {fitted:?}");
-        assert_eq!(fitted.within(&limits), fitted, "a camera within limits stays put");
-        // Stopped at its limit, a zoom out moves nothing, wherever it is anchored.
-        let view = Projected::new(&flat(), &fitted, SIZE, AREA, 0.0);
-        let anchor = view.position(view.ground([600.0, 200.0]).expect("the map"));
-        assert_eq!(fitted.zoomed(&view, anchor, -1.0, &limits), fitted);
+    fn the_earth_zooms_out_until_it_spans_a_third_of_the_view() {
+        for space in [flat(), globe()] {
+            let limits_without_size = Limits::new(&space, None, None, Reach::default());
+            assert_eq!(limits_without_size.zoom, [-MAX_ZOOM, MAX_ZOOM], "a view without a size");
+            let limits = Limits::new(&space, Some(SIZE), None, Reach::default());
+            // The world is 256 * 2^zoom pixels across, and the globe 1/π of that.
+            let across = 256.0 * limits.zoom[0].exp2() / if space == globe() { PI } else { 1.0 };
+            assert!((across - 200.0).abs() < 1e-9, "{space:?}: {across}");
+        }
+        assert_eq!(Limits::new(&plane(), Some(SIZE), None, Reach::default()), Limits::NONE, "a plane sets none");
     }
 
     #[test]
-    fn a_flat_map_keeps_the_world_s_edges_outside_the_view() {
+    fn a_flat_map_s_center_stays_on_the_world_and_its_edge_comes_into_view() {
         let limits = Limits::new(&flat(), Some(SIZE), None, Reach::default());
-        let near = Camera::Map { center: [170.0, 80.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
-        let kept = near.within(&limits);
-        assert_eq!(kept.within(&limits), kept, "a camera within limits stays put");
-        let view = Projected::new(&flat(), &kept, SIZE, AREA, 0.0);
-        let [east, _] = to_screen(&view, [180.0, 0.0, 0.0]);
-        let [_, north] = to_screen(&view, [0.0, MAX_LATITUDE, 0.0]);
-        assert!((east - 800.0).abs() < 1e-6 && north.abs() < 1e-6, "the edges meet the view's: {east}, {north}");
-    }
-
-    #[test]
-    fn a_flat_map_pans_up_to_the_antimeridian_without_wrapping() {
-        let camera = Camera::Map { center: [170.0, 0.0, 0.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 };
-        let view = Projected::new(&flat(), &camera, SIZE, AREA, 0.0);
-        let anchor = view.position(view.ground([400.0, 300.0]).expect("the map"));
-        // Dragged 1000 pixels west, 22 degrees at zoom 6, the center runs on past 180° rather than
-        // wrapping to the far side of the world, and the pan limit stops it where the world's east
-        // edge meets the view's.
-        let panned = camera.panned(&view, anchor, [-1000.0, 0.0]);
-        let Camera::Map { center, .. } = panned else { panic!("a map camera") };
-        assert!(center[0] > 180.0, "{center:?}");
-        let limits = Limits::new(&flat(), Some(SIZE), None, Reach::default());
-        let Camera::Map { center, .. } = panned.within(&limits) else { panic!("a map camera") };
-        assert!((center[0] - 180.0 * (1.0 - 800.0 / (256.0 * 64.0))).abs() < 1e-9, "{center:?}");
-    }
-
-    #[test]
-    fn the_globe_zooms_out_until_it_spans_a_third_of_the_view() {
+        let mut camera = map([170.0, 0.0], 6.0, 0.0, 0.0);
+        // Dragged 400 pixels west twenty times over, 8.8 degrees each at zoom 6.
+        for _ in 0..20 {
+            let by = Move { pan: [-400.0, 0.0], ..Move::default() };
+            camera = camera.moved(&project(&flat(), &camera), [400.0, 300.0], by, &limits);
+        }
+        let Camera::Map { center, .. } = camera else { panic!("a map camera") };
+        assert!(center[0] <= 180.0 && center[0] > 179.999, "up to the antimeridian, and no farther: {center:?}");
+        let edge = to_screen(&project(&flat(), &camera), [180.0, 0.0, 0.0]);
+        assert!((edge[0] - 400.0).abs() < 0.1, "the world's edge reaches the middle of the view: {edge:?}");
+        // A globe's longitude wraps instead.
         let limits = Limits::new(&globe(), Some(SIZE), None, Reach::default());
-        // The globe is 256 * 2^zoom / π pixels across.
-        let across = 256.0 * limits.zoom[0].exp2() / PI;
-        assert!((across - 200.0).abs() < 1e-9, "{across}");
-        // Its longitude wraps, so any center is within the limits.
-        let far = Camera::Map { center: [179.0, 60.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
-        assert_eq!(far.within(&limits), far);
+        let camera = map([170.0, 0.0], 6.0, 0.0, 0.0);
+        let by = Move { pan: [-1000.0, 0.0], ..Move::default() };
+        let Camera::Map { center, .. } = camera.moved(&project(&globe(), &camera), [400.0, 300.0], by, &limits) else {
+            panic!("a map camera")
+        };
+        assert!(center[0] < -140.0 && center[0] > -180.0, "past the antimeridian: {center:?}");
     }
 
     #[test]
-    fn fits_narrow_the_limits_as_the_reach_says_and_the_space_bounds_them() {
-        let framed = Bounds { min: [170.0, -5.0, 0.0], max: [179.0, 5.0, 0.0], zoom: [5.0; 2] };
+    fn a_move_slows_into_a_limit_and_never_passes_it() {
+        let range = [0.0, 10.0];
+        assert_eq!(slowed(2.0, 7.0, range, 2.0), 7.0, "free until the margin");
+        assert_eq!(slowed(7.0, 2.0, range, 2.0), 2.0);
+        // One step into the margin and many small ones end at the same place.
+        let once = slowed(7.0, 9.5, range, 2.0);
+        let stepped = (0..25).fold(7.0, |at, _| slowed(at, at + 0.1, range, 2.0));
+        assert!((once - stepped).abs() < 1e-12 && once > 8.0 && once < 9.5, "{once} {stepped}");
+        let far = slowed(7.0, 1e9, range, 2.0);
+        assert!(far > once && far <= 10.0, "{far}");
+        assert_eq!(slowed(far, 3.0, range, 2.0), 3.0, "and back out at once");
+        // Past an end, as after a view changes size, it stays put and comes back freely.
+        assert_eq!(slowed(12.0, 13.0, range, 2.0), 12.0);
+        assert_eq!(slowed(12.0, 11.0, range, 2.0), 11.0);
+        assert_eq!(slowed(-3.0, -4.0, range, 2.0), -3.0);
+        // A zoom slows over its last half level.
+        let limits = Limits::new(&flat(), Some(SIZE), None, Reach::default());
+        assert_eq!(limits.zoomed(10.0, -2.0), 8.0);
+        let out = limits.zoomed(limits.zoom[0] + 0.25, -1.0);
+        assert!(out > limits.zoom[0] && out < limits.zoom[0] + 0.25, "{out}");
+        assert!(limits.zoomed(23.9, 5.0) < MAX_ZOOM);
+    }
+
+    #[test]
+    fn fits_narrow_the_limits_as_the_reach_says() {
+        let framed = Bounds { min: [170.0, -5.0, 0.0], max: [179.0, 5.0, 0.0], zoom: [7.0; 2] };
         let limits = Limits::new(&flat(), Some(SIZE), Some(framed), Reach::default());
-        assert_eq!(limits.zoom, [2.0, MAX_ZOOM], "3 levels out from the framing, and in as far as the space allows");
+        assert_eq!(limits.zoom, [4.0, MAX_ZOOM], "3 levels out from the framing, and in as far as the space allows");
         let close = Reach { zoom_in: Some(8.0), ..Reach::default() };
-        assert_eq!(Limits::new(&flat(), Some(SIZE), Some(framed), close).zoom, [2.0, 13.0]);
+        assert_eq!(Limits::new(&flat(), Some(SIZE), Some(framed), close).zoom, [4.0, 15.0]);
         let free = Limits::new(&flat(), Some(SIZE), Some(framed), Reach::space());
         assert_eq!(free, Limits::new(&flat(), Some(SIZE), None, Reach::default()), "only the space limits it");
-        // The fit lets the center go as far again as the box is wide, past the antimeridian, but
-        // the world's edge stops it first.
-        let east = Camera::Map { center: [200.0, 0.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 };
-        let Camera::Map { center, .. } = east.within(&limits) else { panic!("a map camera") };
-        assert!((center[0] - 180.0 * (1.0 - 800.0 / 1024.0)).abs() < 1e-9, "{center:?}");
+        // The fit lets the center go as far again as the box is tall, but the world ends first.
+        assert_eq!(limits.center, [[160.0, 180.0], [-15.0, 15.0]]);
         // A plane sets no limits, so only the fit limits its camera. At zoom 5 the view spans 25
         // units, so the center may stray half of that from a box only 10 units wide.
         let framed = Bounds { min: [0.0; 3], max: [10.0, 10.0, 0.0], zoom: [5.0; 2] };
-        let far = Camera::Map { center: [100.0, -100.0, 5.0], zoom: -10.0, pitch: 90.0, bearing: 0.0 };
-        let held = far.within(&Limits::new(&plane(), Some(SIZE), Some(framed), Reach::default()));
-        assert_eq!(held, Camera::Map { center: [22.5, -12.5, 0.0], zoom: 2.0, pitch: MAX_PITCH, bearing: 0.0 });
+        let limits = Limits::new(&plane(), Some(SIZE), Some(framed), Reach::default());
+        assert_eq!((limits.zoom, limits.center), ([2.0, MAX_ZOOM], [[-12.5, 22.5]; 2]));
         // A fit of one point still pans half a view from it.
         let point = Bounds { min: [3.0, 4.0, 0.0], max: [3.0, 4.0, 0.0], zoom: [0.0; 2] };
-        let far = Camera::Map { center: [1000.0, 4.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 };
         let limits = Limits::new(&plane(), Some(SIZE), Some(point), Reach::default());
-        let Camera::Map { center, .. } = far.within(&limits) else { panic!("a map camera") };
-        assert_eq!(center, [403.0, 4.0, 0.0]);
+        assert_eq!(limits.center, [[-397.0, 403.0], [-396.0, 404.0]]);
     }
 
     #[test]
-    fn a_fit_frames_a_point_at_its_space_scale() {
-        let area = [0.0, 0.0, SIZE[0], SIZE[1]];
-        let start = Camera::Map { center: [0.0; 3], zoom: 1.5, pitch: 0.0, bearing: 0.0 };
-        let Camera::Map { zoom, center, .. } =
-            start.framing(&flat(), [10.0, 20.0, 0.0], [10.0, 20.0, 0.0], SIZE, area, 0.0)
-        else {
-            panic!("a map camera")
-        };
-        assert_eq!((zoom, center), (16.0, [10.0, 20.0, 0.0]), "one point on the earth frames at street scale");
-        let Camera::Map { zoom, .. } = start.framing(&plane(), [1.0; 3], [1.0; 3], SIZE, area, 0.0) else {
+    fn a_fit_frames_a_point_at_its_space_scale_in_the_middle() {
+        let start = map([0.0; 2], 1.5, 0.0, 0.0);
+        let framed = start.framing(&flat(), [10.0, 20.0, 0.0], [10.0, 20.0, 0.0], SIZE, AREA, 0.0);
+        let Camera::Map { zoom, center, .. } = framed else { panic!("a map camera") };
+        assert!(zoom == 16.0 && near(center, [10.0, 20.0]), "one point on the earth frames at street scale");
+        let Camera::Map { zoom, .. } = start.framing(&plane(), [1.0; 3], [1.0; 3], SIZE, AREA, 0.0) else {
             panic!("a map camera")
         };
         assert_eq!(zoom, 1.5, "a plane has no natural scale, so a point keeps the zoom");
+        // A raised point shows in the middle too, from ground short of it.
+        let tilted = map([0.0; 2], 2.0, 50.0, 0.0);
+        let framed = tilted.framing(&plane(), [5.0, 5.0, 30.0], [5.0, 5.0, 30.0], SIZE, AREA, 0.0);
+        assert!(near(to_screen(&project(&plane(), &framed), [5.0, 5.0, 30.0]), [400.0, 300.0]), "{framed:?}");
+        let Camera::Map { center, .. } = framed else { panic!("a map camera") };
+        assert!(center[0] == 5.0 && center[1] > 5.0, "{center:?}");
+        assert_eq!(
+            map([0.0, 89.0], 30.0, 90.0, 5.0).valid(&flat()),
+            map([0.0, MAX_LATITUDE], MAX_ZOOM, MAX_PITCH, 5.0),
+            "a camera a view can show"
+        );
     }
 }

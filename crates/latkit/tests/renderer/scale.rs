@@ -83,7 +83,7 @@ fn a_million_scene_local_rows_page_in_and_sleep() {
         .field("y", (0..rows).map(|i| f64::from(i / 1000)).collect::<Vec<_>>());
     let scene = Scene::new(plane()).table(buses).draw(Vertices::local("Bus").position(field("x"), field("y")));
     let mut view = View::new(&gpu, scene.clone());
-    view.set_camera(Camera::Map { center: [500., 500., 0.], zoom: 3., pitch: 0., bearing: 0. });
+    view.set_camera(Camera::Map { center: [500., 500.], zoom: 3., pitch: 0., bearing: 0. });
     frame(&gpu, &mut view);
     assert_eq!(errors(&mut view), []);
     let stats = view.stats();
@@ -104,7 +104,7 @@ fn a_paged_table_draws_the_tiles_in_view_and_its_selected_rows() {
         Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
@@ -145,7 +145,7 @@ fn a_paged_table_on_the_globe_draws_its_finest_tiles_close_up() {
         .draw(Vertices::of("grid", "Bus").position(field("lon"), field("lat")).radius(2.0).color(Color::WHITE));
     let mut view = View::new(&gpu, scene);
     // So close that the camera's horizon is nearer than a sixty-fourth of the coarsest tile.
-    view.set_camera(Camera::Map { center: [-74.0, 40.7, 0.0], zoom: 15.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [-74.0, 40.7], zoom: 15.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
@@ -170,7 +170,7 @@ fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
     let data = lattice(columns, rows);
     view.set_sources([&data]).expect("a source");
     let center = SIZE / 2;
-    let camera = |x: f64| Camera::Map { center: [x, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
+    let camera = |x: f64| Camera::Map { center: [x, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
     let mut whole = 0;
     for step in 0..6 {
         view.set_camera(camera(100.0 + 60.0 * f64::from(step)));
@@ -238,7 +238,7 @@ fn a_paged_table_reads_each_rows_own_samples_and_packs_nothing_as_the_coordinate
             .color(when(field("w").gt(0.5)).then(red).otherwise(blue)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let center = SIZE / 2;
     let mut before = gpu.work();
@@ -268,7 +268,7 @@ fn appending_to_a_paged_table_never_thins_it() {
         Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     assert!(view.complete(), "complete, drawing from its pyramid");
@@ -327,7 +327,7 @@ fn a_change_to_one_rows_color_moves_no_row() {
                 .color(field("v").colormap(latkit::Colormap::GRAYS).domain(0.0..=1.0)),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [10.0, 10.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [10.0, 10.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     assert_eq!(errors(&mut view), []);
@@ -355,13 +355,13 @@ fn a_frame_waiting_for_pages_packs_nothing_again() {
             .color(field("x").colormap(latkit::Colormap::GRAYS)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([lattice(600, 500)]).expect("a source");
     frame(&gpu, &mut view);
     assert_eq!(errors(&mut view), []);
     // Pages upload a few at a time, so the area the camera moves to waits for them.
     gpu.set_budget(Budget { upload_per_frame: Some(16 << 10), ..budget });
-    view.set_camera(Camera::Map { center: [80.0, 60.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [80.0, 60.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     let before = gpu.work();
     common::step(&gpu, &mut view);
     let packed = (gpu.work() - before).packed;
@@ -403,7 +403,7 @@ fn a_fitted_domain_covers_every_row_of_a_paged_table() {
             .color(field("v").colormap(latkit::Colormap::GRAYS)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
@@ -440,7 +440,7 @@ fn a_join_into_a_paged_table_reads_every_row() {
                 .color(field("v").from_table("grid", "Bus").colormap(latkit::Colormap::GRAYS).domain(0.0..=1.0)),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
@@ -466,7 +466,7 @@ fn a_row_written_in_another_table_evaluates_the_slots_of_a_paged_table_reading_i
         let color = load.colormap(latkit::Colormap::GRAYS).domain(0.0..=1.0);
         let buses = Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(1.5).color(color);
         let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(buses));
-        view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).expect("a source");
         common::settle(&gpu, &mut view);
         assert!(view.stats().drawn < view.stats().rows / 4, "the buses are paged");
@@ -487,7 +487,7 @@ fn a_row_written_in_another_table_evaluates_the_slots_of_a_paged_table_reading_i
 #[test]
 fn pages_made_resident_mid_ease_enter_as_the_rest_keep_easing() {
     let gpu = gpu();
-    let camera = |zoom: f64| Camera::Map { center: [300.0, 250.0, 0.0], zoom, pitch: 0.0, bearing: 0.0 };
+    let camera = |zoom: f64| Camera::Map { center: [300.0, 250.0], zoom, pitch: 0.0, bearing: 0.0 };
     let view = |zoom: f64| {
         let scene = Scene::new(plane()).theme(plain_theme()).draw(
             Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
@@ -529,7 +529,7 @@ fn paged_areas_fill_the_drawn_pages_as_the_camera_moves() {
         .ease(std::time::Duration::ZERO)
         .draw(Areas::of("map", "Cell").color(Color::rgb(1.0, 0.0, 0.0)));
     let mut view = View::new(&gpu, scene);
-    let camera = |x: f64, y: f64| Camera::Map { center: [x, y, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
+    let camera = |x: f64, y: f64| Camera::Map { center: [x, y], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
     view.set_sources([&data]).expect("a source");
     for (x, y) in [(300.25, 250.25), (80.25, 60.25)] {
         view.set_camera(camera(x, y));
@@ -555,7 +555,7 @@ fn selected_rows_off_screen_pack_into_kept_row_pages() {
         Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
     );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([lattice(600, 500)]).expect("a source");
     frame(&gpu, &mut view);
     let (drawn, before) = (view.stats().drawn, gpu.work());
@@ -583,7 +583,7 @@ fn a_kept_edge_draws_between_its_endpoints() {
             Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(1.0).color(Color::rgb(1.0, 1.0, 1.0)),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.5, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.5, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([lattice(600, 500)]).expect("a source");
     let center = SIZE / 2;
     let green = |p: [u8; 4]| p[1] > 150 && p[0] < 100 && p[2] < 100;
@@ -621,7 +621,7 @@ fn placeholder_lanes_of_a_paged_table_read_missing_past_its_rows() {
             Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(2.0).color(Color::rgb(1.0, 1.0, 1.0)),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.0, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&pair]).expect("a source");
     frame(&gpu, &mut view);
     // A grid too large to draw whole replaces it. Its lanes take a job, and until the job finishes
@@ -724,7 +724,7 @@ fn paged_edges_draw_with_their_endpoints() {
             Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(1.0).color(Color::rgb(0.0, 0.0, 1.0)),
         );
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [300.0, 250.5, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [300.0, 250.5], zoom: 3.0, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert_eq!(errors(&mut view), []);
@@ -876,7 +876,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
         );
     let mut view = View::new(&gpu, scene);
     // Rows are eight pixels apart, and the center pixel row lies between two of them.
-    let near = Camera::Map { center: [250.0, 250.5, 0.0], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
+    let near = Camera::Map { center: [250.0, 250.5], zoom: 3.0, pitch: 0.0, bearing: 0.0 };
     view.set_camera(near);
     view.set_sources([&data]).expect("a source");
     let level = |pixels: &[[u8; 4]], when: &str| {
@@ -894,7 +894,7 @@ fn edges_ending_far_apart_draw_between_their_ends() {
     // Zoomed out, the drawn edges end at more kept rows, so the end table grows, and so does the
     // program buffer that holds it. Back at the first camera, every edge still resolves its
     // endpoints.
-    view.set_camera(Camera::Map { center: [250.0, 250.5, 0.0], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [250.0, 250.5], zoom: 1.0, pitch: 0.0, bearing: 0.0 });
     frame(&gpu, &mut view);
     view.set_camera(near);
     let pixels = frame(&gpu, &mut view).pixels();

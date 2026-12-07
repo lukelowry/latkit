@@ -36,6 +36,7 @@ use std::sync::{Arc, OnceLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::drawing::{Drawing, Holds};
+use super::trace_fit::{FitPoints, FitRead};
 use crate::data::{
     Column, Field, Inverse, Log, Page, PageId, Reference, Run, Runs, Samples, Values, Version, bucket_frames, detail,
     sides,
@@ -460,6 +461,8 @@ struct ColumnTable {
     lineage: u64,
     /// The least and greatest value a traced column draws, `NO_EXTENT` if it draws none.
     values: [f32; 2],
+    /// CPU cursors in logical point order, only for traces with row-dependent bounds or fills.
+    fit_reads: Vec<FitPoints>,
     /// The most points a geometry column's paths take.
     points: u32,
     /// For a column whose rows each read their own page, the page each page of rows reads. `None`
@@ -983,6 +986,7 @@ impl<'a> Source<'a> {
 /// sets, which say what coordinate a tiled dataset shows meanwhile, the trace window, and the
 /// order of each paged table in the mark's dataset.
 pub(crate) struct Inputs<'a> {
+    pub(super) fit_rows: bool,
     pub(crate) all: &'a [Snapshot],
     pub(crate) at: f64,
     pub(crate) tiles: &'a crate::tiles::TileSets,
@@ -1096,6 +1100,7 @@ impl Tables {
                     // been written over. A staged table's pages were never drawn.
                     let drawn = self.current.get(i).filter(|t| !reshape && !reshaped && paged == 0 && t.rewritable());
                     let mut builder = Builder::new(gpu, drawn.and_then(|t| t.pages.as_deref()));
+                    builder.fit_rows = inputs.fit_rows;
                     builder.previous =
                         self.current.get(i).filter(|t| !reshape && !reshaped && t.held == paged && t.plan.is_some());
                     let mut descriptor = builder.column(column, source, rows, inputs);
@@ -1262,6 +1267,12 @@ impl Tables {
     pub(crate) fn traced_values(&self) -> Option<[f32; 2]> {
         let traced = self.current.iter().filter(|t| t.plan.is_some());
         traced.map(|t| t.values).reduce(crate::data::widen)
+    }
+
+    pub(super) fn fit_reads(&self, trace: u32) -> Option<(&[FitPoints], usize, usize)> {
+        let table = self.current.get(trace as usize)?;
+        let points = table.plan.as_ref()?.points as usize;
+        Some((&table.fit_reads, points, table.words[3] as usize))
     }
 
     /// The records of the second traced column, the field a line fills to, and where their ring
@@ -1698,6 +1709,8 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
 
 /// Builds one column's table, requesting each page it reads.
 struct Builder<'g> {
+    fit_rows: bool,
+    fit_reads: Vec<FitPoints>,
     /// The table this column had, which a trace grown in place builds on.
     previous: Option<&'g ColumnTable>,
     layout: u64,
@@ -1726,6 +1739,8 @@ struct Builder<'g> {
 impl<'g> Builder<'g> {
     fn new(gpu: &'g mut Inner, drawn: Option<&'g [Option<PageId>]>) -> Builder<'g> {
         Builder {
+            fit_rows: false,
+            fit_reads: Vec::new(),
             previous: None,
             layout: 0,
             suffix: None,
@@ -1748,6 +1763,8 @@ impl<'g> Builder<'g> {
 
     fn finish(self, stamp: Stamp, held: u64, descriptor: [u32; WORDS]) -> ColumnTable {
         let Builder {
+            fit_rows: _,
+            fit_reads,
             previous: _,
             layout,
             suffix,
@@ -1767,6 +1784,7 @@ impl<'g> Builder<'g> {
             gpu: _,
         } = self;
         ColumnTable {
+            fit_reads,
             layout,
             suffix,
             stamp,
@@ -2228,9 +2246,11 @@ impl<'g> Builder<'g> {
         d[wgsl::COLUMN_FLAGS as usize] |= wgsl::SAMPLED;
         self.layout = stamp_of((axis.layout(), blocks.iter().map(|(s, b)| (s.layout(), *b)).collect::<Vec<_>>()));
         let window = TraceWindow::new(axis, window);
-        let before = self
-            .previous
-            .filter(|old| old.layout == self.layout && matches!(&old.stamp, Stamp::Trace(_, w) if window.extends(w)));
+        let before = self.previous.filter(|old| {
+            old.layout == self.layout
+                && (!self.fit_rows || old.fit_reads.len() == blocks.len())
+                && matches!(&old.stamp, Stamp::Trace(_, w) if window.extends(w))
+        });
         let plan = trace_plan(axis, &window, blocks, before.and_then(|t| t.plan.as_deref()));
         let points = plan.points as usize;
         let prior = before.and_then(|old| old.trace_prefix(&plan, blocks.len()).map(|kept| (old, kept)));
@@ -2246,6 +2266,11 @@ impl<'g> Builder<'g> {
         ]);
         self.words.resize(4 + 4 * stride * blocks.len(), wgsl::NONE);
         let mapped: Vec<_> = (first as u32..plan.points).map(|p| plan.point(p)).collect();
+        let mut reads: Vec<Vec<Option<FitRead>>> = if self.fit_rows {
+            (0..blocks.len()).map(|_| vec![None; points - first]).collect()
+        } else {
+            Vec::new()
+        };
         let mut across = vec![f64::NAN; points - first];
         self.values = prior.map_or(crate::data::NO_EXTENT, |(old, _)| old.values);
         for (i, drawn) in plan.runs.iter().enumerate() {
@@ -2273,7 +2298,10 @@ impl<'g> Builder<'g> {
             }
             let stored = sides(run.level);
             for (b, (samples, block)) in blocks.iter().enumerate() {
-                self.values = crate::data::widen(self.values, samples.extent(*block, run.level, run.entries.clone()));
+                if !self.fit_rows {
+                    let extent = samples.extent(*block, run.level, run.entries.clone());
+                    self.values = crate::data::widen(self.values, extent);
+                }
                 for side in 0..stored {
                     let pages = samples.pages(*block, run.level, side, run.entries.clone());
                     let sources: Vec<_> = pages
@@ -2310,14 +2338,23 @@ impl<'g> Builder<'g> {
                             page.per | count << wgsl::TRACE_COUNT | greatest,
                         ]);
                         let offset = ((entry - page.first) * u64::from(page.per)) as u32;
+                        if let Some(block) = reads.get_mut(b) {
+                            block[point - first] = Some(FitRead::new(page.clone(), offset, count, p.side == 1));
+                        }
                         self.cursors.push((at + 2, sources[page_index], offset));
                     }
                 }
             }
         }
-        // The least and greatest value it draws, which a plot fits its value range to without
-        // measuring on the GPU (see `View::measuring`).
         self.plan = Some(Arc::new(plan));
+        self.fit_reads = reads
+            .into_iter()
+            .enumerate()
+            .map(|(b, suffix)| {
+                let log = prior.map(|(old, _)| old.fit_reads[b].clone()).unwrap_or_default();
+                log.with_suffix(first, &suffix)
+            })
+            .collect();
         self.across = prior.map_or_else(Log::default, |(old, _)| old.across.clone()).with_suffix(first, &across);
         let read: Vec<u64> = blocks.iter().map(|(samples, _)| samples.lineage()).collect();
         self.lineage = crate::stamp::stamp_of((axis.lineage(), read));

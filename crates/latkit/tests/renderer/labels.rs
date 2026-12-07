@@ -102,7 +102,7 @@ fn panning_reclaims_labels_for_rows_entering_the_view() {
     let first = at(&frame(&gpu, &mut view).pixels(), c + 12, c);
     assert!(first[0] > 200 && first[2] < 60, "the initial row's label: {first:?}");
     let latkit::Camera::Map { zoom, pitch, bearing, .. } = camera() else { unreachable!() };
-    view.set_camera(latkit::Camera::Map { center: [500.0, 0.0, 0.0], zoom, pitch, bearing });
+    view.set_camera(latkit::Camera::Map { center: [500.0, 0.0], zoom, pitch, bearing });
     let entered = at(&frame(&gpu, &mut view).pixels(), c + 12, c);
     assert!(entered[2] > 200 && entered[0] < 60, "the entering row's label: {entered:?}");
     view.set_camera(camera());
@@ -207,7 +207,7 @@ fn dense_label_draws_keep_the_same_winners_as_a_small_scene() {
     assert_eq!(errors(&mut dense), Vec::new());
     // Moving the camera changes the first winning cells, including labels clipped by the edge.
     let latkit::Camera::Map { zoom, pitch, bearing, .. } = camera() else { unreachable!() };
-    for center in [[-30.0, 0.0, 0.0], [20.0, 0.0, 0.0]] {
+    for center in [[-30.0, 0.0], [20.0, 0.0]] {
         let moved = latkit::Camera::Map { center, zoom, pitch, bearing };
         sparse.set_camera(moved);
         dense.set_camera(moved);

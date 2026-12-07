@@ -218,8 +218,10 @@ impl Sight<'_> {
         if globe {
             return boxes(w - grow_x, e + grow_x, s - grow_y, n + grow_y);
         }
-        // A flat map is one world: the region ends at its edges rather than wrapping.
-        vec![[(w - grow_x).max(-180.0), (s - grow_y).max(-90.0), (e + grow_x).min(180.0), (n + grow_y).min(90.0)]]
+        // A flat map is one world: the region ends at its edges rather than wrapping, where the
+        // view shows past them too.
+        let (lon, lat) = (|x: f64| x.clamp(-180.0, 180.0), |y: f64| y.clamp(-90.0, 90.0));
+        vec![[lon(w - grow_x), lat(s - grow_y), lon(e + grow_x), lat(n + grow_y)]]
     }
 
     /// The cap of the globe the camera can see, out to its horizon.
@@ -323,7 +325,7 @@ mod tests {
         let center = [-74.0, 40.7];
         // Past zoom 12 the camera's horizon is nearer than a sixty-fourth of the root tile.
         for zoom in [3.0, 8.0, 13.0, 18.0, 22.0] {
-            let camera = crate::Camera::Map { center: [center[0], center[1], 0.0], zoom, pitch: 0.0, bearing: 0.0 };
+            let camera = crate::Camera::Map { center: [center[0], center[1]], zoom, pitch: 0.0, bearing: 0.0 };
             let projected = Projected::new(&globe, &camera, size, [0.0, 0.0, size[0], size[1]], 1.0);
             let sight = Sight { projected: &projected, size, earth: true };
             let [u, v] = Domain::Earth.unit(center);
@@ -348,7 +350,7 @@ mod tests {
         let [u, v] = Domain::Earth.unit(center);
         let key = TileKey { z: 12, x: (u * 4096.0) as u32, y: (v * 4096.0) as u32 };
         let measured = |pitch: f64| {
-            let camera = crate::Camera::Map { center: [center[0], center[1], 0.0], zoom: 8.0, pitch, bearing: 0.0 };
+            let camera = crate::Camera::Map { center: [center[0], center[1]], zoom: 8.0, pitch, bearing: 0.0 };
             let projected = Projected::new(&map, &camera, size, [0.0, 0.0, size[0], size[1]], 0.0);
             let sight = Sight { projected: &projected, size, earth: true };
             sight.measure(&sight.focus(), &Domain::Earth, key).0
@@ -371,7 +373,7 @@ mod tests {
         // Seen from above, and tilted to show the horizon, which grows the region several times
         // over: on a globe that region would wrap past 180° onto the tiles across it.
         for pitch in [0.0, 75.0] {
-            let camera = crate::Camera::Map { center: [179.0, 0.0, 0.0], zoom: 10.0, pitch, bearing: 0.0 };
+            let camera = crate::Camera::Map { center: [179.0, 0.0], zoom: 10.0, pitch, bearing: 0.0 };
             let projected = Projected::new(&map, &camera, size, [0.0, 0.0, size[0], size[1]], 0.0);
             let sight = Sight { projected: &projected, size, earth: true };
             let region = sight.region();

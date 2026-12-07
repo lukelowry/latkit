@@ -29,6 +29,7 @@ mod state;
 mod still;
 mod sync;
 mod timer;
+mod trace_fit;
 mod transition;
 mod uniforms;
 mod variants;
@@ -644,8 +645,7 @@ impl View {
             self.plot_y = None;
         }
         // Fit bounds and running motion refer to the old space's positions, so they do not carry
-        // over to another kind of space. The next frame places the camera within the new space's
-        // zoom and pan limits.
+        // over to another kind of space.
         if kind_changed {
             self.rig.bounds = None;
             self.rig.hold();
@@ -889,6 +889,7 @@ impl View {
                 }
                 shown.tables.release(inner);
                 shown.compiled = None;
+                shown.trace_fit = None;
                 shown.rows = 0;
                 shown.exits = 0;
                 shown.holding = None;
@@ -898,6 +899,7 @@ impl View {
         for shown in self.incoming.iter_mut().flat_map(|incoming| incoming.fresh.iter_mut().flatten()) {
             if shown.compiled.as_ref().is_some_and(|c| c.schemas.iter().any(|(n, _)| n == name)) {
                 shown.compiled = None;
+                shown.trace_fit = None;
             }
         }
     }
@@ -928,13 +930,9 @@ impl View {
     /// applied. Like every setter, it emits no event. Ignored unless `camera`
     /// [fits](Camera::fits) the scene's space.
     ///
-    /// Every camera move stays within the camera's zoom and pan limits. On the earth, the limits
-    /// are those [`Earth`](crate::Earth) describes, for the part of the view inside the
-    /// [`insets`](View::insets). After the first fit of any kind, the camera zooms at most 3 levels
-    /// out and 8 in from the fits, and its center stays within one box size of the box they framed,
-    /// or half a view at the widest fit's zoom for a smaller box. The view learns its size from its
-    /// first frame. When its size, insets, or space change, the next frame moves the camera back
-    /// within the limits and emits a [`Camera`](Event::Camera) event.
+    /// The camera goes where it is told. The zoom and pan limits of the scene's
+    /// [`reach`](crate::Controls::reach) bind only gestures, which slow into them, and a camera
+    /// they do not hold stays where it is until a gesture moves it.
     ///
     /// Given the camera already placed, while no flight or fit moves it, it changes nothing: a plot
     /// camera that fits its values keeps fitting them as before.
@@ -996,9 +994,8 @@ impl View {
     }
 
     /// Eases to `camera` on the view's clock, over `seconds`, or over twice the scene's ease when
-    /// `None`, replacing a fit not yet applied. The target stays within the zoom and pan limits
-    /// [`set_camera`](View::set_camera) describes. Ignored unless `camera` [fits](Camera::fits) the
-    /// scene's space.
+    /// `None`, replacing a fit not yet applied. Like [`set_camera`](View::set_camera), it goes
+    /// where it is told. Ignored unless `camera` [fits](Camera::fits) the scene's space.
     pub fn fly(&mut self, camera: Camera, seconds: Option<Duration>) {
         if camera.fits(&self.scene.space) {
             self.cancel_fit();
@@ -1010,7 +1007,7 @@ impl View {
     fn fly_to(&mut self, camera: Camera, seconds: Option<Duration>) {
         let least = Duration::from_millis(1);
         let seconds = seconds.unwrap_or_else(|| self.ease().max(least) * 2).max(least).as_secs_f64();
-        let to = camera.within(&self.limits());
+        let to = camera.valid(&self.scene.space);
         self.rig.fly(self.camera, to, self.clock.now(), seconds);
         self.placed = true;
         self.wake();

@@ -435,11 +435,9 @@ const LIT: u32 = 27u;
 // markers keep at any zoom.
 const EXTENT_WORDS: u32 = 8u;
 
-// A hover returns the same hit record as a pick, then the nearest depth and the mark
-// (NONE for no hit). A locate query reuses the final four words.
-const PROBE_UNDER: u32 = 8u;
-// Where a located row lies on screen, and whether it shows. Query results follow the probe's
-// `PROBE_WORDS` words.
+// A hover returns the same hit record as a pick, then four words that end with the mark (NONE
+// for no hit). A locate query writes the three before it: where a located row lies on screen, and
+// whether it shows. Query results follow the probe's `PROBE_WORDS` words.
 const PROBE_LOCATE_X: u32 = 8u;
 const PROBE_LOCATE_Y: u32 = 9u;
 const PROBE_LOCATED: u32 = 10u;

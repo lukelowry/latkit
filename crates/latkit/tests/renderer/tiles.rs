@@ -330,7 +330,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     let scene = Scene::new(earth)
         .draw(Areas::of("base", "water").color(Color::hex("#ff0000").expect("hex")))
         .theme(plain_theme());
-    let camera = Camera::Map { center: [0.0, 0.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 };
+    let camera = Camera::Map { center: [0.0, 0.0], zoom: 2.0, pitch: 0.0, bearing: 0.0 };
     let tiles = Tiles::new("base", "tiles/{z}/{x}/{y}.pbf");
     let mut view = View::new(&gpu, scene.clone());
     view.set_camera(camera);
@@ -360,7 +360,7 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     // Zooming in needs finer tiles, which replace their ancestors in the frame where the last of
     // them arrives. The ancestors' rows stay in the dataset, not drawn, until they outnumber the
     // rows drawn.
-    view.set_camera(Camera::Map { center: [10.0, 10.0, 0.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [10.0, 10.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
     let mut loading = false;
     for _ in 0..SETTLE {
         step(&gpu, &mut view);
@@ -402,7 +402,7 @@ fn tiles_arrive_shaped_by_the_jobs_that_decode_them() {
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
     let scene = Scene::new(earth).draw(Areas::of("base", "water")).theme(plain_theme());
     let mut view = View::new(&gpu, scene);
-    let camera = |zoom| Camera::Map { center: [10.0, 10.0, 0.0], zoom, pitch: 0.0, bearing: 0.0 };
+    let camera = |zoom| Camera::Map { center: [10.0, 10.0], zoom, pitch: 0.0, bearing: 0.0 };
     view.set_camera(camera(2.0));
     view.set_sources([&Tiles::new("base", "tiles/{z}/{x}/{y}.pbf")]).expect("a source");
     frame(&gpu, &mut view);
@@ -812,7 +812,7 @@ fn geojson_draws_as_lines_and_vertices_on_the_globe() {
         .draw(Vertices::of("map", "points").radius(6.0).color(red))
         .theme(plain_theme());
     let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Map { center: [0.0, 0.0, 0.0], zoom: 0.5, pitch: 0.0, bearing: 0.0 });
+    view.set_camera(Camera::Map { center: [0.0, 0.0], zoom: 0.5, pitch: 0.0, bearing: 0.0 });
     view.set_sources([&data]).expect("a source");
     let pixels = frame(&gpu, &mut view).pixels();
     assert!(at(&pixels, C, C)[0] > 150, "the long line bends over the globe through its middle");

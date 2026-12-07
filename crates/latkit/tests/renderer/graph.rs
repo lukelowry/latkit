@@ -48,7 +48,7 @@ fn edges_joining_the_same_vertices_run_side_by_side_a_step_apart_at_any_zoom() {
     // A step is the width plus the gap, 5 pixels, so the two edges run 2.5 pixels either side of
     // the middle, whatever the zoom.
     for zoom in [0.0, 1.0] {
-        view.set_camera(latkit::Camera::Map { center: [0.0; 3], zoom, pitch: 0.0, bearing: 0.0 });
+        view.set_camera(latkit::Camera::Map { center: [0.0; 2], zoom, pitch: 0.0, bearing: 0.0 });
         let pixels = frame(&gpu, &mut view).pixels();
         assert!(lit(at(&pixels, C, C - 3)) && lit(at(&pixels, C, C + 2)), "two lanes at zoom {zoom}");
         assert!(!lit(at(&pixels, C, C)) && !lit(at(&pixels, C, C - 1)), "apart at zoom {zoom}");
@@ -118,7 +118,7 @@ fn comets_keep_their_spacing_on_screen_along_every_path() {
         // with their rows.
         for (zoom, pitch) in [(8.0, 0.0), (7.5, 0.0), (8.0, 40.0)] {
             let zoom = zoom - less;
-            let center = [0.3, 60.04 * stretch, 0.0];
+            let center = [0.3, 60.04 * stretch];
             view.set_camera(latkit::Camera::Map { center, zoom, pitch, bearing: 0.0 });
             let apart = common::rest(&gpu, &mut view).pixels();
             view.set_at(zoom + pitch);

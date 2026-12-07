@@ -284,11 +284,10 @@ export class View extends Handle {
    * which then frames at them. Use {@link View.fly} to ease. A camera of the wrong kind for the
    * space, such as a plot camera on a map, is ignored.
    *
-   * Camera moves stay within the camera's zoom and pan limits. On the earth, the space sets the
-   * limits inside the insets, as `Earth` describes. A fit narrows them as far as the scene's
-   * `controls.reach` says: unless it says otherwise, to 3 zoom levels out from the box the fit
-   * framed, with the center near that box. When a resize, new insets, or a new space moves the
-   * camera back within its limits, a `camera` event reports it.
+   * The camera goes where it is set. Its zoom and pan limits bind only gestures, which slow into
+   * them. On the earth, the space sets the limits inside the insets, as `Earth` describes. A fit
+   * narrows them as far as the scene's `controls.reach` says: unless it says otherwise, to 3 zoom
+   * levels out from the box the fit framed, with the center near that box.
    */
   get camera(): Camera {
     return JSON.parse(view(this).camera) as Camera;
@@ -436,8 +435,8 @@ export class View extends Handle {
   /**
    * Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
    * replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
-   * moves at once. The camera stays within its limits, as {@link View.camera} describes. A camera
-   * of the wrong kind for the space is ignored.
+   * moves at once. Like {@link View.camera}, it goes where it is told. A camera of the wrong kind
+   * for the space is ignored.
    */
   fly(camera: Partial<Camera>, seconds?: number): void {
     view(this).fly(JSON.stringify(camera), seconds);
