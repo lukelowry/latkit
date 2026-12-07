@@ -1,11 +1,11 @@
 {
   "data": "base.latk",
-  "chunk": 256,
   "url": "{field}/{level}/{index}.latk",
   "frames": [
     {
       "table": "Signal",
       "field": "value",
+      "chunk": 256,
       "levels": 4,
       "frames": [
         0,

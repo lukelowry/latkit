@@ -208,11 +208,11 @@ pub struct FocusTheme {
     pub grow: f32,
 }
 
-/// How comets along edges and lines look. A comet has a round head, brightest at its middle, and a
-/// tail that thins and fades. On a stroke its color contrasts with less than 3:1, a comet takes a
-/// thin rim of the background color ahead of its head, which parts it from the line. Comets pass
-/// under a stroke's markers. While the camera moves, comets fade out and hold still, and they come
-/// back once it rests.
+/// How comets along edges and lines look. A comet has a round head and a tail of the same width
+/// that fades. Its edge lies half a pixel outside its stroke's, so it shows on a stroke of its own
+/// color. A mark's [`Flow`](crate::Flow) gives each row's comets their own width and length. Comets
+/// pass under a stroke's markers. While the camera moves, comets fade out and hold still, and they
+/// come back once it rests.
 ///
 /// `spacing` and `length` must use the same unit, and each row's `flow` speed is in that unit too.
 /// In position units (degrees on the earth), comets scale with the zoom and stay in place along
@@ -228,8 +228,8 @@ pub struct FlowTheme {
     pub spacing: Length,
     /// The length of a comet's tail behind its head.
     pub length: Length,
-    /// The width of a comet's head: a number in CSS pixels, or `{ units }` in position units. A
-    /// head is never narrower than its stroke.
+    /// The width of a comet: a number in CSS pixels, or `{ units }` in position units. A comet is
+    /// never narrower than its stroke.
     pub width: Length,
 }
 

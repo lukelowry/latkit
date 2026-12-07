@@ -52,41 +52,29 @@ async function framesFrom(writer, patch) {
   }
 }
 
-test('field subscriptions preserve the global cursor and reopen with different coverage at a checkpoint', async (t) => {
+test('fields join a recording as they are appended, and a listener that adds one takes its head', async (t) => {
   const files = new Map();
   const write = async (path, bytes) => {
     files.set(path, bytes);
   };
   const store = { put: write, publish: write, read: async (path) => files.get(path) };
   const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 2 }).toBytes();
-  const fields = [
-    ['Bus', 'v'],
-    ['Bus', 'p'],
-  ];
-  const writer = await TileWriter.create(base, { store, fields, recording: 'selected', chunk: 8 });
+  const writer = await TileWriter.create(base, { store, recording: 'joined', chunk: 8 });
   t.after(() => writer.destroy());
-  async function open(i) {
-    const reader = await Tiles.live('grid', 'live.json', {
-      fields: [fields[i]],
-      fetch: store.read,
-    });
+  async function open() {
+    const reader = await Tiles.live('grid', 'live.json', { fetch: store.read });
     t.after(() => reader.destroy());
     return reader;
   }
-  const volts = await open(0);
-  const power = await open(1);
+  // One feed of every field, and one of the fields its listener names.
+  const [every, named] = [await open(), await open()];
   const received = [[], []];
-  const listen = (i) =>
-    writer.on(
-      'update',
-      (event) => {
-        if (event.kind === 'frames')
-          received[i].push(structuredClone(event, { transfer: [event.bytes.buffer] }));
-      },
-      { fields: [fields[i]] },
-    );
-  const stop = listen(0);
-  listen(1);
+  const listeners = received.map((frames) => (event) => {
+    if (event.kind === 'frames')
+      frames.push(structuredClone(event, { transfer: [event.bytes.buffer] }));
+  });
+  writer.on('update', listeners[0]);
+  writer.on('update', listeners[1], { fields: [['Bus', 'v']] });
   const append = (field, start, count) =>
     writer.append(
       new Patch().append(
@@ -95,32 +83,56 @@ test('field subscriptions preserve the global cursor and reopen with different c
         { [field]: new Float32Array(count * 2).fill(start + 1) },
       ),
     );
+  assert.deepEqual(writer.fields, []);
   await append('v', 0, 16);
-  assert.ok(received[0][0].bytes.length > received[1][0].bytes.length);
-  await assert.rejects(power.apply(received[0][0]), { code: 'invalid' });
-  await volts.apply(received[0][0]);
-  await power.apply(received[1][0]);
-  stop();
-  await writer.checkpoint();
-  const switched = await open(1);
-  assert.deepEqual(switched.cursor, power.cursor);
   await append('p', 0, 9);
+  assert.deepEqual(writer.fields, [
+    ['Bus', 'v'],
+    ['Bus', 'p'],
+  ]);
+  assert.ok(received[0][1].bytes.length > received[1][1].bytes.length, 'p goes to one feed');
+  for (const [i, reader] of [every, named].entries())
+    for (const event of received[i]) await reader.apply(event);
+  // A reader that opens a checkpoint holds every field, and keeps those its feed carries.
+  await writer.checkpoint();
+  const late = await open();
+  assert.deepEqual(late.cursor, named.cursor);
+  writer.on('update', listeners[1], {
+    fields: [
+      ['Bus', 'v'],
+      ['Bus', 'p'],
+    ],
+  });
   await append('v', 16, 3);
+  await assert.rejects(
+    named.apply(received[0][2]),
+    { code: 'invalid' },
+    'entries of a field the reader does not hold',
+  );
   const final = await writer.finish();
-  for (const reader of [power, switched]) {
+  await late.apply(final);
+  for (const [reader, i] of [
+    [every, 0],
+    [named, 1],
+    [late, 1],
+  ]) {
+    await reader.apply(received[i][2]);
     await reader.apply(final);
-    for (const event of received[1].slice(1)) await reader.apply(event);
     assert.deepEqual(reader.cursor, writer.cursor);
   }
-  const archived = JSON.parse(new TextDecoder().decode(files.get('frames.json')));
+  const text = (path) => JSON.parse(new TextDecoder().decode(files.get(path)));
   assert.deepEqual(
-    archived.frames.map((field) => field.index.domain),
+    text('frames.json').frames.map((field) => [field.field, field.chunk, field.index.domain]),
     [
-      [1, 17],
-      [1, 1],
+      ['v', 8, [1, 17]],
+      ['p', 8, [1, 1]],
     ],
   );
-  assert.deepEqual((await open(1)).cursor, writer.cursor);
+  assert.deepEqual(text('live.json').fields, [
+    { table: 'Bus', field: 'v', chunk: 8 },
+    { table: 'Bus', field: 'p', chunk: 8 },
+  ]);
+  assert.deepEqual((await open()).cursor, writer.cursor);
 });
 
 test(
@@ -151,7 +163,6 @@ test(
             put,
             publish: async () => {},
           },
-          fields: [['Bus', 'v']],
           chunk: 8,
         });
       }),
@@ -216,7 +227,6 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   const base = new Data('grid').axis('time', 's').replace('Bus', { count: 2 });
   let writer = await TileWriter.create(base, {
     recording: 'run',
-    fields: [['Bus', 'v']],
     chunk: 8,
     store,
   });
@@ -250,7 +260,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   reused.set(original);
   const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR03');
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR04');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -336,7 +346,6 @@ test('destroying a writer rejects a source opening its finished checkpoint', asy
   const base = new Patch('grid').axis('time', 's').replace('Bus', { count: 1 }).toBytes();
   const writer = await TileWriter.create(base, {
     recording: 'run',
-    fields: [['Bus', 'v']],
     store: {
       put: write,
       publish: write,
@@ -382,7 +391,6 @@ test('live readers recover at a bad publication', async () => {
   const writer = await TileWriter.create(base, {
     store,
     recording: 'run',
-    fields: [['Bus', 'v']],
     chunk: 8,
     maxPendingBytes: 42_432,
   });
@@ -409,8 +417,9 @@ test('live readers recover at a bad publication', async () => {
   });
   const fetch = async (p) => (p === 'live.json' ? created : store.read(p));
   const reader = await Tiles.live('grid', 'live.json', { fetch });
+  // The last coordinate in the head of the field that joined.
   const corrupted = batch.bytes.slice();
-  new DataView(corrupted.buffer).setFloat64(28, NaN, true);
+  new DataView(corrupted.buffer).setFloat64(40, NaN, true);
   await assert.rejects(reader.apply({ ...batch, bytes: corrupted }), { code: 'invalid' });
   await assert.rejects(reader.apply({ ...batch, bytes: batch.bytes.subarray(1) }), {
     code: 'invalid',

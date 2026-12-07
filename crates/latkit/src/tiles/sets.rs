@@ -28,7 +28,8 @@ impl FieldReads {
 /// What a view reads of sampled fields. It holds the plot window that lines trace across
 /// (`across`), its width in pixel columns, and the most entries a trace may hold (`most`), and the
 /// coordinate at which fields are shown (`at`). It also holds each field that marks read, by
-/// dataset, table, and name, with what its marks need.
+/// dataset, table, and name, with what its marks need, and each distance behind `at` at which
+/// marks sample it (`lags`, as the bits of an `f64`, 0 included).
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
@@ -36,6 +37,7 @@ pub(crate) struct Reading {
     pub(crate) most: u64,
     pub(crate) at: f64,
     pub(crate) fields: Vec<(Name, Name, Name, FieldReads)>,
+    pub(crate) lags: Vec<(Name, Name, Name, u64)>,
 }
 
 impl Reading {
@@ -51,6 +53,16 @@ impl Reading {
             b.3.history |= a.3.history;
             true
         });
+        self.lags.sort_unstable();
+        self.lags.dedup();
+    }
+
+    /// The coordinates at which marks sample this field when the view shows `at`: `at` less each
+    /// lag they read it with.
+    pub(crate) fn sampled_at(&self, at: f64, data: &Name, table: &Name, field: &Name) -> Vec<f64> {
+        let first = self.lags.partition_point(|(d, t, f, _)| (d, t, f) < (data, table, field));
+        let lags = self.lags[first..].iter().take_while(|(d, t, f, _)| (d, t, f) == (data, table, field));
+        lags.map(|lag| at - f64::from_bits(lag.3)).collect()
     }
 
     /// All the uses of this field, including joins from other datasets.
@@ -84,6 +96,9 @@ pub(super) struct Updated {
     pub(super) standing_in: bool,
     /// Whether a wanted piece draws nothing, or the source's base has not landed.
     pub(super) bare: bool,
+    /// Whether a field that marks sample lacks frames around the view's coordinate that are still
+    /// to land, so the set goes on showing the coordinate it showed.
+    pub(super) seeking: bool,
     /// Whether a wanted piece is being fetched again after a refresh.
     pub(super) renewing: bool,
     /// Whether the drawing started over on its source's new base.
@@ -95,7 +110,7 @@ pub(super) struct Updated {
 impl Updated {
     /// While the source's base loads: every wanted piece draws nothing.
     pub(super) fn loading() -> Updated {
-        Updated { standing_in: true, bare: true, ..Updated::default() }
+        Updated { standing_in: true, bare: true, seeking: true, ..Updated::default() }
     }
 
     /// Takes in what `drawn`, the update of one tiling of the set, found.
@@ -134,6 +149,11 @@ struct TileSet {
     /// Whether the set starts over on its source's new base, while the view draws the version
     /// before until each piece it wants draws something.
     rebasing: bool,
+    /// The coordinate marks sample its fields at: the newest one the view showed with the frames
+    /// around it held. A view that moves to frames the set does not hold reads these until those
+    /// land, so every field shows one coordinate, and never a value no frame holds. `None` until
+    /// the first lands.
+    shown: Option<f64>,
 }
 
 impl TileSet {
@@ -149,6 +169,7 @@ impl TileSet {
             bare: true,
             renewing: false,
             rebasing: false,
+            shown: None,
         }
     }
 
@@ -204,7 +225,8 @@ impl TileSet {
                     self.drawing = Some(Drawing::Frames(frames::Drawing::new(fetched)));
                 }
                 let Some(Drawing::Frames(drawing)) = &mut self.drawing else { unreachable!("made above") };
-                drawing.update(self.id, &self.tiles.name, &mut self.data, asked.reading, fetched, &jobs)
+                let reading = (asked.reading, self.shown);
+                drawing.update(self.id, &self.tiles.name, &mut self.data, reading, fetched, &jobs)
             }
             Holds::Vector(fetched) => {
                 if !matches!(self.drawing, Some(Drawing::Vector(_))) {
@@ -215,8 +237,13 @@ impl TileSet {
             }
         };
         self.changed |= updated.changed;
-        (self.standing_in, self.bare, self.renewing) = (updated.standing_in, updated.bare, updated.renewing);
-        self.rebasing = (self.rebasing || updated.rebased) && updated.bare;
+        let bare = updated.bare || updated.seeking;
+        (self.standing_in, self.bare, self.renewing) = (updated.standing_in, bare, updated.renewing);
+        self.rebasing = (self.rebasing || updated.rebased) && bare;
+        // The view takes the dataset holding the new frames in the frame it reads them.
+        if !updated.seeking && self.whole() {
+            self.shown = Some(asked.reading.at);
+        }
         updated.failure
     }
 }
@@ -332,6 +359,12 @@ impl TileSets {
     /// Whether the view draws dataset `name` from tiles, fetched as the view needs them.
     pub(crate) fn owns(&self, name: &str) -> bool {
         self.sets.iter().any(|s| *s.tiles.name == *name)
+    }
+
+    /// The coordinate marks sample the fields of dataset `name` at while the view shows `at`: `at`,
+    /// or the one a tiled dataset shows until the frames around `at` land (see `TileSet::shown`).
+    pub(crate) fn shown(&self, name: &str, at: f64) -> f64 {
+        self.sets.iter().find(|set| *set.tiles.name == *name).and_then(|set| set.shown).unwrap_or(at)
     }
 
     /// Whether the view draws dataset `name` from vector tiles, whose tables are always paged.

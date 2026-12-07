@@ -101,21 +101,27 @@ impl<'a> Rows<'a> {
         (*self.home.get_or_init(|| self.all.iter().find(holds)))?.table(name)
     }
 
-    /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id, or
-    /// from the row that its `of` reference names.
+    /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id,
+    /// from the row that its `of` reference names, or with both, from the joined table's row with
+    /// the id the reference names. A sampled field is read its lag behind the coordinate.
     fn value(&self, f: &FieldRef, row: usize) -> Option<Value> {
-        let value = match (&f.from, &f.of) {
-            (None, None) => self.table.value(row, &f.name, self.at)?,
-            (Some((data, table)), None) => {
+        let at = self.at - f.lag;
+        let reference = match &f.of {
+            Some(reference) => match self.table.field_named(reference)? {
+                Field::Reference(reference) => Some(reference),
+                _ => return None,
+            },
+            None => None,
+        };
+        let value = match (&f.from, reference) {
+            (None, None) => self.table.value(row, &f.name, at)?,
+            (Some((data, table)), reference) => {
                 let other = self.all.iter().find(|d| d.name() == data)?.table(table)?;
-                let key = self.table.ids.key(row)?;
-                other.value(other.row(key)?, &f.name, self.at)?
+                other.value(other.row(self.table.join_key(row, reference)?)?, &f.name, at)?
             }
             (None, Some(reference)) => {
-                let Field::Reference(reference) = self.table.field_named(reference)? else { return None };
-                self.beside(&reference.to)?.value(reference.target(row)? as usize, &f.name, self.at)?
+                self.beside(&reference.to)?.value(reference.target(row)? as usize, &f.name, at)?
             }
-            (Some(_), Some(_)) => return None,
         };
         Some(match (value, f.component) {
             (Value::Point(p), Some(k)) => Value::Number(p[usize::from(k.min(1))]),
@@ -151,20 +157,22 @@ impl<'a> Rows<'a> {
                 let needle = self.lowered(text);
                 f64::from(u8::from(matches!(self.value(f, row), Some(Value::Text(t)) if super::holds(&t, &needle))))
             }
-            Node::Scale { input, domain, range } => {
-                let x = self.eval(input, row);
+            Node::Scale(mapping, range) => {
+                let curve = mapping.curve;
+                let x = curve.apply(self.eval(&mapping.input, row));
                 if !x.is_finite() {
                     return x;
                 }
-                let [lo, hi] = match domain {
-                    Domain::Fixed(d) => *d,
-                    Domain::Fit | Domain::All => self.fit(input),
+                // The curve keeps the order of values, so a fit's ends are those of its extent.
+                let [lo, hi] = match mapping.domain {
+                    Domain::Fixed(ends) => ends.map(|v| curve.apply(v)),
+                    Domain::Fit | Domain::All => curve.ends(self.fit(&mapping.input).map(|v| curve.apply(v))),
                 };
                 let span = hi - lo;
                 let t = if span == 0.0 { 0.5 } else { (x - lo) / span };
                 range[0] + (range[1] - range[0]) * t.clamp(0.0, 1.0)
             }
-            Node::Color(_) | Node::Missing | Node::State(_) | Node::Colormap { .. } => f64::NAN,
+            Node::Color(_) | Node::Missing | Node::State(_) | Node::Colormap(..) => f64::NAN,
         }
     }
 
@@ -252,6 +260,10 @@ mod tests {
         assert_eq!((0..3).map(|r| rows.number(&pick, r)).collect::<Vec<_>>(), [Some(1.0), Some(2.0), Some(1.0)]);
         let scaled: Expr = field("w").scale(0.0..=1.0).into();
         assert_eq!(rows.number(&scaled, 2), Some(1.0), "a fitted domain spans the values");
+        let centered: Expr = field("w").scale(0.0..=1.0).center(0.0).exponent(0.5).into();
+        let root = 0.5 + 0.5 * (10.0_f64 / 30.0).sqrt();
+        let got = rows.number(&centered, 0).expect("a number");
+        assert!((got - root).abs() < 1e-12, "a centered domain reaches as far either side: {got}");
         let filled = field("w").fallback(5.0);
         assert_eq!((0..3).map(|r| rows.number(&filled, r)).collect::<Vec<_>>(), [Some(10.0), Some(5.0), Some(30.0)]);
     }

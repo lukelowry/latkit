@@ -19,7 +19,7 @@ import package::lib::types::{
     PROJECTION_DYNAMIC,
 };
 import package::lib::bind::{frame, eye, mark, focused};
-import package::lib::state::{row_at, edge_at, line_at, end_vertex, same_vertex, Vertex, Edge};
+import package::lib::state::{row_at, edge_at, line_at, end_vertex, same_vertex, size_range, Vertex, Edge};
 import package::lib::project::{world, clip_of, plot_clip, shows, to_screen, geographic, PROJECTION};
 import package::lib::read::{missing_bits, bits_value, points_of, point_bits, Points};
 import package::lib::trace::{trace_sample, trace_pair, trace_cursor, trace_read, projected_sample};
@@ -520,7 +520,7 @@ fn edge_path(s: Segment, count: u32) -> EdgePath {
     // Selects, not `&`: Metal writes the struct below as a brace initializer (see `segment_of` in
     // `draw/strokes.wesl`).
     let drawn = select(false, select(false, e.a != NONE, e.b != NONE), !same_vertex(e.a, e.b));
-    return EdgePath(a, b, bends, own_segments(bends, count, fanned), l, fanned, drawn, max(edge_width(e), 0.75));
+    return EdgePath(a, b, bends, own_segments(bends, count, fanned), l, fanned, drawn, max(edge_width(e, s.row), 0.75));
 }
 
 // Point `i` of edge path `e`, numbered along its own path.
@@ -1131,15 +1131,16 @@ fn stroke_style(row: u32) -> Style {
     return line_style(row);
 }
 
-// Edge `e`'s width in CSS pixels, before focus and fading.
-fn edge_width(e: Edge) -> f32 {
-    return clamp(px(e.width, EDGE_WIDTH), mark.size_min, mark.size_max);
+// The width of edge `e`, row `row`, in CSS pixels, before focus and fading.
+fn edge_width(e: Edge, row: u32) -> f32 {
+    let range = size_range(row);
+    return clamp(px(e.width, EDGE_WIDTH), range.x, range.y);
 }
 
 fn edge_style(row: u32) -> Style {
     var s: Style;
     let e = edge_at(row_at(row));
-    s.width = edge_width(e) * growth(e.flags);
+    s.width = edge_width(e, row) * growth(e.flags);
     // A missing color takes its endpoints' colors in the draw. Here it only fades.
     s.blends = ((mark.flags & ENDS_COLOR) != 0u) & (e.color == MISSING_COLOR);
     s.color = select(unpack4x8unorm(e.color), vec4f(1.0), s.blends);
@@ -1155,7 +1156,8 @@ fn edge_style(row: u32) -> Style {
 fn line_style(row: u32) -> Style {
     let l = line_at(row_at(row));
     var s: Style;
-    s.width = max(clamp(px(l.width, LINE_WIDTH), mark.size_min, mark.size_max) * growth(l.flags), 0.75);
+    let range = size_range(row);
+    s.width = max(clamp(px(l.width, LINE_WIDTH), range.x, range.y) * growth(l.flags), 0.75);
     s.color = unpack4x8unorm(l.color);
     s.color.a *= faded(row, l.flags);
     s.flow = l.flow;

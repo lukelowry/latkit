@@ -210,6 +210,18 @@ fn a_field_of_a_referenced_row_follows_that_row() {
     let pixels = frame(&gpu, &mut view).pixels();
     assert!(!close(pixel(&pixels, 20), WHITE), "the tag reads the point it names now: {:?}", pixel(&pixels, 20));
     assert_eq!(errors(&mut view), []);
+    // Given another dataset's table too, the tag reads the row there with the id it names. That
+    // table lists the ids back to front, so the row is not the one the reference holds.
+    let other = Data::new("loads");
+    let ids: Vec<u64> = (0..u64::from(ROWS)).rev().collect();
+    other.apply(Table::new("P", ids).field("load", vec![0.0_f32; ROWS as usize])).expect("valid");
+    let load = field("load").from_table("loads", "P").of("of").colormap(Colormap::GRAYS).domain(0.0..=1.0);
+    let tags = Vertices::of("points", "Tag").position(field("x"), field("y")).radius(6.0).color(load);
+    let mut view = shown(&gpu, scene([tags]), [&data, &other]);
+    other.apply(Table::new("P", vec![7_u64]).field("load", vec![1.0_f32])).expect("valid");
+    let pixels = frame(&gpu, &mut view).pixels();
+    assert!(close(pixel(&pixels, 20), WHITE), "the tag reads the row with the id it names: {:?}", pixel(&pixels, 20));
+    assert_eq!(errors(&mut view), []);
 }
 
 #[test]

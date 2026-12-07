@@ -79,7 +79,7 @@ pub use {
     gpu::{Budget, DeviceEvents, Gpu, work::Work},
     panels::Panels,
     scene::{
-        Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, Fill,
+        Action, AreaTheme, Areas, Axis, Controls, Converge, Direction, Earth, EarthTheme, EdgeTheme, Edges, Fill, Flow,
         FlowTheme, FocusTheme, Gestures, Glow, Grid, GridTheme, Interpolation, Label, Layered, Layout, Legend,
         LineTheme, Lines, Mark, Marker, Meet, Motion, Parallel, Place, Plane, Plot, PlotTheme, Projection, Reach,
         Route, Scene, Shape, Space, Stress, StrokeMarker, TextTheme, Theme, Title, Trace, VertexTheme, Vertical,

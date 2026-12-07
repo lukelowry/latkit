@@ -95,26 +95,29 @@ accept only safe integers. In Rust, `Patch::from_bytes` decodes with the default
 ## Live recording index
 
 A `TileWriter` keeps `live.json` in the recording's directory. Paths in it are relative to that
-directory. `fields` lists the recorded fields in order: a field's place is its `{field}` in `url`,
-which names spans as a `frames.json` does. Like the [bytes](#bytes), the index has no version.
+directory. `fields` lists the fields that have joined the recording, in the order they joined, each
+with the entries in one of its spans (`chunk`). A field's place is its `{field}` in `url`, which
+names spans as a `frames.json` does, and its row in each list of `archived` ends. Like the
+[bytes](#bytes), the index has no version.
 
 ```json
 {
   "recording": "run-42",
-  "fields": [["Bus", "voltage"]],
-  "chunk": 64,
+  "fields": [{ "table": "Bus", "field": "voltage", "chunk": 64 }],
+  "chunk": 0,
   "maxPendingBytes": 268435456,
   "url": "run-42/{field}/{level}/{index}.latk",
   "checkpoint": {
-    "data": "run-42/base.latk",
-    "seq": "0",
-    "last": [null],
-    "archived": [["0", "0", "0", "0", "0", "0", "0"]],
+    "data": "run-42/checkpoints/12-128.latk",
+    "seq": "12",
+    "fields": [{ "table": "Bus", "field": "voltage", "chunk": 64 }],
+    "last": [138],
+    "archived": [["128", "0", "0", "0", "0", "0", "0"]],
     "final": false
   },
   "published": {
-    "seq": "0",
-    "archived": [["0", "0", "0", "0", "0", "0", "0"]],
+    "seq": "12",
+    "archived": [["128", "0", "0", "0", "0", "0", "0"]],
     "final": false
   },
   "ending": null
@@ -124,11 +127,14 @@ which names spans as a `frames.json` does. Like the [bytes](#bytes), the index h
 Batch numbers and entry counts are unsigned 64-bit integers written as decimal strings, and
 `bigint`s in JavaScript. `published` names the last batch taken when its spans were written, and
 per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
-`k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of `chunk`.
+`k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of the field's
+`chunk`. The top-level `chunk` is the span size the writer gives every field, or 0 for each
+field's own: the most entries from 8 to 256 that keep one span of its frames under 1 MiB.
 `maxPendingBytes` is the most bytes of entries not yet archived that the writer and every reader
-hold. `checkpoint.data` holds the entries not yet archived at batch `seq`, and `last` the
-coordinate of each field's last frame. Each checkpoint is a file under `checkpoints/`. `published`
-may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
+hold. `checkpoint.data` holds the entries not yet archived at batch `seq` of the checkpoint's
+`fields`, and `last` the coordinate of each one's last frame. A field that joined after the
+checkpoint is listed in the top-level `fields` before its first span is written. Each checkpoint
+is a file under `checkpoints/`. `published` may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
 the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
 directory also holds a `frames.json` of the whole recording.
 
@@ -142,15 +148,25 @@ without an index.
 ### Live frame updates
 
 A frame update carries the recording ID, its batch sequence, and the producer's prepared
-bytes. All numbers are little endian. The four ASCII bytes `LR03` are followed by the
-unsigned 64-bit sequence. Each subscribed field, in declared order, starts with its unsigned
-32-bit archive ordinal and the unsigned 64-bit byte length of its section. The section begins
-with two unsigned 64-bit frame indices (previous and new end). Each level, from 0 through 6, contains the new
-complete entries between those ends divided by its bucket size. An entry has one
-coordinate at level 0 and two at higher levels, stored together as float64 timestamps.
-For each row block, each side then stores its float32 values followed by the pair of
+bytes. All numbers are little endian. The four ASCII bytes `LR04` are followed by the
+unsigned 64-bit sequence, then one section for each field the update carries, in the order of
+`fields`. A section starts with the field's unsigned 32-bit place in `fields` and the unsigned
+64-bit byte length of the rest. It holds the field's new entries, or with the high bit of the
+place set, the field's head:
+
+- New entries begin with two unsigned 64-bit frame indices (previous and new end). Each level,
+  from 0 through 6, contains the complete entries between those ends divided by its bucket size.
+- A head begins with the table and field names as [texts](#bytes), the `u32` span size, the `f64`
+  coordinate of the last frame (NaN for none), the field's index as JSON text (empty for none),
+  the `u64` end frame, and the `u64` first entry of each level from 0 through 6. Each level then
+  contains its entries from there to the end: all that is not yet archived.
+
+An entry has one coordinate at level 0 and two at higher levels, stored together as float64
+timestamps. For each row block, each side then stores its float32 values followed by the pair of
 float32 extents for each entry. A reader checks the complete layout before installing it.
-Publish events carry durable coverage for every original field. A reader applies its selected
-entries in that coverage. Every batch advances the same sequence, including batches that only
-append to other fields. To change a subscription, reopen the checkpoint with the new fields
-and replay matching updates after its cursor. A finished archive uses the time-tile format above.
+
+A reader holds the fields its last update carried. A field comes as its head in the batch it joins
+the recording with, and in the first update after a feed adds it. An update that leaves out a
+field drops it from the reader. Publish events carry durable coverage for every field, and a
+reader applies the rows of the fields it holds. Every batch advances the same sequence, including
+batches that only append to other fields. A finished archive uses the time-tile format above.

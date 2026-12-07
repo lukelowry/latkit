@@ -47,7 +47,7 @@ fn point(row: u32, lit: bool) -> Point {
     p.shown = ((v.flags & VISIBLE) != 0u) & placed(v) & shows(p.world) & (p.clip.w > 0.0);
     var half = vec2f(px(v.half.x, VERTEX_HALF));
     half.y = select(half.x, px(v.half.y, VERTEX_HALF + 1u), (mark.flags & SIZED) != 0u);
-    half = within(half, vec2f(mark.size_min, mark.size_max));
+    half = within(half, v.range);
     let focus = focus_of(row);
     let grows = lit & ((mark.units & (1u << VERTEX_HALF)) == 0u) & ((focus & HOVERED) != 0u);
     half *= select(1.0, mark.grow, grows) * growth(v.flags);

@@ -350,7 +350,8 @@ fn rows_drawn_as_objects_read_as_built() {
         "marks": [
             { "edges": ["g", "Branch"], "ends": ["from", "to"], "meet": "nearest",
               "markers": ["diamond", { "marker": "rectangle", "at": "$mid", "size": { "units": 8, "atLeast": 4 } }],
-              "width": { "match": "$kv", "cases": [[69, 1.5], ["high", 2.5]], "otherwise": 1 } },
+              "width": { "match": "$kv", "cases": [[69, 1.5], ["high", 2.5]], "otherwise": 1 },
+              "flow": { "speed": "$p", "width": { "units": "$load" }, "length": 12 } },
             { "vertices": ["g", "Bus"], "bearing": "$turn",
               "marker": { "symbol": { "paths": ["M0 0V-1"], "stroke": { "units": 2 } } },
               "color": { "value": "$kind",
@@ -367,10 +368,17 @@ fn rows_drawn_as_objects_read_as_built() {
     let width = field("kv").matched([(Category::from(69), 1.5), (Category::from("high"), 2.5)], 1.0);
     let built = Scene::new(Plane { y: Vertical::Down, ..Plane::default() })
         .theme(Theme { edge: EdgeTheme { halo: Length::Units(3.0), parallel: Some(parallel), ..dark.edge }, ..dark })
-        .draw(Edges::of("g", "Branch").ends("from", "to").meet(Meet::Nearest).width(width).markers([
-            StrokeMarker::new(Shape::Diamond),
-            StrokeMarker::new(Shape::Rectangle).at(field("mid")).size(crate::units(8.0).at_least(4.0)),
-        ]))
+        .draw(
+            Edges::of("g", "Branch")
+                .ends("from", "to")
+                .meet(Meet::Nearest)
+                .width(width)
+                .flow(crate::Flow::of(field("p")).width(crate::units(field("load"))).length(12.0))
+                .markers([
+                    StrokeMarker::new(Shape::Diamond),
+                    StrokeMarker::new(Shape::Rectangle).at(field("mid")).size(crate::units(8.0).at_least(4.0)),
+                ]),
+        )
         .draw(
             Vertices::of("g", "Bus")
                 .bearing(field("turn"))

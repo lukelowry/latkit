@@ -24,7 +24,7 @@ import package::lib::glow::{glow_strength, exterior_glow};
 import package::lib::focus::focus_of;
 import package::lib::mark::{coverage, fringe, px_per_length};
 import package::lib::stroke::{
-    Stroke, gap, covered, stroke_paint, painted, stroke_distance, owns, comets_on, comet_on, COMET_RIM,
+    Stroke, gap, covered, stroke_paint, painted, stroke_distance, owns, comets_on, comet_on, comet_size, comet_half,
 };
 import package::lib::screen::{ScreenStroke, draw_record, read_stroke, trace_stroke, comet_slot, on_target};
 import package::lib::color::{output, OPAQUE};
@@ -60,8 +60,8 @@ struct Varyings {
     @location(1) color: vec4f,
     // Width, distance along at `a` and at `b` in CSS pixels, and flow.
     @location(2) @interpolate(flat) style: vec4f,
-    // x: bit 1 dashes, bits 2 and 3 a shared end at `a` and at `b`, bit 4 comets with a rim. y: focus
-    // bits for the glow. z: the held row.
+    // x: bit 1 dashes, bits 2 and 3 a shared end at `a` and at `b`. y: focus bits for the glow. z: the
+    // held row.
     @location(3) @interpolate(flat) bits: vec3u,
     // Distance along at `a` and at `b` in position units, and how far the row's comets have traveled.
     @location(4) @interpolate(flat) comet: vec3f,
@@ -72,10 +72,11 @@ struct Varyings {
     // and half its length, as fractions of the segment. A marker elsewhere parts nothing.
     @location(6) @interpolate(flat) parts: vec4f,
     @location(7) @interpolate(flat) part_halves: vec4f,
-    // With `ALONG`: the segment's second color, as `color` then holds its first, and where on the
-    // segment one gives way to the other (see `blend_on`).
+    // With `ALONG`: the segment's second color, as `color` then holds its first, and in `blend`'s x
+    // and y, where on the segment one gives way to the other (see `blend_on`). Its z and w hold the
+    // row's comets: their head's width and their tail's length (see `comet_size`).
     @location(8) @interpolate(flat) blend_to: vec4f,
-    @location(9) @interpolate(flat) blend: vec2f,
+    @location(9) @interpolate(flat) blend: vec4f,
 }
 
 // Focused geometry stays specialized so normal draws do not pay for its extra list traversal.
@@ -132,7 +133,11 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
         return out;
     }
     let width = s.width;
-    let comets = select(0.0, 0.5 * max(mark.flow_width, width) + COMET_RIM, flows & (LIT_DRAW | comets_draw));
+    var comet = vec2f(0.0);
+    if flows {
+        comet = comet_size(s.row);
+    }
+    let comets = select(0.0, comet_half(comet.x, width), flows & (LIT_DRAW | comets_draw));
     // How far the stroke, its comets, and any glow reach from its middle.
     var across = select(max(0.5 * width, comets), comets, comets_draw) + select(0.0, mark.focus_glow, LIT_DRAW) + fringe();
     @if(!focused) {
@@ -164,9 +169,9 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     if comets_draw {
         let c = select(phase, s.along, comet_units);
         let px = select(1.0, pixels / max(abs(c.y - c.x), 1e-12), comet_units);
-        var on_it = comets_on(c, px, travel, s.flow, comets + fringe());
+        var on_it = comets_on(c, px, travel, s.flow, comet.y, comets + fringe());
         if slotted {
-            on_it = comet_on(c, px, travel, s.flow, comets + fringe(), on_target(s.a, s.b), slot.y);
+            on_it = comet_on(c, px, travel, s.flow, comet.y, comets + fringe(), on_target(s.a, s.b), slot.y);
         }
         if on_it.z == 0.0 {
             out.clip = culled();
@@ -211,16 +216,16 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     out.ends = vec4f(s.a, s.b);
     // This corner's color: its end's, or for a comets quad, between them where its corner lies.
     out.color = mix(s.color_a, s.color_b, mix(span.x, span.y, t));
+    out.blend = vec4f(0.5, 1.0, comet);
     if ALONG {
         out.color = s.color_a;
         out.blend_to = s.color_b;
-        out.blend = blend_on(s);
+        out.blend = vec4f(blend_on(s), comet);
     }
     out.style = vec4f(width, phase, select(0.0, s.flow, PAINTED));
     out.comet = vec3f(s.along, travel);
     out.split = s.split;
-    let rim = flows & s.rim;
-    out.bits.x = (u32(s.dash) << 1u) | (u32(shares.x) << 2u) | (u32(shares.y) << 3u) | (u32(rim) << 4u);
+    out.bits.x = (u32(s.dash) << 1u) | (u32(shares.x) << 2u) | (u32(shares.y) << 3u);
     out.parts = vec4f(-1.0);
     out.part_halves = vec4f(0.0);
     if ALONG {
@@ -252,11 +257,10 @@ fn pixel(v: Varyings) -> vec2f {
 fn segment_of(v: Varyings) -> Stroke {
     let shares = vec2<bool>((v.bits.x & 4u) != 0u, (v.bits.x & 8u) != 0u);
     if !PAINTED {
-        return Stroke(v.ends.xy, v.ends.zw, vec2f(0.0), vec2f(0.0), v.style.x, v.color, 0.0, 0.0, false, v.split, shares, false);
+        return Stroke(v.ends.xy, v.ends.zw, vec2f(0.0), vec2f(0.0), v.style.x, v.color, 0.0, 0.0, false, v.split, shares, vec2f(0.0));
     }
     let dash = (v.bits.x & 2u) != 0u;
-    let rim = (v.bits.x & 16u) != 0u;
-    return Stroke(v.ends.xy, v.ends.zw, v.style.yz, v.comet.xy, v.style.x, v.color, v.style.w, v.comet.z, dash, v.split, shares, rim);
+    return Stroke(v.ends.xy, v.ends.zw, v.style.yz, v.comet.xy, v.style.x, v.color, v.style.w, v.comet.z, dash, v.split, shares, v.blend.zw);
 }
 
 // Where depth varies, a mark draws twice with this one program: first the pixels an opaque row's
@@ -281,7 +285,7 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
         if any(abs(vec4f(t) - v.parts) <= v.part_halves) {
             discard;
         }
-        s.color = mix(v.color, v.blend_to, blend_weight(v.blend, t));
+        s.color = mix(v.color, v.blend_to, blend_weight(v.blend.xy, t));
     }
     // The opaque test, color, and focus glow all use this same distance. Evaluating it once
     // avoids repeating the segment projection for each covered pixel.

@@ -14,8 +14,8 @@ use super::shaders::{
     OP_ELAPSED, OP_EQ, OP_EXP, OP_FALLBACK, OP_FIELD, OP_FILL_POSITION, OP_FLOOR, OP_GE, OP_GT, OP_HOVERED, OP_LE,
     OP_LOG, OP_LT, OP_MAX, OP_MIN, OP_MISSING, OP_MOD, OP_MUL, OP_NE, OP_NEG, OP_NOT, OP_OR, OP_POINTER, OP_POSITION,
     OP_POW, OP_REDUCE, OP_RELATED, OP_SCALE, OP_SELECT, OP_SELECTED, OP_SIN, OP_SQRT, OP_STORE, OP_STORE_CODE,
-    OP_STORE_COLOR, OP_STORE_FLAG, OP_STORE_POSITION, OP_SUB, OP_THEME, OP_ZOOM, PLACED, SELECT_OVER, VERTEX_ELEVATION,
-    VERTEX_FLAGS, VERTEX_POSITION,
+    OP_STORE_COLOR, OP_STORE_FLAG, OP_STORE_POSITION, OP_STORE_RANGE, OP_SUB, OP_THEME, OP_ZOOM, PLACED, SELECT_OVER,
+    VERTEX_ELEVATION, VERTEX_FLAGS, VERTEX_POSITION,
 };
 use crate::expr::compile::Program;
 
@@ -263,7 +263,7 @@ fn words(program: &Program, index: usize) -> (Vec<u32>, Vec<u32>) {
         let flags = a + VERTEX_FLAGS - VERTEX_POSITION;
         match op {
             OP_STORE | OP_STORE_COLOR | OP_STORE_CODE => writes.push(a),
-            OP_STORE_FLAG => {
+            OP_STORE_FLAG | OP_STORE_RANGE => {
                 writes.push(a);
                 reads.push(a);
             }
@@ -321,7 +321,7 @@ fn channel(out: &mut String, program: &Program, index: usize, start: u32, end: u
             OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MIN | OP_MAX | OP_MOD | OP_POW | OP_LT | OP_LE | OP_GT | OP_GE
             | OP_EQ | OP_NE | OP_AND | OP_OR | OP_BRIGHTNESS | OP_FALLBACK | OP_STORE_POSITION => 2,
             OP_NEG | OP_NOT | OP_ABS | OP_SQRT | OP_SIN | OP_COS | OP_FLOOR | OP_LOG | OP_EXP | OP_SCALE
-            | OP_COLORMAP | OP_STORE | OP_STORE_COLOR | OP_STORE_CODE | OP_STORE_FLAG | OP_REDUCE => 1,
+            | OP_COLORMAP | OP_STORE | OP_STORE_COLOR | OP_STORE_CODE | OP_STORE_FLAG | OP_STORE_RANGE | OP_REDUCE => 1,
             _ => 0,
         };
         let args = stack.split_off(stack.len().checked_sub(popped).expect("a validated expression stack"));
@@ -329,6 +329,12 @@ fn channel(out: &mut String, program: &Program, index: usize, start: u32, end: u
         let y = args.get(1).map_or("", String::as_str);
         let z = args.get(2).map_or("", String::as_str);
         let number = |v: &str| format!("k_number({v})");
+        // A store writes a statement and leaves no value.
+        let mut store = |statement: String| -> Option<String> {
+            out.push_str(&statement);
+            out.push('\n');
+            None
+        };
         let expression = match op {
             OP_CONST => Some(format!("k_constant({a}u)")),
             OP_MISSING => Some(format!("{MISSING}u")),
@@ -359,50 +365,29 @@ fn channel(out: &mut String, program: &Program, index: usize, start: u32, end: u
             OP_COLORMAP => {
                 Some(format!("k_color(k_code({}u) & 0xffffu, {}u, {}, k_domain({b}u))", pc * 4 + 1, a >> 16, number(x)))
             }
-            OP_STORE => {
-                writeln!(out, "k_store(row, {a}u, k_fallback({x}, {b}u));").unwrap();
-                None
+            OP_STORE => store(format!("k_store(row, {a}u, k_fallback({x}, {b}u));")),
+            OP_STORE_COLOR if b != NONE => {
+                let color = syntax.select(x, &format!("k_theme({b}u)"), &format!("{x} == {MISSING_COLOR}u"));
+                store(format!("k_store(row, {a}u, {color});"))
             }
-            OP_STORE_COLOR => {
-                if b == NONE {
-                    writeln!(out, "k_store(row, {a}u, {x});").unwrap();
-                } else {
-                    let color = syntax.select(x, &format!("k_theme({b}u)"), &format!("{x} == {MISSING_COLOR}u"));
-                    writeln!(out, "k_store(row, {a}u, {color});").unwrap();
-                }
-                None
-            }
-            OP_STORE_CODE => {
-                writeln!(out, "k_store(row, {a}u, {x});").unwrap();
-                None
-            }
-            OP_STORE_FLAG => {
-                writeln!(out, "k_store_flag(row, {a}u, {b}u, {} > 0.5);", number(x)).unwrap();
-                None
-            }
+            OP_STORE_COLOR | OP_STORE_CODE => store(format!("k_store(row, {a}u, {x});")),
+            OP_STORE_FLAG => store(format!("k_store_flag(row, {a}u, {b}u, {} > 0.5);", number(x))),
+            OP_STORE_RANGE => store(format!("k_store_range(row, {a}u, {b}u, {x});")),
             OP_STORE_POSITION => {
                 let (px, py) = (syntax.vec2u(x, "0u"), syntax.vec2u(y, "0u"));
-                writeln!(out, "k_position(row, {a}u, {px}, {py});").unwrap();
-                None
+                store(format!("k_position(row, {a}u, {px}, {py});"))
             }
-            OP_POSITION => {
-                writeln!(out, "k_position(row, {a}u, k_field({b}u, row), k_field({c}u, row));").unwrap();
-                None
-            }
+            OP_POSITION => store(format!("k_position(row, {a}u, k_field({b}u, row), k_field({c}u, row));")),
             OP_FILL_POSITION => {
                 let flags = a + VERTEX_FLAGS - VERTEX_POSITION;
-                writeln!(
-                    out,
+                store(format!(
                     "if ((k_load(row, {flags}u) & {PLACED}u) == 0u) {{ k_position(row, {a}u, k_field({b}u, row), k_field({c}u, row)); }}"
-                )
-                .unwrap();
-                None
+                ))
             }
             OP_REDUCE => {
                 let value = number(x);
                 let range = syntax.vec2u(&format!("~k_ordered({value})"), &format!("k_ordered({value})"));
-                writeln!(out, "if (!k_missing({value})) {{ return Reduction(k_domains() + {a}u, {range}); }}").unwrap();
-                None
+                store(format!("if (!k_missing({value})) {{ return Reduction(k_domains() + {a}u, {range}); }}"))
             }
             _ => unreachable!("compiler emitted unknown operation {op}"),
         };

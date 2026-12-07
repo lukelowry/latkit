@@ -14,7 +14,7 @@ import package::lib::points::Point;
 import package::lib::project::{to_screen, PI};
 import package::lib::lists::{list, list_entry, list_total};
 import package::lib::mark::{fringe, px_per_length};
-import package::lib::stroke::{rims, comet_reach, COMET_RIM};
+import package::lib::stroke::{comet_reach, comet_size, comet_half};
 import package::lib::drawn::drawn_instance;
 import package::lib::daylight::daylight;
 
@@ -58,7 +58,6 @@ struct ScreenStroke {
     first: bool,
     last: bool,
     dash: bool,
-    rim: bool,
     shares: vec2<bool>,
     shares_comets: vec2<bool>,
     row: u32,
@@ -82,7 +81,6 @@ struct ScreenPoint {
 const STROKE_SHOWN: u32 = 1u;
 const STROKE_LAST: u32 = 2u;
 const STROKE_DASH: u32 = 4u;
-const STROKE_RIM: u32 = 8u;
 const STROKE_SHARES_A: u32 = 16u;
 const STROKE_SHARES_B: u32 = 32u;
 const STROKE_COMETS_SHARE_A: u32 = 64u;
@@ -156,8 +154,11 @@ fn paint_stroke(s: Segment, on: OnScreen, row_style: Style, last: bool, lit: boo
     // (see `Joints`), unless the turn there is too sharp for the two segments' lengths at the width
     // a draw reaches across: the rows' half width, the lit rows' comets and glow too, and the
     // comets' own.
-    let comets = 0.5 * max(mark.flow_width, width) + COMET_RIM;
-    let rows = select(0.5 * width, max(0.5 * width, select(0.0, comets, flows)) + mark.focus_glow, lit) + fringe();
+    var comets = 0.0;
+    if flows {
+        comets = comet_half(comet_size(s.row).x, width);
+    }
+    let rows = select(0.5 * width, max(0.5 * width, comets) + mark.focus_glow, lit) + fringe();
     let joints = on.joints;
     out.shares = joints.through & (joints.turn * rows <= joints.room);
     out.shares_comets = joints.through & (joints.turn * (comets + fringe()) <= joints.room);
@@ -191,7 +192,6 @@ fn paint_stroke(s: Segment, on: OnScreen, row_style: Style, last: bool, lit: boo
     out.first = (s.index == 0u) | on.stops.x;
     out.last = last | on.stops.y;
     out.dash = style.dash;
-    out.rim = flows & rims(first.rgb);
     out.row = s.row;
     return out;
 }
@@ -216,7 +216,7 @@ fn daylit(color: vec4f, ends: PathEnds, f: f32) -> vec4f {
 fn stroke_record(s: ScreenStroke) -> ScreenRecord {
     let spacing = max(mark.flow_spacing, 1e-6);
     let flags = select(0u, STROKE_SHOWN, s.shown) | select(0u, STROKE_LAST, s.last) | select(0u, STROKE_DASH, s.dash)
-        | select(0u, STROKE_RIM, s.rim) | select(0u, STROKE_SHARES_A, s.shares.x) | select(0u, STROKE_SHARES_B, s.shares.y)
+        | select(0u, STROKE_SHARES_A, s.shares.x) | select(0u, STROKE_SHARES_B, s.shares.y)
         | select(0u, STROKE_COMETS_SHARE_A, s.shares_comets.x) | select(0u, STROKE_COMETS_SHARE_B, s.shares_comets.y);
     let angles = vec2f(atan2(s.split.y, s.split.x), atan2(s.split.w, s.split.z));
     let turns = vec2u(round(clamp((angles + PI) / (2.0 * PI), vec2f(0.0), vec2f(1.0)) * ANGLE_STEPS));
@@ -306,7 +306,6 @@ fn read_stroke(i: u32) -> ScreenStroke {
     s.row = t3.w;
     s.last = (flags & STROKE_LAST) != 0u;
     s.dash = (flags & STROKE_DASH) != 0u;
-    s.rim = (flags & STROKE_RIM) != 0u;
     s.shares = vec2<bool>((flags & STROKE_SHARES_A) != 0u, (flags & STROKE_SHARES_B) != 0u);
     s.shares_comets = vec2<bool>((flags & STROKE_COMETS_SHARE_A) != 0u, (flags & STROKE_COMETS_SHARE_B) != 0u);
     return s;
@@ -364,7 +363,8 @@ fn comet_slots(s: ScreenStroke) -> u32 {
     let pixels = length(s.b - s.a);
     let along = select(pixels, abs(s.along.y - s.along.x), units);
     let px = select(1.0, pixels / max(along, 1e-12), units);
-    let reach = comet_reach(px, s.flow, 0.5 * max(mark.flow_width, s.width) + COMET_RIM + fringe());
+    let comet = comet_size(s.row);
+    let reach = comet_reach(px, s.flow, comet.y, comet_half(comet.x, s.width) + fringe());
     // A thousandth more, for the rounding where the draw measures the part in its own terms.
     let spacings = 1.001 * (along * (on.y - on.x) + reach.x + reach.y) / max(mark.flow_spacing, 1e-6);
     return u32(min(floor(spacings), 65535.0)) + 1u;

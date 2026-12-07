@@ -117,11 +117,11 @@ that changed starts over.
 
 A `TileWriter` records batches of appends. Its views draw each batch as it arrives. In the
 background, each span the batches complete is archived to a store, which frees its memory, and
-views fetch it again when they need it. Start from a dataset with the rows and the axis, and name
-the sampled fields to record:
+views fetch it again when they need it. Start from a dataset with the rows and the axis. A sampled
+field joins the recording with its first append:
 
 ```ts
-const writer = await TileWriter.create(grid, { fields: [['Bus', 'voltage']], store });
+const writer = await TileWriter.create(grid, { store });
 view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
@@ -134,6 +134,12 @@ only when the entries not yet archived would pass `maxPendingBytes`. `finish()` 
 and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
 under the recording's directory, each path once with the same bytes, and must accept the same
 bytes written twice.
+
+A field's spans hold the most entries, from 8 to 256, that keep one span of its frames under
+1 MiB. `chunk` sets one size for every field. When a field joins, it reserves one span of every
+level within `maxPendingBytes`, about 13 MiB for a table of a thousand rows or more. An append of
+a field that finds no room fails as `limit`: to record more fields, raise `maxPendingBytes` or
+lower `chunk`.
 
 An archive-only producer can pass a serialized base dataset to `create` and omit `source()`.
 Rendering bindings load when a source is attached. The producer encodes live frames only when
@@ -159,7 +165,7 @@ a temporary file. Earlier Safari versions can open the OPFS directory even when 
 are unavailable.
 
 Archiving that fails emits `error`, and the next append archives again. A new recording takes a
-new name: the rows and fields of one never change.
+new name: the rows of one never change.
 
 ## Follow a recording elsewhere
 
@@ -181,21 +187,18 @@ publication may arrive before the batches it covers. A reader installs the prepa
 the checkpoint written by `writer.checkpoint()`, so the feed may forget the batches before it.
 A publication can cover only part of its batch, so keep replaying from the checkpoint's cursor.
 
-For a network that only needs bus voltage, use the same field list at both ends of its feed.
+For a network that only needs bus voltage, name the fields its feed carries:
 
 ```ts
-const selection = { fields: [['Bus', 'voltage']] } as const;
-writer.on('update', (update) => announce(update), selection);
-const network = await Tiles.live('grid', '/runs/42/live.json', selection);
+writer.on('update', announce, { fields: [['Bus', 'voltage']] });
+const network = await Tiles.live('grid', '/runs/42/live.json');
 for await (const update of subscribe(network.cursor)) await network.apply(update);
 ```
 
-Each feed advances the recording's global cursor even when a batch changes other fields.
-To switch fields, open the new selection from a checkpoint and replay that selection from
-its cursor. If a producer has just started delivering that selection, buffer its updates
-before calling `writer.checkpoint()`. The reader can then open that checkpoint and apply
-buffered updates after its cursor. Every selection opens the same checkpoint file and reads
-archived tiles by their original field ordinals.
+Each feed advances the recording's global cursor even when a batch changes other fields. A reader
+opens a checkpoint, which holds every field, and keeps the fields its feed carries. To change a
+feed's fields, call `on` again with the same listener. Its next batch carries all that is not yet
+archived of each field added, so its readers go on from their cursors.
 
 After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Replay the original producer patches
 after its cursor, in order, then go on. A recording whose `finish()` began takes the

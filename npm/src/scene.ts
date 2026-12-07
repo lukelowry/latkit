@@ -51,7 +51,9 @@ export class Expr {
 
   /**
    * Reads this expression's fields from `table`, such as `weather.table('Station')`, joined by row
-   * id. The view also loads that table's dataset.
+   * id. The view also loads that table's dataset. With {@link Expr.of}, each row reads the row of
+   * `table` that has the id its reference names, so an edge reads a recording of its buses as
+   * `field('va').from(run.table('Bus')).of('from')`.
    */
   from(table: TableInput): Expr {
     return new Expr(mapFields(this.node, (f) => ({ ...f, from: table })));
@@ -75,6 +77,15 @@ export class Expr {
    */
   step(): Expr {
     return new Expr(mapFields(this.node, (f) => ({ ...f, step: true })));
+  }
+
+  /**
+   * Reads this expression's sampled fields `by` axis units behind the view's `at`, interpolated as
+   * they are there, and missing before a field's first frame. Lags add. A rate over half a second
+   * is `field('w').sub(field('w').lag(0.5)).div(0.5)`.
+   */
+  lag(by: number): Expr {
+    return new Expr(mapFields(this.node, (f) => ({ ...f, lag: (f.lag ?? 0) + by })));
   }
 
   /** The sum of this value and `other`. */
@@ -229,15 +240,15 @@ export class Expr {
   }
 
   /**
-   * Maps the value linearly onto `[low, high]`, clamped. The domain fits the values shown unless
-   * set with {@link Mapped.domain}.
+   * Maps the value onto `[low, high]`, clamped. The domain fits the values shown unless set with
+   * {@link Mapped.domain}. The mapping is linear unless given a {@link Mapped.exponent}.
    */
   scale(low: number, high: number): Mapped {
     return new Mapped({ scale: [low, high], value: this.node });
   }
 }
 
-/** A value mapped through a colormap or onto a range. Its input domain can be set. */
+/** A value mapped through a colormap or onto a range. Its input domain and its curve can be set. */
 export class Mapped extends Expr {
   /**
    * Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
@@ -249,6 +260,25 @@ export class Mapped extends Expr {
   domain(low: number | 'all', high?: number): Mapped {
     const domain = low === 'all' ? low : ([low, high!] as [number, number]);
     return new Mapped({ ...(this.node as ScaleNode | ColormapNode), domain });
+  }
+
+  /**
+   * Sets the value that maps to the middle. A domain that fits the values shown, or `'all'` of
+   * them, then reaches as far below the center as above it: `center(0)` keeps zero in the middle of
+   * a diverging colormap, whatever the values. An {@link Mapped.exponent} measures from the center.
+   * A domain given as two values stays as given.
+   */
+  center(center: number): Mapped {
+    return new Mapped({ ...(this.node as ScaleNode | ColormapNode), center });
+  }
+
+  /**
+   * Maps each value by its distance from the center, or from zero without one, raised to
+   * `exponent` with its sign kept. The domain's ends map the same way. `0.5` spreads small values
+   * apart as a square root does. It must be above 0. Defaults to 1, a linear mapping.
+   */
+  exponent(exponent: number): Mapped {
+    return new Mapped({ ...(this.node as ScaleNode | ColormapNode), exponent });
   }
 }
 
@@ -279,7 +309,7 @@ const state = (name: State): Expr => new Expr({ state: name });
 
 /**
  * Reads field `name` of each row. In JSON it is `'$name'`, or the `{ field }` form after `from()`,
- * `of()`, or `step()`.
+ * `of()`, `step()`, or `lag()`.
  */
 export const field = (name: string): Expr => new Expr(`$${name}`);
 /** Whether the row is selected. */
@@ -302,8 +332,10 @@ export const zoom = (): Expr => state('zoom');
 /**
  * A size in position units (degrees on the earth) in any space, so it scales as the view zooms.
  * `limits` bound its size on screen in CSS pixels: `units('$r', { atLeast: 2 })` grows with the
- * map and never shrinks below 2 pixels. A marker keeps its proportions, and the limits apply to its
- * larger side. Given only a number, the result also works as a theme length.
+ * map and never shrinks below 2 pixels. A limit is a number, or each row's own:
+ * `units('$r', { atMost: '$px' })` stops each row growing at its own pixels. A marker keeps its
+ * proportions, and the limits apply to its larger side. Given only a number, the result also works
+ * as a theme length.
  */
 export function units(size: number): { units: number };
 export function units(size: ExprInput, limits?: Omit<Units, 'units'>): Units;

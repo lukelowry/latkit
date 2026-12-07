@@ -30,7 +30,7 @@ import { frameBytes, type Patch } from './patch.js';
 
 /** Where a reader is in a recording's feed. */
 export interface LiveCursor {
-  /** The recording's name. Its rows and fields never change. */
+  /** The recording's name. Its rows never change. */
   readonly recording: string;
   /** The last batch taken, 0 before the first. A feed resumes with the batch after it. */
   readonly seq: bigint;
@@ -40,7 +40,10 @@ export interface LiveCursor {
 export interface LiveFrames extends LiveCursor {
   /** Says the update is a batch. */
   readonly kind: 'frames';
-  /** Prepared entries for all sampled levels in this batch. */
+  /**
+   * Prepared entries for all sampled levels in this batch, for the fields its listener takes. A
+   * reader holds the fields its last batch carried.
+   */
   readonly bytes: Uint8Array;
 }
 
@@ -57,8 +60,9 @@ export interface LivePublished {
    */
   readonly seq: bigint;
   /**
-   * Per field, in the writer's order, the end of the entries archived at each level from 0. Level
-   * 0 counts frames, and level `k` buckets of `8^k` frames.
+   * Per field, in the order the fields joined the recording ({@link TileWriter.fields}), the end
+   * of the entries archived at each level from 0. Level 0 counts frames, and level `k` buckets of
+   * `8^k` frames.
    */
   archived: readonly (readonly bigint[])[];
   /** Set once the recording ended, and the archive holds all of it. */
@@ -80,21 +84,21 @@ export interface TileStore {
 
 /**
  * Options for opening a recording with {@link Tiles.live}. A reader holds the entries not yet
- * archived as its writer does, within the recording's `maxPendingBytes`.
+ * archived of the fields its feed delivers, within the recording's `maxPendingBytes`.
  */
-export type LiveTilesOptions = TilesOptions & Wait & LiveSelection;
+export type LiveTilesOptions = TilesOptions & Wait;
 
-/** The recorded fields a live feed delivers, identified by table and field name. Omit for every field. */
+/** The recorded fields an update listener takes (see {@link TileWriter.on}). */
 export interface LiveSelection {
-  /** Subscribe the writer and open the reader with the same fields. To change them, open the new
-   * selection at a checkpoint and replay from its cursor. Static columns remain available. */
-  fields?: TileWriterOptions['fields'];
+  /**
+   * The fields, as table and field pairs. Omit for every field. A field may be named before it
+   * joins the recording.
+   */
+  fields?: readonly (readonly [string, string])[];
 }
 
 /** Options for {@link TileWriter.create}. */
 export interface TileWriterOptions {
-  /** The sampled fields recorded, as table and field pairs. A field's place names its files. */
-  fields: readonly (readonly [string, string])[];
   /** The recording's directory. */
   store: TileStore;
   /**
@@ -103,20 +107,30 @@ export interface TileWriterOptions {
    */
   recording?: string;
   /**
-   * Entries per span, a multiple of 8 up to 2^20. Defaults to the most, up to 256, that a span of
-   * every level fits `maxPendingBytes`.
+   * Entries per span of every field, a multiple of 8 up to 2^20. Defaults, for each field, to the
+   * most from 8 to 256 that keep one span of its frames under 1 MiB.
    */
   chunk?: number;
   /**
    * The most bytes of entries not yet archived, for the writer and every reader. An append past it
-   * waits for the archive. It stays the recording's, resumed or not. Defaults to 256 MiB.
+   * waits for the archive. Each field reserves one span of every level of it when it joins, and
+   * the append a field finds no room with fails as `limit`. It stays the recording's, resumed or
+   * not. Defaults to 256 MiB.
    */
   maxPendingBytes?: number;
 }
 
 type Ends = string[][];
+/** A recorded field: its files hold spans of `chunk` entries. */
+interface Listed {
+  table: string;
+  field: string;
+  chunk: number;
+}
 interface Frontier {
   seq: string;
+  /** The fields the rows of `archived` and `last` are for. */
+  fields: Listed[];
   archived: Ends;
   last: (number | null)[];
   final: boolean;
@@ -132,7 +146,9 @@ interface Coverage {
 /** `live.json`: see `docs/formats.md`. */
 interface Index {
   recording: string;
-  fields: readonly (readonly [string, string])[];
+  /** Every field that has joined, in file order: at least the checkpoint's. */
+  fields: readonly Listed[];
+  /** The entries per span every field takes, or 0 for each field's own. */
   chunk: number;
   maxPendingBytes: number;
   url: string;
@@ -144,51 +160,85 @@ interface Index {
 const encoder = new TextEncoder();
 const invalid = (reason: string) => thrown({ code: 'invalid', steps: ['recording'], reason });
 
-/** Resolve names once. File ordinals remain stable when fields have independent frame counts. */
-function selection(available: TileWriterOptions['fields'], requested: LiveSelection['fields']) {
-  if (requested === undefined) return undefined;
-  const tables = new Map<string, Map<string, number>>();
-  for (const [i, [table, field]] of available.entries()) {
-    let columns = tables.get(table);
-    if (!columns) {
-      columns = new Map();
-      tables.set(table, columns);
-    }
-    columns.set(field, i);
-  }
-  const ids = requested.map(([table, field]) => tables.get(table)?.get(field) ?? -1);
-  ids.sort((a, b) => a - b);
-  if (!ids.length || ids[0]! < 0 || ids.some((id, i) => i > 0 && id === ids[i - 1]))
-    throw invalid('select one or more distinct declared recording fields');
-  return ids.length === available.length ? undefined : Uint32Array.from(ids);
+type Listener = (update: LiveUpdate) => void;
+/**
+ * What an update listener takes: the fields it named, or every field, and the files its last batch
+ * carried, which its reader holds. Without them its reader holds every field, as one does that
+ * opened a checkpoint.
+ */
+interface Subscription {
+  names?: readonly (readonly [string, string])[];
+  held?: ReadonlySet<number>;
+}
+/** A subscription as a batch was planned for it. */
+interface Taker extends Subscription {
+  listener: Listener;
+  subscription: Subscription;
+  /** The files it takes of the batch, in ascending order. Every field without them. */
+  files?: number[];
+  /** The files among them its reader does not hold, which come as heads. */
+  heads: number[];
+}
+const fieldKey = (table: string, field: string) => table + '\0' + field;
+/** Each field's file, by its table and name. */
+const filesOf = (fields: readonly Listed[]) =>
+  new Map(fields.map(({ table, field }, file) => [fieldKey(table, field), file]));
+
+/** What a listener takes of a batch of the fields in `files`. */
+function taken({ names, held }: Subscription, files: ReadonlyMap<string, number>) {
+  if (!names && !held) return { files: undefined, heads: [] };
+  const all = names
+    ? [...new Set(names.flatMap(([table, field]) => files.get(fieldKey(table, field)) ?? []))]
+    : [...files.values()];
+  all.sort((a, b) => a - b);
+  return { files: all, heads: held ? all.filter((file) => !held.has(file)) : [] };
 }
 
-/** Copy complete producer-prepared sections for each subscriber, before any listener can transfer its buffer. */
-function deliveries(
-  bytes: Uint8Array,
-  filters: readonly (Uint32Array | undefined)[],
-  width: number,
+/** What each listener takes of the next batch, and what a worker encodes for them all. */
+function planned(
+  listeners: ReadonlyMap<Listener, Subscription>,
+  files: ReadonlyMap<string, number>,
 ) {
-  if (filters.length === 1 && (!filters[0] || filters[0].length === width)) return [bytes];
-  const sections = new Map<number, Uint8Array>();
-  if (filters.some((ids) => ids && ids.length < width)) {
+  const takers = Array.from(listeners, ([listener, subscription]): Taker => {
+    const { names, held } = subscription;
+    return { listener, subscription, names, held, ...taken(subscription, files) };
+  });
+  const union = (lists: number[][]) => Uint32Array.from(new Set(lists.flat())).sort();
+  return {
+    takers,
+    /** The files whose entries the batch carries. Every field without them. */
+    fields: takers.every((t) => t.files) ? union(takers.map((t) => t.files!)) : undefined,
+    /** The files whose heads it carries after their entries. */
+    heads: union(takers.map((t) => t.heads)),
+  };
+}
+
+/**
+ * Splits prepared batch `bytes` into each taker's copy, made before any listener can transfer its
+ * own. A worker writes a field's entries since the batch before, and after them its head when one
+ * was asked for. A field that joined in the batch has only its head. `whole` is the batch as a
+ * reader that holds every field takes it.
+ */
+function deliveries(bytes: Uint8Array, takers: readonly Taker[]) {
+  type Section = { since?: Uint8Array; head?: Uint8Array };
+  const sections = new Map<number, Section>();
+  let both = false;
+  if (takers.some((t) => t.files)) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     for (let at = 12; at < bytes.length;) {
-      const id = view.getUint32(at, true);
-      const next = at + 12 + Number(view.getBigUint64(at + 4, true));
-      if (next > bytes.length) throw invalid('incomplete prepared field');
-      sections.set(id, bytes.subarray(at, next));
+      const next =
+        at + 12 <= bytes.length ? at + 12 + Number(view.getBigUint64(at + 4, true)) : NaN;
+      if (!(next <= bytes.length)) throw incomplete();
+      const tag = view.getUint32(at, true);
+      const file = tag & 0x7fffffff;
+      const section = sections.get(file) ?? {};
+      section[tag >>> 31 ? 'head' : 'since'] = bytes.subarray(at, next);
+      both ||= !!section.since && !!section.head;
+      sections.set(file, section);
       at = next;
     }
   }
-  let original = true;
-  return filters.map((ids) => {
-    if (!ids || ids.length === width) {
-      if (!original) return bytes.slice();
-      original = false;
-      return bytes;
-    }
-    const parts = Array.from(ids, (id) => sections.get(id)!);
+  const packet = (parts: Uint8Array[]) => {
     const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 12));
     out.set(bytes.subarray(0, 12));
     let offset = 12;
@@ -197,19 +247,31 @@ function deliveries(
       offset += part.length;
     }
     return out;
+  };
+  let plain: Uint8Array | undefined;
+  const whole = () =>
+    (plain ??= both ? packet(Array.from(sections.values(), (s) => s.since ?? s.head!)) : bytes);
+  let original = true;
+  const copies = takers.map(({ files, heads }) => {
+    if (!files || (files.length === sections.size && !heads.length)) {
+      // A sole listener owns the original.
+      if (!original) return whole().slice();
+      original = false;
+      return whole();
+    }
+    return packet(
+      files.map((file) => {
+        const section = sections.get(file);
+        const part = heads.includes(file) ? section?.head : (section?.since ?? section?.head);
+        if (!part) throw incomplete();
+        return part;
+      }),
+    );
   });
+  return { whole, copies };
 }
-
-type Listener = (update: LiveUpdate) => void;
-function subscriptions(listeners: ReadonlyMap<Listener, Uint32Array | undefined>) {
-  const entries = [...listeners];
-  const filters = entries.map(([, fields]) => fields);
-  const fields =
-    filters.length && filters.every((ids) => ids !== undefined)
-      ? Uint32Array.from(new Set(filters.flatMap((ids) => Array.from(ids!)))).sort()
-      : undefined;
-  return { entries, filters, fields };
-}
+const incomplete = () =>
+  thrown({ code: 'io', message: 'recording worker returned an incomplete batch' });
 const limit = (message: string) => thrown({ code: 'limit', message });
 const format = (value: unknown) => encoder.encode(JSON.stringify(value));
 const maxCounter = (1n << 64n) - 1n;
@@ -251,8 +313,27 @@ function event(recording: string, c: Coverage): LivePublished {
     ...(c.final ? { final: true as const } : {}),
   });
 }
-/** Whether two lists of archived entry ends are equal. */
-const same = (a: Ends, b: Ends) => JSON.stringify(a) === JSON.stringify(b);
+/** A publication's archived entry ends as JSON, counts written in decimal. */
+const ends = (p: LivePublished) => JSON.stringify(p.archived.map((row) => row.map(String)));
+/** Whether two lists of archived entry ends are equal, a field one leaves out having none. */
+function same(a: Ends, b: Ends) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++)
+    for (let l = 0; l <= summaryLevels; l++)
+      if ((a[i]?.[l] ?? '0') !== (b[i]?.[l] ?? '0')) return false;
+  return true;
+}
+/** Whether `n` is a span's entries: a multiple of 8 from 8 to 2^20. */
+const spans = (n: unknown): n is number =>
+  Number.isSafeInteger(n) &&
+  (n as number) >= 8 &&
+  (n as number) <= 2 ** 20 &&
+  (n as number) % 8 === 0;
+const listed = (fields: unknown): fields is Listed[] =>
+  Array.isArray(fields) &&
+  fields.every(
+    (f: Partial<Listed> | null) =>
+      typeof f?.table === 'string' && typeof f.field === 'string' && spans(f.chunk),
+  );
 
 /** A retry may start only after every put in this bounded group has settled. */
 async function putAll(store: TileStore, prefix: string, files: readonly FileBytes[]) {
@@ -269,11 +350,9 @@ function decodeIndex(bytes: Uint8Array): Index {
     if (
       !i.checkpoint ||
       !i.published ||
-      !Array.isArray(i.fields) ||
-      !Number.isSafeInteger(i.chunk) ||
-      i.chunk < 8 ||
-      i.chunk > 2 ** 20 ||
-      i.chunk % 8 !== 0 ||
+      !listed(i.fields) ||
+      !listed(i.checkpoint.fields) ||
+      !(i.chunk === 0 || spans(i.chunk)) ||
       typeof i.maxPendingBytes !== 'number' ||
       typeof i.checkpoint.data !== 'string' ||
       typeof i.url !== 'string' ||
@@ -301,7 +380,6 @@ function decodeIndex(bytes: Uint8Array): Index {
  * and fetch the archived spans they need from the recording's directory.
  */
 export class LiveTiles extends Tiles {
-  readonly #fields?: Uint32Array;
   readonly #source: bindings.Source;
   readonly #index: Index;
   #seq: bigint;
@@ -318,14 +396,11 @@ export class LiveTiles extends Tiles {
   ) {
     super(name, url, options);
     this.#index = index;
-    this.#fields = selection(index.fields, options.fields);
     if (index.ending !== null) this.#endsAt = BigInt(index.ending);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#coverage = {
       seq: index.checkpoint.seq,
-      archived: this.#fields
-        ? Array.from(this.#fields, (i) => index.checkpoint.archived[i]!)
-        : index.checkpoint.archived,
+      archived: index.checkpoint.archived,
       final: index.checkpoint.final,
     };
     this.#source = wasm().Source.live(
@@ -335,7 +410,6 @@ export class LiveTiles extends Tiles {
       base,
       metadata(index, index.checkpoint),
       options.fetch && bytesFrom(options.fetch),
-      this.#fields,
     );
     attachLive(this, this.#source);
     try {
@@ -404,8 +478,9 @@ export class LiveTiles extends Tiles {
         throw invalid('expected the next batch; replay from the cursor');
       if (!(update.bytes instanceof Uint8Array)) throw invalid('expected prepared frame bytes');
       const pending = this.#pending?.seq === update.seq ? this.#pending : undefined;
-      const ends = pending && JSON.stringify(pending.archived.map((row) => row.map(String)));
-      if (!this.#source.install(update.seq, update.bytes, ends, pending?.final)) {
+      if (
+        !this.#source.install(update.seq, update.bytes, pending && ends(pending), pending?.final)
+      ) {
         this.#pending = undefined;
         throw invalid('publication disagrees with the batch; replay from the cursor');
       }
@@ -420,20 +495,10 @@ export class LiveTiles extends Tiles {
       throw invalid('invalid final publication flag');
     if (
       !Array.isArray(update.archived) ||
-      update.archived.length !== this.#index.fields.length ||
       update.archived.some((r) => !Array.isArray(r) || r.length !== summaryLevels + 1)
     )
-      throw invalid('invalid publication field or level counts');
+      throw invalid('invalid publication level counts');
     for (const r of update.archived) for (const n of r) count(n);
-    if (this.#fields)
-      update = { ...update, archived: Array.from(this.#fields, (i) => update.archived[i]!) };
-    if (
-      !update.final &&
-      update.archived.some((r: readonly bigint[]) =>
-        r.some((n) => n % BigInt(this.#index.chunk) !== 0n),
-      )
-    )
-      throw invalid('a publication before the last ends at span boundaries');
     const prior = this.#pending ?? event(this.#index.recording, this.#coverage);
     const ending = prior.final ? prior.seq : this.#endsAt;
     if (ending !== undefined && (update.seq > ending || (update.final && update.seq !== ending)))
@@ -442,43 +507,37 @@ export class LiveTiles extends Tiles {
       throw invalid('the recording ends before an accepted batch or publication');
     if (update.seq < prior.seq) return;
     if (prior.final && !update.final) return;
-    if (
-      prior.final &&
-      update.final &&
-      update.archived.some((r: readonly bigint[], i) =>
-        r.some((n, l) => n !== prior.archived[i]![l]),
-      )
-    )
+    // A field joins after the publications before it, with nothing archived.
+    const fields = Math.max(update.archived.length, prior.archived.length);
+    const compared = (differs: (now: bigint, before: bigint) => boolean) => {
+      for (let i = 0; i < fields; i++)
+        for (let l = 0; l <= summaryLevels; l++)
+          if (differs(update.archived[i]?.[l] ?? 0n, prior.archived[i]?.[l] ?? 0n)) return true;
+      return false;
+    };
+    if (prior.final && update.final && compared((now, before) => now !== before))
       throw invalid('the final publication changed');
-    if (
-      update.archived.some((row: readonly bigint[], i) =>
-        row.some((v, l) => v < prior.archived[i]![l]!),
-      )
-    )
-      throw invalid('archived entries moved backwards');
+    if (compared((now, before) => now < before)) throw invalid('archived entries moved backwards');
     this.#pending = { ...update, archived: update.archived.map((r: readonly bigint[]) => [...r]) };
   }
 
   #drain() {
     const p = this.#pending;
     if (!p) return;
-    // A reader that joined late may learn of spans archived past the batches it took. It releases
-    // the entries it holds of them as it takes the batches, however tight its byte limit.
-    const ahead = p.seq > this.#seq;
-    const possible = ahead ? (JSON.parse(this.#source.publishable()) as Ends) : undefined;
-    const archived = p.archived.map((r, i) =>
-      r.map((n, l) => (possible && n > BigInt(possible[i]![l]!) ? possible[i]![l]! : String(n))),
-    );
-    if (!ahead) this.#pending = undefined;
-    const final = !ahead && !!p.final;
-    const seq = ahead ? this.#seq : p.seq;
-    if (final === this.#coverage.final && same(archived, this.#coverage.archived)) {
-      this.#coverage.seq = String(seq);
+    // A publication the source refuses is dropped, so the reader goes on from its cursor.
+    this.#pending = undefined;
+    if (!this.#source.publish(p.seq, ends(p), !!p.final)) {
+      // A reader that joined late may learn of spans archived past the batches it took. It
+      // released the entries it holds of them, and is offered the publication after each batch.
+      this.#pending = p;
       return;
     }
-    this.#source.publish(seq, JSON.stringify(archived), final);
-    this.#coverage = { seq: String(seq), archived, final };
-    if (final) this.#endsAt = seq;
+    this.#coverage = {
+      seq: String(p.seq),
+      archived: p.archived.map((r) => r.map(String)),
+      final: !!p.final,
+    };
+    if (p.final) this.#endsAt = p.seq;
   }
 
   /** Stops accepting feed updates. Attached views keep drawing their pages. */
@@ -503,24 +562,25 @@ async function readStored(store: TileStore, path: string, until = due()) {
   return (await bytesOf(await waited(store.read(path), until, 'opening recording'), until)).bytes;
 }
 
+/** What opens a recording's copy at `frontier` (see `Recording::open`). */
 function metadata(index: Index, frontier: Frontier) {
   return JSON.stringify({
     ...frontier,
-    fields: index.fields,
     chunk: index.chunk,
     maxPendingBytes: index.maxPendingBytes,
   });
 }
 
 /**
- * Records a feed of numbered batches of appends to a dataset's sampled fields. Its
- * {@link TileWriter.source} draws every batch as it arrives. In the background, each span of
- * `chunk` entries the batches complete is written to the store and published, which frees its
- * memory: views fetch it again when they need it. Readers elsewhere follow the same feed with
- * {@link Tiles.live}. {@link TileWriter.finish} leaves a time-tile archive that {@link Tiles} read.
+ * Records a feed of numbered batches of appends to a dataset's sampled fields. A field joins the
+ * recording with its first append. Its {@link TileWriter.source} draws every batch as it arrives.
+ * In the background, each span of entries the batches complete is written to the store and
+ * published, which frees its memory: views fetch it again when they need it. Readers elsewhere
+ * follow the same feed with {@link Tiles.live}. {@link TileWriter.finish} leaves a time-tile
+ * archive that {@link Tiles} read.
  *
  * ```ts
- * const writer = await TileWriter.create(grid, { fields: [['Bus', 'vm']], store });
+ * const writer = await TileWriter.create(grid, { store });
  * view.sources = [await writer.source()];
  * for await (const patch of results) await writer.append(patch);
  * await writer.finish();
@@ -547,14 +607,20 @@ export class TileWriter {
   #endsAt?: bigint;
   readonly #lifetime = new AbortController();
   #released = false;
-  readonly #updates = new Map<Listener, Uint32Array | undefined>();
-  #subscriptions?: ReturnType<typeof subscriptions>;
+  /** The fields that have joined, in file order. `live.json` lists them once it is `#index.fields`. */
+  #fields: readonly Listed[];
+  #files: ReadonlyMap<string, number>;
+  readonly #updates = new Map<Listener, Subscription>();
+  /** What the next batch carries for the listeners, until they, their readers, or the fields change. */
+  #plan?: ReturnType<typeof planned>;
   readonly #errors = new Set<(error: Error) => void>();
 
   private constructor(name: string, store: TileStore, index: Index, base: Uint8Array) {
     this.#name = name;
     this.#store = store;
     this.#index = index;
+    this.#fields = index.checkpoint.fields;
+    this.#files = filesOf(this.#fields);
     this.#seq = BigInt(index.checkpoint.seq);
     this.#owner = new Ingest(
       base,
@@ -606,41 +672,35 @@ export class TileWriter {
   }
 
   /**
-   * Starts recording `fields` of the tables of `base`, which holds at least the axis and the
-   * tables' rows, and publishes the recording's `live.json` to the store.
+   * Starts a recording of the tables of `base`, which holds at least the axis and the tables'
+   * rows, and publishes the recording's `live.json` to the store. A sampled field joins the
+   * recording with its first append.
    */
   static async create(
     base: Data | Snapshot | Uint8Array,
     options: TileWriterOptions,
   ): Promise<TileWriter> {
     const recording = named(options.recording ?? random());
-    const fields = options.fields.map(([t, f]) => [t, f] as const);
-    const archived = fields.map(() => Array<string>(summaryLevels + 1).fill('0'));
-    const checkpoint = {
+    const fields: Listed[] = [];
+    const checkpoint: Checkpoint = {
       seq: '0',
       data: recording + '/base.latk',
-      last: fields.map(() => null),
-      archived,
+      fields,
+      last: [],
+      archived: [],
       final: false,
     };
     const maxPendingBytes = budget(options.maxPendingBytes);
-    if (
-      options.chunk !== undefined &&
-      (!Number.isSafeInteger(options.chunk) ||
-        options.chunk < 8 ||
-        options.chunk > 2 ** 20 ||
-        options.chunk % 8 !== 0)
-    )
+    if (options.chunk !== undefined && !spans(options.chunk))
       throw invalid('chunk must be a multiple of eight between 8 and 2^20');
-    const chunk = options.chunk ?? 0;
     const index: Index = {
       recording,
       fields,
-      chunk,
+      chunk: options.chunk ?? 0,
       maxPendingBytes,
       url: recording + '/{field}/{level}/{index}.latk',
       checkpoint,
-      published: { seq: '0', archived, final: false },
+      published: { seq: '0', archived: [], final: false },
       ending: null,
     };
     const bytes = base instanceof Uint8Array ? new Uint8Array(base) : base.toBytes();
@@ -648,7 +708,6 @@ export class TileWriter {
     try {
       const opened = await writer.#owner.describe();
       writer.#name = opened.name!;
-      index.chunk = opened.chunk!;
       await options.store.put(checkpoint.data, bytes);
       await options.store.publish('live.json', format(index));
     } catch (cause) {
@@ -672,7 +731,7 @@ export class TileWriter {
     try {
       await waited(writer.#owner.describe(), until, 'opening recording');
       if (!index.published.final) {
-        const release = await writer.#replayed(writer.#seq);
+        const release = writer.#replayed(writer.#seq);
         if (release) {
           await writer.#owner.run(release);
           writer.#owner.accepted(release);
@@ -693,11 +752,20 @@ export class TileWriter {
   }
 
   /**
-   * Appends the next batch: appends of every row of the recorded fields, at coordinates that do
-   * not decrease. Await each before the next. Resolves once the writer's views can draw it, with
-   * the accepted cursor. Keep the input unchanged until this call settles: writers share an
-   * allowance for copying batches into workers. Waits for the archive when the entries not yet archived would
-   * pass `maxPendingBytes`, and then fails as the archive failed.
+   * The fields recorded so far, as table and field pairs in the order they joined. A publication
+   * lists its archived entries in this order.
+   */
+  get fields(): readonly (readonly [string, string])[] {
+    return this.#fields.map(({ table, field }) => [table, field] as const);
+  }
+
+  /**
+   * Appends the next batch: appends of every row of sampled fields, at coordinates that do not
+   * decrease. A field joins the recording with its first append. Await each before the next.
+   * Resolves once the writer's views can draw it, with the accepted cursor. Keep the input
+   * unchanged until this call settles: writers share an allowance for copying batches into
+   * workers. Waits for the archive when the entries not yet archived would pass
+   * `maxPendingBytes`, and then fails as the archive failed.
    */
   async append(patch: Patch | Uint8Array): Promise<LiveCursor> {
     this.#check();
@@ -710,10 +778,11 @@ export class TileWriter {
       stagedInputs.run(input.byteLength, this.#lifetime.signal, () => {
         const command: Batch = { kind: 'append', seq, bytes: new Uint8Array(input), frames: false };
         return this.#command(async () => {
-          const { entries, filters, fields } = (this.#subscriptions ??= subscriptions(
-            this.#updates,
-          ));
-          command.frames = this.#local ? true : (fields ?? filters.length > 0);
+          const plan = (this.#plan ??= planned(this.#updates, this.#files));
+          command.frames = !!this.#local || plan.takers.length > 0;
+          // The writer's own reader holds every field.
+          command.fields = this.#local ? undefined : plan.fields;
+          command.heads = plan.heads;
           const answer = await this.#owner.run(command);
           const update: LiveFrames | undefined = command.frames
             ? { recording: this.#index.recording, seq, kind: 'frames', bytes: answer.bytes! }
@@ -721,30 +790,31 @@ export class TileWriter {
           let released: Release | undefined;
           let payloads: Uint8Array[] | undefined;
           let anchor;
+          let fields = this.#fields;
+          let { takers } = plan;
           try {
             if (
               typeof answer.ready !== 'boolean' ||
               (command.frames && !(answer.bytes instanceof Uint8Array))
             )
-              throw thrown({
-                code: 'io',
-                message: 'recording worker returned an incomplete batch',
-              });
+              throw incomplete();
+            if (answer.fields !== undefined) {
+              // Fields joined with this batch, which carries the head of each.
+              const joined: unknown = JSON.parse(answer.fields);
+              if (!listed(joined) || joined.length <= fields.length) throw incomplete();
+              fields = joined;
+              const files = filesOf(fields);
+              takers = takers.map((taker) => ({ ...taker, ...taken(taker, files) }));
+            }
             this.#check();
-            released = await this.#replayed(seq);
+            released = this.#replayed(seq);
             if (released) await this.#owner.run(released);
             if (this.#owner.requiresCheckpoint(command.bytes.byteLength))
               anchor = await this.#owner.capture();
             if (update) {
-              if (entries.length)
-                payloads = deliveries(
-                  update.bytes,
-                  filters,
-                  typeof command.frames === 'boolean'
-                    ? this.#index.fields.length
-                    : command.frames.length,
-                );
-              this.#local?.reader.receive(update);
+              const split = deliveries(update.bytes, takers);
+              payloads = split.copies;
+              this.#local?.reader.receive({ ...update, bytes: split.whole() });
             }
           } catch (error) {
             this.#owner.reset();
@@ -756,11 +826,24 @@ export class TileWriter {
             if (released) this.#owner.accepted(released);
           }
           this.#seq = seq;
+          if (fields !== this.#fields) {
+            this.#fields = fields;
+            this.#files = filesOf(fields);
+            this.#plan = undefined;
+          }
           if (update && payloads) {
-            // Each subscriber may transfer its buffer. A sole subscriber owns the original.
-            for (const [i, [listener, filter]] of entries.entries()) {
-              if (this.#updates.has(listener) && this.#updates.get(listener) === filter)
-                heard(listener, { ...update, bytes: payloads[i]! });
+            // Each listener may transfer its buffer.
+            for (const [
+              i,
+              { listener, subscription, names, held, files, heads },
+            ] of takers.entries()) {
+              if (this.#updates.get(listener) !== subscription) continue;
+              if (files && (!names || !held || heads.length || files.length !== held.size)) {
+                // Its readers now hold these fields, or with no names, every field.
+                subscription.held = names && new Set(files);
+                this.#plan = undefined;
+              }
+              heard(listener, { ...update, bytes: payloads[i]! });
             }
           }
           return answer;
@@ -787,7 +870,13 @@ export class TileWriter {
     }
   }
 
-  /** Announces prepared frames and durable publications. Each listener owns its frame buffer. */
+  /**
+   * Reports each batch as readers take it, and each publication. Each listener owns its frame
+   * buffer. With `fields`, a listener's batches carry only those fields, from the next append: a
+   * reader follows them from a checkpoint of the batches before. Call it again with the same
+   * listener to change its fields. The next batch then carries all that is not yet archived of each
+   * field added, so its readers go on without opening the recording again.
+   */
   on(type: 'update', listener: (update: LiveUpdate) => void, options?: LiveSelection): () => void;
   /** Reports a storage failure. Later appends, checkpoints and finish retry it. */
   on(type: 'error', listener: (error: Error) => void): () => void;
@@ -797,34 +886,33 @@ export class TileWriter {
     options: LiveSelection = {},
   ): () => void {
     if (type === 'update') {
-      this.#updates.set(listener, selection(this.#index.fields, options.fields));
-      this.#subscriptions = undefined;
+      const names = options.fields?.map(([table, field]) => [table, field] as const);
+      const subscription = this.#updates.get(listener);
+      if (subscription) subscription.names = names;
+      else this.#updates.set(listener, { names });
+      this.#plan = undefined;
       return () => {
         this.#updates.delete(listener);
-        this.#subscriptions = undefined;
+        this.#plan = undefined;
       };
     }
     this.#errors.add(listener);
     return () => this.#errors.delete(listener);
   }
 
-  /** A resumed writer releases previously published spans as input is replayed. */
-  async #replayed(seq: bigint): Promise<Release | undefined> {
+  /**
+   * The release a resumed writer takes with batch `seq` of those its recording published. Its
+   * worker releases the whole spans it holds of them, and after the last, all of them.
+   */
+  #replayed(seq: bigint): Release | undefined {
     const coverage = this.#index.published;
     const published = BigInt(coverage.seq);
     if (seq > published) return;
-    let archived = coverage.archived;
-    if (seq < published) {
-      const possible = JSON.parse((await this.#owner.run({ kind: 'possible' })).metadata!) as Ends;
-      archived = possible.map((row, i) =>
-        row.map((n, l) => (BigInt(n) < BigInt(archived[i]![l]!) ? n : archived[i]![l]!)),
-      );
-    }
     return {
       kind: 'release',
-      seq,
-      ends: JSON.stringify(archived),
-      final: seq === published && coverage.final,
+      seq: published,
+      ends: JSON.stringify(coverage.archived),
+      final: coverage.final,
     };
   }
 
@@ -975,6 +1063,8 @@ export class TileWriter {
     });
     try {
       if (!final && same(coverage.archived, this.#index.published.archived)) return undefined;
+      // `live.json` lists a field before its first span is written.
+      if (this.#index.fields !== this.#fields) await this.#reindex({});
       let nextBytes = first.nextBytes!;
       while (nextBytes > 0) {
         const bytes = Math.max(1024 * 1024, nextBytes);
@@ -1023,9 +1113,9 @@ export class TileWriter {
     }
   }
 
-  /** Publishes `live.json` with `change`, and keeps it as the writer's index. */
+  /** Publishes `live.json` with `change` and the fields so far, and keeps it as the writer's index. */
   async #reindex(change: Partial<Index>) {
-    const index = { ...this.#index, ...change };
+    const index = { ...this.#index, ...change, fields: this.#fields };
     await this.#store.publish('live.json', format(index));
     this.#index = index;
   }

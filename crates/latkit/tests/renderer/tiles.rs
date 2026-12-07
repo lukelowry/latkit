@@ -3,6 +3,7 @@
 //! as data.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::common::{self, SETTLE, SIZE, at, errors, failures, frame, gpu, plain_theme, step};
@@ -20,7 +21,7 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").replace(Table::new("Signal", Ids::count(2)))).unwrap();
-    let mut state = latkit::Recording::new(data.snapshot(), vec![("Signal".into(), "v".into())], 8, 1 << 20).unwrap();
+    let mut state = latkit::Recording::new(data.snapshot(), Some(8), 1 << 20).unwrap();
     let files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let reads = Arc::new(Mutex::new(Vec::new()));
     let miss = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -71,8 +72,9 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
             let mut fresh = open(data.snapshot().into(), [0., 80.]);
             assert!(common::settle(&gpu, &mut fresh).pixels() == drawn, "full and incremental plans agree at {end}");
         }
-        tiles.publish(seq, state.publishable(false), false).unwrap();
-        state.publish(seq, state.publishable(false), false).unwrap();
+        let ends = state.publishable(false);
+        tiles.publish(seq, &ends, false).unwrap();
+        state.publish(seq, &ends, false).unwrap();
         let uploaded = gpu.work().uploaded;
         assert!(
             common::settle(&gpu, &mut peer).pixels() == expected,
@@ -81,12 +83,21 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
         assert_eq!(gpu.work().uploaded, uploaded, "a peer borrows the already uploaded pages");
         assert!(common::settle(&gpu, &mut view).pixels() == drawn, "publishing leaves visible pixels in place");
     }
-    assert!(reads.lock().unwrap().is_empty(), "an attached view fetched its own recording");
+    // A late view finds the frames the recording released while views drew it.
+    reference.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
+    let expected = common::settle(&gpu, &mut reference).pixels();
+    let mut late = open(tiles.clone().into(), [2., 12.]);
+    assert!(common::settle(&gpu, &mut late).pixels() == expected, "a late view draws the released frames");
+    assert!(reads.lock().unwrap().is_empty(), "a view fetched what its GPU kept of the recording");
+    // Another GPU kept none of them, and reads the archive.
     miss.store(true, std::sync::atomic::Ordering::Relaxed);
-    let mut history = open(tiles.clone().into(), [2., 12.]);
+    let other = common::gpu();
+    let mut history = View::new(&other, scene.clone());
+    history.set_sources([tiles.clone()]).unwrap();
+    history.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
     let mut reported = false;
     for _ in 0..SETTLE {
-        step(&gpu, &mut history);
+        step(&other, &mut history);
         if failures(&mut history).is_some_and(|errors| !errors.is_empty()) {
             reported = true;
             break;
@@ -95,9 +106,8 @@ fn a_shared_live_tail_matches_data_across_publication_and_history_reads() {
     assert!(reported, "a missing durable span is a retryable failure");
     miss.store(false, std::sync::atomic::Ordering::Relaxed);
     tiles.refresh();
-    reference.set_camera(Camera::Plot { x: [2., 12.], y: Some([-2., 2.]), follow: None });
-    assert_eq!(common::settle(&gpu, &mut history).pixels(), common::settle(&gpu, &mut reference).pixels());
-    assert!(!reads.lock().unwrap().is_empty(), "a late view reads archived spans");
+    assert!(common::settle(&other, &mut history).pixels() == expected, "archived spans draw as the data does");
+    assert!(!reads.lock().unwrap().is_empty(), "a view on another GPU reads archived spans");
     reads.lock().unwrap().clear();
     check_live_detail(&gpu, &mut view, &tiles, &data, &mut state, &files, open);
     assert!(reads.lock().unwrap().is_empty(), "automatic detail changes reuse the locally archived summaries");
@@ -127,8 +137,9 @@ fn check_live_detail(
         for (p, b) in state.archive(false) {
             files.lock().unwrap().insert(p, b);
         }
-        tiles.publish(seq, state.publishable(false), false).unwrap();
-        state.publish(seq, state.publishable(false), false).unwrap();
+        let ends = state.publishable(false);
+        tiles.publish(seq, &ends, false).unwrap();
+        state.publish(seq, &ends, false).unwrap();
         let actual = common::settle(gpu, view).pixels();
         if i >= 17 {
             let mut fresh = open(data.snapshot().into(), [0., 1500.]);
@@ -454,7 +465,9 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
         .collect();
     let volts: Vec<f64> =
         (0..1001).flat_map(|i| [if i == 1000 { 2.0 } else { 0.4 + f64::from(i % 2) * 0.4 }, 0.15]).collect();
-    recorded.apply(Patch::new().append("Bus", &times, [("v", volts), ("unused", vec![7.; 2 * times.len()])])).unwrap();
+    let base = recorded.snapshot();
+    let unused = vec![7.; 2 * times.len()];
+    recorded.apply(Patch::new().append("Bus", &times, [("v", volts.clone()), ("unused", unused.clone())])).unwrap();
     let mut files = BTreeMap::new();
     recorded
         .snapshot()
@@ -465,16 +478,30 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
         .unwrap();
     let files = Arc::new(Files { files, asked: Mutex::default() });
     gpu.set_host(ServingFiles(files.clone()));
-    let mut writer = latkit::Recording::new(
-        recorded.snapshot(),
-        vec![("Bus".into(), "unused".into()), ("Bus".into(), "v".into())],
-        8,
-        1 << 20,
-    )
-    .unwrap();
-    writer.publish(0, writer.publishable(true), true).unwrap();
-    let selected = (*writer).clone().selected(vec![1]).unwrap();
-    let live = Tiles::live("run", "live.json", selected, "{field}/{level}/{index}.latk".into());
+    // The tiles of the files, whose fetches `hold` holds back.
+    let (hold, held) = (Arc::new(AtomicBool::new(false)), Held::default());
+    let tiles = Tiles::new("run", "frames.json").fetch({
+        let (files, hold, held) = (files.clone(), hold.clone(), held.clone());
+        move |request: &Request| {
+            let answer = ServingFiles(files.clone()).fetch(request);
+            if !hold.load(Ordering::Relaxed) {
+                return answer;
+            }
+            let (pending, resolver) = Pending::new();
+            held.lock().unwrap().push((resolver, answer.take().and_then(Result::ok)));
+            pending
+        }
+    });
+    // A reader of the recording that follows only `v`, the second field to join it.
+    let mut writer = latkit::Recording::new(base, Some(8), 1 << 20).unwrap();
+    let live = Tiles::live("run", "live.json", (*writer).clone(), "{field}/{level}/{index}.latk".into());
+    let first = writer.append(1, Patch::new().append("Bus", &times, [("unused", unused)])).unwrap().encode();
+    live.install(1, &first, None).unwrap();
+    let batch = writer.append(2, Patch::new().append("Bus", &times, [("v", volts)])).unwrap();
+    live.install(2, &batch.encode_fields(Some(&[1]), &[]), None).unwrap();
+    let ends = writer.publishable(true);
+    writer.publish(2, &ends, true).unwrap();
+    live.publish(2, &ends, true).unwrap();
     for history in [false, true] {
         let ramp = latkit::field("v").from_table("run", "Bus").colormap(latkit::Colormap::GRAYS);
         let color = if history { ramp.domain_all() } else { ramp.domain(0.0..=2.0) };
@@ -488,19 +515,33 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
             view
         };
         let mut direct = open(Source::from(&recorded));
-        let mut tiled = open(Tiles::new("run", "frames.json").into());
+        let mut tiled = open(tiles.clone().into());
         let mut projected = open(live.clone().into());
+        let pair = |pixels: Vec<[u8; 4]>| [at(&pixels, C - 24, C), at(&pixels, C + 24, C)];
+        let colors = |v: &mut View, t: f64| {
+            v.set_at(t);
+            pair(common::settle(&gpu, v).pixels())
+        };
         for t in [times[1000], times[327].midpoint(times[328]), times[29], times[998], times[0]] {
-            let colors = |v: &mut View| {
-                v.set_at(t);
-                let pixels = common::settle(&gpu, v).pixels();
-                [at(&pixels, C - 24, C), at(&pixels, C + 24, C)]
-            };
-            let expected = colors(&mut direct);
+            let expected = colors(&mut direct, t);
             assert_ne!(expected[0], expected[1], "the two buses have distinct voltages");
-            assert_eq!(colors(&mut tiled), expected, "history {history}, coordinate {t}");
-            assert_eq!(colors(&mut projected), expected, "projected history {history}, coordinate {t}");
+            assert_eq!(colors(&mut tiled, t), expected, "history {history}, coordinate {t}");
+            assert_eq!(colors(&mut projected, t), expected, "projected history {history}, coordinate {t}");
         }
+        // A seek to frames the tiles have yet to fetch shows the frames it showed until they land.
+        let (shown, far) = (colors(&mut direct, times[0]), times[601 + 200 * usize::from(history)]);
+        hold.store(true, Ordering::Relaxed);
+        tiled.set_at(far);
+        assert_eq!(pair(frame(&gpu, &mut tiled).pixels()), shown, "a seek shows the frames held until its own land");
+        assert!(!tiled.complete(), "and the view waits for them");
+        hold.store(false, Ordering::Relaxed);
+        for (resolver, file) in held.lock().unwrap().drain(..) {
+            resolver.resolve(file.ok_or_else(|| latkit::Error::Io("no such file".into())));
+        }
+        let landed = colors(&mut tiled, far);
+        assert_eq!(landed, colors(&mut direct, far), "then its own");
+        assert_ne!(landed, shown, "which differ");
+        assert_eq!(colors(&mut projected, far), landed, "projected history {history}");
         for view in [&mut tiled, &mut projected] {
             view.set_scene(Scene::new(common::plane()).theme(plain_theme()));
             common::settle(&gpu, view);
@@ -511,6 +552,11 @@ fn joined_recorded_colors_match_memory_across_time_tiles() {
             assert_eq!(common::settle(&gpu, view).pixels(), common::settle(&gpu, &mut direct).pixels());
         }
     }
+    fetched_few_raw_tiles_of_v(&files);
+}
+
+/// Asserts the views fetched no tile of `unused` and, of `v`, only a few raw ones.
+fn fetched_few_raw_tiles_of_v(files: &Files) {
     let asked = files.asked.lock().unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&files.files["frames.json"]).unwrap();
     let fields = manifest["frames"].as_array().unwrap();

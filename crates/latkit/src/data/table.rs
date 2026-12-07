@@ -168,6 +168,11 @@ impl Reference {
         Reference { to, ids, rows, resolved: Arc::new([]), version: Version::next(), inverse: Arc::default() }
     }
 
+    /// The id that row `row` names, whether or not its table has a row with it.
+    pub(crate) fn key(&self, row: usize) -> Option<IdRef<'_>> {
+        self.ids.at(row).and_then(|(values, i)| super::ids::key(values, i))
+    }
+
     /// The target row that row `row` references, if it is wired.
     pub(crate) fn target(&self, row: usize) -> Option<u32> {
         match self.rows.get(row)? {
@@ -458,6 +463,15 @@ impl Table {
     /// The row with `id`.
     pub(crate) fn row(&self, id: IdRef<'_>) -> Option<usize> {
         self.index().ok()?.get(&self.ids, id)
+    }
+
+    /// The id row `row` reads another table by: the id `reference` names for it, or without a
+    /// reference, its own.
+    pub(crate) fn join_key<'a>(&'a self, row: usize, reference: Option<&'a Reference>) -> Option<IdRef<'a>> {
+        match reference {
+            Some(reference) => reference.key(row),
+            None => self.ids.key(row),
+        }
     }
 
     pub(crate) fn index(&self) -> Result<&Index> {

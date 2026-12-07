@@ -38,10 +38,6 @@ use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::MarkKind;
 use crate::stamp::stamp_of;
 
-/// The widest a row in a slate strokes, in CSS pixels. A strip draws the segments within a
-/// stroke's reach of its columns, so the reach has a bound.
-pub(super) const WIDEST: f32 = 64.0;
-
 /// How many of a plan's first points may start the run it shares with the plan before it.
 const FIRST: u32 = 8;
 
@@ -665,7 +661,7 @@ impl View {
         let width = shown.mark.stroke().map_or(theme.line.width, |stroke| stroke.widest(theme.line.width));
         let halo = super::uniforms::px(theme.line.halo, &self.scene, projected).max(0.0);
         let glow = shown.mark.active_glow().map_or(0.0, |glow| glow.radius);
-        let css = 0.5 * width.clamp(0.75, WIDEST) + halo + glow + 1.0;
+        let css = 0.5 * width.clamp(0.75, crate::scene::lines::TRACE_WIDEST) + halo + glow + 1.0;
         (f64::from(css * self.pixel_ratio)).ceil() as i64 + 2
     }
 

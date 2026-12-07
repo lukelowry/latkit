@@ -29,21 +29,36 @@ impl Ingest {
         latkit::Recording::open(base, metadata).map(Ingest).map_err(failure)
     }
 
-    /// Accepts raw input once. Omitted fields skip encoding, an empty selection delivers every field.
-    pub fn append(&mut self, seq: u64, bytes: &[u8], fields: Option<Vec<u32>>) -> Result<Option<Vec<u8>>, JsValue> {
+    /// Accepts raw input once. With `frames` it returns the batch as readers install it: the
+    /// fields `fields` names by file, or every field without it, and the heads of the fields
+    /// `heads` names (see `Appended::encode_fields`).
+    #[expect(clippy::needless_pass_by_value, reason = "wasm-bindgen passes an optional list owned")]
+    pub fn append(
+        &mut self,
+        seq: u64,
+        bytes: &[u8],
+        frames: bool,
+        fields: Option<Vec<u32>>,
+        heads: &[u32],
+    ) -> Result<Option<Vec<u8>>, JsValue> {
         let patch = latkit::Patch::from_bytes(bytes).map_err(failure)?;
         let accepted = self.0.append(seq, patch).map_err(failure)?;
-        Ok(fields.map(|ids| accepted.encode_fields((!ids.is_empty()).then_some(ids.as_slice()))))
+        Ok(frames.then(|| accepted.encode_fields(fields.as_deref(), heads)))
     }
 
-    /// Drops spans made durable.
-    pub fn publish(&mut self, seq: u64, ends: &str, terminal: bool) -> Result<(), JsValue> {
-        self.0.publish(seq, latkit::RecordingHead::published_ends(ends).map_err(failure)?, terminal).map_err(failure)
+    /// Drops spans made durable. False for a publication of a batch yet to be appended, which
+    /// drops what the batches so far hold of it.
+    pub fn publish(&mut self, seq: u64, ends: &str, terminal: bool) -> Result<bool, JsValue> {
+        self.0.publish(seq, &latkit::RecordingHead::published_ends(ends).map_err(failure)?, terminal).map_err(failure)
     }
 
-    /// Entries in each archive span.
-    pub fn chunk(&self) -> u32 {
-        self.0.chunk()
+    /// How many fields have joined the recording.
+    pub fn count(&self) -> usize {
+        self.0.field_count()
+    }
+    /// The fields, in file order, as `live.json` lists them.
+    pub fn fields(&self) -> String {
+        self.0.fields_json()
     }
     /// Dataset name embedded in the base.
     pub fn name(&self) -> String {
@@ -62,10 +77,6 @@ impl Ingest {
         self.0.has_spans()
     }
 
-    /// The currently complete spans.
-    pub fn publishable(&self) -> String {
-        self.0.ends_json(false)
-    }
     /// Pins a cursor to the currently publishable spans.
     pub fn archive(&self, terminal: bool) -> Spans {
         Spans(self.0.archive(terminal))

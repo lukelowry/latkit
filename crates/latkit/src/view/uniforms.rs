@@ -82,9 +82,11 @@ fn look(mark: &mut wgsl::Mark, theme: &Theme, scene: &Scene, projected: &Project
     mark.grow = if glows { theme.focus.grow } else { 1.0 };
     mark.dash = px(theme.dash, scene, projected);
     // Comet spacing and length keep their own unit. A stroke converts them to pixels as it draws.
+    // A mark gives its rows' comets their own width and length over these (see `Values::write`).
     mark.flow_spacing = theme.flow.spacing.value();
-    mark.flow_length = theme.flow.length.value();
-    mark.flow_width = px(theme.flow.width, scene, projected).max(0.0);
+    let values = mark.values.as_flattened_mut();
+    values[wgsl::VALUE_FLOW_LENGTH as usize] = theme.flow.length.value().to_bits();
+    values[wgsl::VALUE_FLOW_WIDTH as usize] = px(theme.flow.width, scene, projected).max(0.0).to_bits();
     mark.flow_unit = match theme.flow.spacing {
         Length::Px(_) => wgsl::FLOW_PX,
         Length::Units(_) => wgsl::FLOW_UNITS,
@@ -318,7 +320,7 @@ pub(crate) fn mark(
     mark.lane = wgsl::NONE;
     mark.label = wgsl::NONE;
     mark.number = wgsl::NONE;
-    [mark.size_min, mark.size_max] = crate::Size::ANY;
+    mark.values[0][wgsl::VALUE_SIZE_RANGE as usize] = crate::Size::range([0.0, f32::INFINITY]);
     if let Some(slots) = labels.slots(index) {
         mark.runs = slots.runs;
         mark.label_metadata = slots.metadata;
@@ -334,7 +336,6 @@ pub(crate) fn mark(
         mark.flags = drawing.flags;
         if let Some(glow) = shown.mark.active_glow() {
             mark.glow_radius = glow.radius;
-            mark.glow_opacity = drawing.glow_opacity;
             mark.glow_color = glow.color.map_or(0, Color::packed);
         }
         if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns) {
@@ -342,17 +343,12 @@ pub(crate) fn mark(
         }
         fill(&mut mark, shown, drawing);
         mark.markers = described(&drawing.stroke_markers);
-        [mark.blend_from, mark.blend_to] = drawing.blend;
+        drawing.values.write(&mut mark);
         drawn_as(&mut mark, &drawing.markers, scene, projected);
         mark.geometry = drawing.geometry;
         mark.lane = drawing.lane;
         if shown.transition.is_some() {
             mark.frozen_geometry = shown.tables.frozen().unwrap_or(wgsl::NONE);
-        }
-        [mark.size_min, mark.size_max] = drawing.size_px;
-        // A strip of a slate draws the segments within a stroke's reach of it.
-        if shown.slate.is_some() {
-            mark.size_max = mark.size_max.min(super::slate::WIDEST);
         }
         if let Some(labeling) = &drawing.label {
             mark.label = labeling.extra;

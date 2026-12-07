@@ -355,14 +355,15 @@ const tiled = new WeakMap<Tiles, { fetch?: TilesOptions['fetch']; bound?: bindin
  *
  * - Time tiles: a `frames.json` manifest written by `latkit tile`. A line that traces a sampled
  *   field fetches the detail its plot window shows. Other marks fetch the frames around the view's
- *   `at`. While a span loads, the coarser span that contains it shows. The manifest is
- *   `{ data, chunk, url, frames: [{ table, field, levels, frames: [first, end] }] }`. `data` is the
+ *   `at`, and show the frames they showed until those arrive. While a span loads, the coarser
+ *   span that contains it shows. The manifest is
+ *   `{ data, url, frames: [{ table, field, chunk, levels, frames: [first, end] }] }`. `data` is the
  *   dataset without the listed fields' entries: at least the axis and the tables' rows, such as
  *   `new Patch().axis('time', 's').replace('Bus', ids)`. Each span at `url` is a
- *   {@link Patch.frames} patch of `chunk` entries of one level. `url` names `{level}` and
- *   `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A span
- *   holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot of a
- *   few rows of a large table its own manifest of those rows. {@link Tiles.live} draws a
+ *   {@link Patch.frames} patch of the field's `chunk` entries of one level. `url` names `{level}`
+ *   and `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A
+ *   span holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot
+ *   of a few rows of a large table its own manifest of those rows. {@link Tiles.live} draws a
  *   recording as a {@link TileWriter} writes it.
  * - Vector tiles: a PMTiles archive, a TileJSON document, or a `{z}/{x}/{y}` URL template. Each
  *   layer becomes a table of the features its marks draw: polygons for areas, lines for lines,

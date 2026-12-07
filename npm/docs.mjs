@@ -810,6 +810,8 @@ const sections = {
         'MarkOptions',
         'StrokeOptions',
         'StrokeMarker',
+        'Flow',
+        'FlowOptions',
         'Vertices',
         'Edges',
         'Meet',

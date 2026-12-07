@@ -220,13 +220,8 @@ impl Source {
         base: &[u8],
         metadata: &str,
         fetch: Option<js_sys::Function>,
-        fields: Option<Vec<u32>>,
     ) -> Result<Source, Error> {
-        let mut recording = latkit::RecordingHead::open(base, metadata)?;
-        if let Some(fields) = fields {
-            recording = recording.selected(fields)?;
-        }
-        let tiles = latkit::Tiles::live(name, url, recording, template);
+        let tiles = latkit::Tiles::live(name, url, latkit::RecordingHead::open(base, metadata)?, template);
         Ok(Source(
             match fetch {
                 Some(f) => tiles.fetch(fetcher(f)),
@@ -242,14 +237,10 @@ impl Source {
         Ok(self.tiles_ref()?.install(seq, bytes, ends.as_deref().map(|e| (e, terminal.unwrap_or(false))))?)
     }
 
-    /// Releases the entries a publication archived: `ends` as JSON (see `Recording::publish`).
-    pub fn publish(&self, seq: u64, ends: &str, terminal: bool) -> Result<(), Error> {
-        Ok(self.tiles_ref()?.publish(seq, latkit::RecordingHead::published_ends(ends)?, terminal)?)
-    }
-
-    /// The complete spans held at this reader's current cursor.
-    pub fn publishable(&self) -> Result<String, Error> {
-        Ok(self.tiles_ref()?.publishable()?)
+    /// Releases the entries a publication archived: `ends` as JSON (see `RecordingHead::publish`).
+    /// False for a publication of a batch yet to be installed: offer it again after each batch.
+    pub fn publish(&self, seq: u64, ends: &str, terminal: bool) -> Result<bool, Error> {
+        Ok(self.tiles_ref()?.publish(seq, &latkit::RecordingHead::published_ends(ends)?, terminal)?)
     }
 
     /// Tiles at `url`, drawn as dataset `name`. If given, `fetch(url, range)` fetches their files in

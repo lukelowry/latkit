@@ -2,16 +2,15 @@
 // pixels. Where a path runs on through a segment's end, the segment draws only its own side of the
 // joint there, so a path draws as one stroke.
 
-import package::lib::bind::{frame, eye, mark, comet_color};
-import package::lib::mark::{coverage, fringe};
-import package::lib::types::FLOW_UNITS;
-import package::lib::color::{to_linear, luminance, contrast};
+import package::lib::bind::{eye, mark, comet_color};
+import package::lib::mark::{coverage, fringe, px_per_length};
+import package::lib::types::{FLOW_UNITS, FLOW_WIDTH_UNITS, VALUE_FLOW_WIDTH, VALUE_FLOW_LENGTH};
+import package::lib::state::mark_value;
+import package::lib::read::missing_bits;
 
-// The least contrast a comet keeps with its stroke, as WCAG measures it: its minimum for graphics.
-// A comet whose color has less takes a rim of the background color, `COMET_RIM` CSS pixels wide,
-// ahead of its head, which parts it from the line.
-const COMET_CONTRAST: f32 = 3.0;
-const COMET_RIM: f32 = 1.0;
+// How far a comet's antialiased edge lies past its half width, in CSS pixels. A comet as wide as
+// its stroke then covers half a pixel beside it, so it shows on a stroke of its own color.
+const COMET_EDGE: f32 = 1.0;
 
 struct Stroke {
     a: vec2f,
@@ -32,14 +31,27 @@ struct Stroke {
     // whether it shares each end that way (see `Joints` in `lib/path.wesl`).
     split: vec4f,
     shares: vec2<bool>,
-    // Whether its comets take a rim (see `COMET_CONTRAST`).
-    rim: bool,
+    // Its row's comets: their head's width in CSS pixels, and their tail's length in the flow unit
+    // (see `comet_size`).
+    comet: vec2f,
 }
 
-// Whether comets on a stroke of color `line` (straight) take a rim: the flow color contrasts too
-// little with it.
-fn rims(line: vec3f) -> bool {
-    return contrast(luminance(to_linear(mark.flow.rgb)), luminance(to_linear(line))) < COMET_CONTRAST;
+// The comets of the current mark's `row`: their head's width in CSS pixels, and their tail's length
+// in the flow unit. A row with no value for one has a head as wide as its stroke, or no tail.
+fn comet_size(row: u32) -> vec2f {
+    let width = mark_value(VALUE_FLOW_WIDTH, row);
+    let length = mark_value(VALUE_FLOW_LENGTH, row);
+    let px = bitcast<f32>(width) * select(1.0, px_per_length(), (mark.flags & FLOW_WIDTH_UNITS) != 0u);
+    return vec2f(
+        select(max(px, 0.0), 0.0, missing_bits(width)),
+        select(max(bitcast<f32>(length), 0.0), 0.0, missing_bits(length)),
+    );
+}
+
+// How far a comet with a head `head` wide reaches from the middle of a stroke `width` wide, in CSS
+// pixels: half its head, never narrower than the stroke, and its edge.
+fn comet_half(head: f32, width: f32) -> f32 {
+    return 0.5 * max(head, width) + COMET_EDGE;
 }
 
 // Whether segment `s` draws its line at pixel `p`. Past an end it shares, the segment beyond draws
@@ -87,14 +99,13 @@ fn line_coverage(d: vec3f, s: Stroke) -> f32 {
     return thin * coverage(d.x + 0.5 * (s.width - fringe()));
 }
 
-// Coverage of the pixel at `d` by comets (x), and by their rims (y). Comets are
-// `mark.flow_spacing` apart, offset by stroke `s`'s travel. Each has a round head
-// `mark.flow_width` wide (at least the stroke's width), brightest at its middle, and a tail
-// `mark.flow_length` long that thins and fades. A rim rings the front of the head. A stub too
-// short for a comet carries none.
-fn comet(d: vec3f, s: Stroke) -> vec2f {
+// Coverage of the pixel at `d` by stroke `s`'s comets. Comets are `mark.flow_spacing` apart, offset
+// by the stroke's travel. Each has a round head as wide as `s.comet` says, at least the stroke's
+// width, and a tail as long as it says, which keeps the head's width and fades. A stub too short
+// for a comet carries none.
+fn comet(d: vec3f, s: Stroke) -> f32 {
     if s.flow == 0.0 || comet_color().a <= 0.0 {
-        return vec2f(0.0);
+        return 0.0;
     }
     // The pixel's distance along the line in the comet unit, and CSS pixels per comet unit: CSS
     // pixels, or position units (`FLOW_UNITS`).
@@ -111,21 +122,18 @@ fn comet(d: vec3f, s: Stroke) -> vec2f {
     let trail = spacing - lead;
     let across = d.x + 0.5 * s.width;
     let cap = lead < trail;
-    let fade = select(saturate(1.0 - trail / max(mark.flow_length, 1e-6)), 1.0, cap);
-    let reach = 0.5 * max(mark.flow_width, s.width) * mix(0.4, 1.0, fade);
+    let fade = select(saturate(1.0 - trail / max(s.comet.y, 1e-6)), 1.0, cap);
     let distance = select(across, length(vec2f(lead * px, across)), cap);
-    let head = 1.0 - smoothstep(0.35 * reach, reach, distance);
-    let rim = saturate(1.0 - smoothstep(reach, reach + COMET_RIM, distance) - head);
-    return fade * fade * vec2f(head, select(0.0, rim, s.rim & cap));
+    return fade * fade * saturate(comet_half(s.comet.x, s.width) - distance);
 }
 
 // Which part of a segment comets cover this frame, as fractions of it from `a` to `b` (x and y), and
 // whether any does (z), as `comet` draws them. The segment runs from `c.x` to `c.y` along its path,
 // in the comet unit, at `px` CSS pixels a unit. Comet heads stand `flow_spacing` apart from where a
-// row's comets have traveled, `travel`, each with a tail `flow_length` behind it, in the direction
+// row's comets have traveled, `travel`, each with a tail `tail` long behind it, in the direction
 // `flow` runs, and a head reaching `front` CSS pixels ahead. Neither reaches past half the spacing.
-fn comets_on(c: vec2f, px: f32, travel: f32, flow: f32, front: f32) -> vec3f {
-    let reach = comet_reach(px, flow, front);
+fn comets_on(c: vec2f, px: f32, travel: f32, flow: f32, tail: f32, front: f32) -> vec3f {
+    let reach = comet_reach(px, flow, tail, front);
     let spacing = max(mark.flow_spacing, 1e-6);
     let low = min(c.x, c.y);
     let high = max(c.x, c.y);
@@ -137,8 +145,8 @@ fn comets_on(c: vec2f, px: f32, travel: f32, flow: f32, front: f32) -> vec3f {
 // The part of a segment that comet `k` of those reaching its part `visible` (fractions of it from `a`
 // to `b`) covers this frame, as `comets_on` gives a part, for the comets draw's quad of one comet
 // slot (see `raster/comets.wesl`). Covers none when fewer comets reach that part.
-fn comet_on(c: vec2f, px: f32, travel: f32, flow: f32, front: f32, visible: vec2f, k: u32) -> vec3f {
-    let reach = comet_reach(px, flow, front);
+fn comet_on(c: vec2f, px: f32, travel: f32, flow: f32, tail: f32, front: f32, visible: vec2f, k: u32) -> vec3f {
+    let reach = comet_reach(px, flow, tail, front);
     let spacing = max(mark.flow_spacing, 1e-6);
     let shown = c.x + (c.y - c.x) * visible;
     let first = ceil((min(shown.x, shown.y) - reach.y - travel) / spacing) + f32(k);
@@ -148,13 +156,13 @@ fn comet_on(c: vec2f, px: f32, travel: f32, flow: f32, front: f32, visible: vec2
 }
 
 // How far a comet reaches below its head along its path (x) and above it (y), in the comet unit at
-// `px` CSS pixels a unit: its tail behind it, in the direction `flow` runs, and its head `front` CSS
-// pixels ahead. Neither reaches past half the spacing.
-fn comet_reach(px: f32, flow: f32, front: f32) -> vec2f {
+// `px` CSS pixels a unit: its tail, `tail` long, behind it, in the direction `flow` runs, and its
+// head `front` CSS pixels ahead. Neither reaches past half the spacing.
+fn comet_reach(px: f32, flow: f32, tail: f32, front: f32) -> vec2f {
     let spacing = max(mark.flow_spacing, 1e-6);
-    let tail = min(mark.flow_length, 0.5 * spacing);
+    let behind = min(tail, 0.5 * spacing);
     let ahead = min(front / max(px, 1e-12), 0.5 * spacing);
-    return select(vec2f(tail, ahead), vec2f(ahead, tail), flow <= 0.0);
+    return select(vec2f(behind, ahead), vec2f(ahead, behind), flow <= 0.0);
 }
 
 // The part `span` of a segment running from `c.x` to `c.y` covers, within it, as fractions of it
@@ -166,17 +174,16 @@ fn covering(c: vec2f, span: vec2f, any: bool) -> vec3f {
     return vec3f(min(t.x, t.y), max(t.x, t.y), select(0.0, 1.0, any));
 }
 
-// Premultiplied color of stroke `s` at the pixel at `d`: its line, where `line` says, then any rim
-// over it in the background color, and the comets over both, where `comets` says. Rows paint the
-// line, and the comets draw the comets. The lit draw paints both.
+// Premultiplied color of stroke `s` at the pixel at `d`: its line, where `line` says, and its
+// comets over it, where `comets` says. Rows paint the line, and the comets draw the comets. The lit
+// draw paints both.
 fn stroke_paint(d: vec3f, s: Stroke, line: bool, comets: bool) -> vec4f {
-    var paint = select(vec4f(0.0), vec4f(s.color.rgb, 1.0) * (s.color.a * covered(d, s)), line);
+    let paint = select(vec4f(0.0), vec4f(s.color.rgb, 1.0) * (s.color.a * covered(d, s)), line);
     if !comets || s.flow == 0.0 || comet_color().a <= 0.0 {
         return paint;
     }
     let c = comet(d, s) * (comet_color().a * s.color.a);
-    paint = vec4f(frame.background.rgb, 1.0) * c.y + paint * (1.0 - c.y);
-    return vec4f(mark.flow.rgb, 1.0) * c.x + paint * (1.0 - c.x);
+    return vec4f(mark.flow.rgb, 1.0) * c + paint * (1.0 - c);
 }
 
 // Preserve the straight-color path's attenuation at vanishing alpha without dividing each RGB

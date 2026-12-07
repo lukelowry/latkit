@@ -74,13 +74,31 @@ mod live {
             }
         }
 
+        /// How far behind the end of its span a playhead trails, in axis units.
+        fn trail(&self) -> f64 {
+            self.rate * (TRAILED * self.every).max(LEAST_TRAILED)
+        }
+
+        /// Where a playhead at `at`, playing forward at `rate` axis units per second, moves `step`
+        /// seconds later. It plays at its rate until it trails `end` as a live playhead does, and
+        /// from there as the end moves, so it meets a growing end at an even pace instead of
+        /// stopping at each arrival. Until two arrivals tell how the end moves, it plays up to
+        /// `end`. It never passes `end`.
+        pub(crate) fn played(&self, at: f64, rate: f64, end: f64, step: f64) -> f64 {
+            let ahead = at + rate * step;
+            if self.rate <= 0.0 || ahead <= end - self.trail() {
+                return ahead.min(end);
+            }
+            ahead.min(self.next(at, end, step))
+        }
+
         /// Where a playhead at `at` moves `step` seconds later, trailing `end`. It holds until two
         /// arrivals tell the rate, and never passes `end`.
         pub(crate) fn next(&self, at: f64, end: f64, step: f64) -> f64 {
             if self.rate <= 0.0 {
                 return at.min(end);
             }
-            let trail = self.rate * (TRAILED * self.every).max(LEAST_TRAILED);
+            let trail = self.trail();
             let gap = end - at;
             if gap > BEHIND * trail {
                 return end - trail;
@@ -124,6 +142,23 @@ mod live {
             assert!(most / least < 1.6, "its pace stays even: steps from {least} to {most}");
             assert!((live.rate() - rate).abs() < 0.08, "the rate it plays at is the feed's: {}", live.rate());
             // Once the feed stops, it eases to the end.
+            assert_eq!(at, end, "it reaches the end");
+            // A playhead four times faster than the feed catches up with it, then moves as it does.
+            let (mut live, mut at, mut end) = (Live::default(), 0.0_f64, 0.0_f64);
+            let mut steps = Vec::new();
+            for f in 0..1200 {
+                let now = f64::from(f) * frame;
+                if f % 6 == 0 && now < 15.0 {
+                    end = 4.0 + rate * now;
+                }
+                live.heard(end, now);
+                let moved = live.played(at, 4.0 * rate, end, frame);
+                assert!(moved <= end && moved >= at, "it never passes the end nor goes back");
+                steps.push(moved - at);
+                at = moved;
+            }
+            assert!((steps[10] - 4.0 * rate * frame).abs() < 1e-12, "far from the end, it plays at its rate");
+            assert!(steps[300..900].iter().all(|&s| s > 0.0), "at the end, it never stops while data arrives");
             assert_eq!(at, end, "it reaches the end");
         }
     }

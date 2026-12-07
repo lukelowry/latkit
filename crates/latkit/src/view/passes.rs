@@ -929,11 +929,13 @@ impl View {
                 source.table_of(column, &self.snapshots)?.1.field_named(&column.name).map(Field::version)
             })
             .collect();
-        let sampled = reads.deps.intersects(Deps::SAMPLES).then_some(self.at.to_bits());
+        // A tiled dataset shows the coordinate it holds frames around.
+        let at = self.derived.tiles.shown(&shown.mark.style().data, self.at);
+        let sampled = reads.deps.intersects(Deps::SAMPLES).then_some(at.to_bits());
         let stamp = stamp_of((versions, table.structure, sampled));
         match kept {
-            Some((at, words)) if at == stamp => Some((stamp, words)),
-            _ => Some((stamp, fit(&Rows::new(table, &self.snapshots).at(self.at), input))),
+            Some((kept, words)) if kept == stamp => Some((stamp, words)),
+            _ => Some((stamp, fit(&Rows::new(table, &self.snapshots).at(at), input))),
         }
     }
 

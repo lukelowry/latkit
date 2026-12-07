@@ -1391,9 +1391,7 @@ impl View {
     /// Whether comets travel along some mark's rows: a flowing mark is drawable and its comets show.
     fn flowing(&self) -> bool {
         let projected = self.projected();
-        self.marks.iter().any(|m| {
-            m.drawable() && m.mark.flows() && !unseen(&m.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected)
-        })
+        self.marks.iter().any(|m| m.drawable() && m.mark.flows() && !unseen(&m.mark, &self.scene, &projected))
     }
 
     /// Rests the comets of each mark that shows none, and says whether every flowing mark's rest.
@@ -1403,7 +1401,7 @@ impl View {
         let projected = self.projected();
         let mut all = true;
         for shown in &mut self.marks {
-            shown.comets_rest = unseen(&shown.mark.theme_or(&self.scene.theme).flow, &self.scene, &projected);
+            shown.comets_rest = unseen(&shown.mark, &self.scene, &projected);
             all &= !shown.drawable() || !shown.mark.flows() || shown.comets_rest;
         }
         all
@@ -1666,10 +1664,15 @@ fn absent(shown: &Shown, snapshots: &[Snapshot], tiles: &crate::tiles::TileSets)
     (shown.compiled.is_none() && !tiles.owns(&style.data)).then(|| shown.mark.absent_from(data)).flatten()
 }
 
-/// Whether comets styled by `flow` show nothing at `projected`'s zoom in `scene`: they are
-/// transparent, or sized in position units, which shrink with the drawing as the view zooms out,
-/// with tails under two CSS pixels.
-fn unseen(flow: &crate::FlowTheme, scene: &Scene, projected: &camera::Projected) -> bool {
+/// Whether `mark`'s comets show nothing at `projected`'s zoom in `scene`: they are transparent, or
+/// sized in position units, which shrink with the drawing as the view zooms out, with tails under
+/// two CSS pixels. A mark that gives its rows their own tail lengths counts the longest its
+/// expression can give, and always shows comets when its form does not say.
+fn unseen(mark: &crate::Mark, scene: &Scene, projected: &camera::Projected) -> bool {
+    let flow = &mark.theme_or(&scene.theme).flow;
+    let crate::Length::Units(units) = flow.length else { return flow.color.a <= 0.0 };
+    let own = mark.stroke().and_then(|stroke| stroke.flow.length.as_ref());
+    let longest = own.map_or(Some(units), |length| length.most().map(|most| most as f32));
     flow.color.a <= 0.0
-        || matches!(flow.length, crate::Length::Units(_)) && uniforms::px(flow.length, scene, projected) < 2.0
+        || longest.is_some_and(|units| uniforms::px(crate::Length::Units(units), scene, projected) < 2.0)
 }

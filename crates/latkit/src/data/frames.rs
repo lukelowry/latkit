@@ -6,8 +6,8 @@
 //!
 //! | File          | Contents                                                                     |
 //! | ------------- | ---------------------------------------------------------------------------- |
-//! | `frames.json` | the manifest: `data`, `chunk`, `url`, and `frames`, which lists each sampled |
-//! |               | field's `table`, `field`, `levels` (highest level stored), and `frames`      |
+//! | `frames.json` | the manifest: `data`, `url`, and `frames`, which lists each sampled field's  |
+//! |               | `table`, `field`, `chunk`, `levels` (highest level stored), and `frames`     |
 //! |               | (`[first, end]`)                                                             |
 //! | `base.latk`   | the dataset with each sampled field's frame range but none of its entries    |
 //! | spans         | at `url`, with `{field}` the field's index in `frames`: a patch with one     |
@@ -29,12 +29,13 @@ const BASE: &str = "base.latk";
 /// The path template of each span, relative to the manifest.
 const URL: &str = "{field}/{level}/{index}.latk";
 
-/// A sampled field listed in a manifest: its table and name, its highest stored level, and the
-/// frames it covers, written `[first, end]`.
+/// A sampled field listed in a manifest: its table and name, the entries per span (`chunk`), its
+/// highest stored level, and the frames it covers, written `[first, end]`.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Listed {
     pub(crate) table: Name,
     pub(crate) field: Name,
+    pub(crate) chunk: u32,
     pub(crate) levels: u32,
     #[serde(with = "range")]
     pub(crate) frames: Range<u64>,
@@ -120,12 +121,11 @@ impl FieldIndex {
     }
 }
 
-/// The contents of `frames.json`: the path of the base dataset (`data`), the entries per span
-/// (`chunk`), the span path template (`url`), and the listed fields.
+/// The contents of `frames.json`: the path of the base dataset (`data`), the span path template
+/// (`url`), and the listed fields.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Manifest {
     pub(crate) data: String,
-    pub(crate) chunk: u32,
     pub(crate) url: String,
     #[serde(rename = "frames")]
     pub(crate) fields: Vec<Listed>,
@@ -162,9 +162,6 @@ impl Manifest {
         }
         crate::json::from_bytes::<Listing>(bytes).ok()?;
         let manifest = crate::json::from_bytes::<Manifest>(bytes).and_then(|m| {
-            if !chunks(m.chunk) {
-                return Err(Error::invalid("a span must hold a multiple of 8 entries, from 8 to 2^20").at("chunk"));
-            }
             // Without these, different spans would share a URL, and draw each other's entries.
             let names = |part: &str| m.url.contains(part);
             if !(names("{level}") && names("{index}")) || (m.fields.len() > 1 && !names("{field}")) {
@@ -174,7 +171,13 @@ impl Manifest {
                 .at("url"));
             }
             for (i, field) in m.fields.iter().enumerate() {
-                if field.index.as_ref().is_some_and(|index| !index.valid(&field.frames, m.chunk)) {
+                if !chunks(field.chunk) {
+                    return Err(Error::invalid("a span must hold a multiple of 8 entries, from 8 to 2^20")
+                        .at("chunk")
+                        .at(i)
+                        .at("frames"));
+                }
+                if field.index.as_ref().is_some_and(|index| !index.valid(&field.frames, field.chunk)) {
                     return Err(Error::invalid("invalid recording field index").at(i).at("frames"));
                 }
                 if field.levels > super::samples::MAX_LEVEL {
@@ -230,6 +233,7 @@ impl Snapshot {
                 fields.push(Listed {
                     table: table.name.clone(),
                     field: name.clone(),
+                    chunk,
                     levels: samples.levels(),
                     frames: samples.start()..samples.end(),
                     index: FieldIndex::build(samples, chunk).map(Into::into),
@@ -259,28 +263,17 @@ impl Snapshot {
                 }
             }
         }
-        write_index(&mut base, chunk, fields, &mut write)
+        // The manifest comes last, so a reader that finds it finds every file it names.
+        for listed in &fields {
+            base.sampled(&listed.table, &listed.field, |samples| {
+                *samples = Samples::over(listed.frames.clone());
+                true
+            });
+        }
+        write(BASE, &base.to_bytes())?;
+        let manifest = Manifest { data: BASE.to_owned(), url: URL.to_owned(), fields };
+        write(MANIFEST, serde_json::to_string_pretty(&manifest).expect("JSON").as_bytes())
     }
-}
-
-/// Writes `base` with each of `fields` holding its frame range but no entries, then the manifest
-/// listing them in spans of `chunk` entries. The manifest comes last, so a reader that finds it
-/// finds every file it names.
-fn write_index(
-    base: &mut Snapshot,
-    chunk: u32,
-    fields: Vec<Listed>,
-    write: &mut impl FnMut(&str, &[u8]) -> Result<()>,
-) -> Result<()> {
-    for listed in &fields {
-        base.sampled(&listed.table, &listed.field, |samples| {
-            *samples = Samples::over(listed.frames.clone());
-            true
-        });
-    }
-    write(BASE, &base.to_bytes())?;
-    let manifest = Manifest { data: BASE.to_owned(), chunk, url: URL.to_owned(), fields };
-    write(MANIFEST, serde_json::to_string_pretty(&manifest).expect("JSON").as_bytes())
 }
 
 /// The bytes of span `run` of field `field` of `table` in a recording named `name`: a patch of one
@@ -346,14 +339,13 @@ mod tests {
         }
         assert_eq!(back.snapshot().to_bytes(), data.to_bytes(), "applying every span rebuilds the history");
         assert!(Manifest::from_bytes(br#"{"tiles": []}"#).is_none(), "TileJSON is not a manifest");
-        let backwards =
-            br#"{"data": "b", "chunk": 16, "url": "u", "frames": [{"table": "t", "field": "f", "levels": 0, "frames": [3, 1]}]}"#;
+        let backwards = br#"{"data": "b", "url": "u", "frames": [{"table": "t", "field": "f", "chunk": 16, "levels": 0, "frames": [3, 1]}]}"#;
         let error = Manifest::from_bytes(backwards).expect("a manifest").unwrap_err();
         assert!(error.to_string().starts_with("frames.json.frames[0].frames"), "{error}");
         let listing = |url: &str, fields: usize| {
-            let field = r#"{"table": "t", "field": "f", "levels": 0, "frames": [0, 8]}"#;
+            let field = r#"{"table": "t", "field": "f", "chunk": 16, "levels": 0, "frames": [0, 8]}"#;
             let fields = vec![field; fields].join(", ");
-            format!(r#"{{"data": "b", "chunk": 16, "url": "{url}", "frames": [{fields}]}}"#)
+            format!(r#"{{"data": "b", "url": "{url}", "frames": [{fields}]}}"#)
         };
         let template =
             |url: &str, fields: usize| Manifest::from_bytes(listing(url, fields).as_bytes()).expect("a manifest");

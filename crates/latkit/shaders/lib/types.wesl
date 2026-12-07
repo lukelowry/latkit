@@ -109,8 +109,13 @@ const OP_OR: u32 = 27u;
 // selects over what it has computed so far, at a fixed depth.
 const OP_SELECT: u32 = 28u;
 const SELECT_OVER: u32 = 1u;
+// Both take a domain record: four constants holding its kind, its two ends, and its reduction's
+// index. A record with `DOMAIN_FITTED` reads its ends from the reduction, and with
+// `DOMAIN_CENTERED` those ends reach as far below 0 as above it.
 const OP_SCALE: u32 = 29u;
 const OP_COLORMAP: u32 = 30u;
+const DOMAIN_FITTED: u32 = 1u;
+const DOMAIN_CENTERED: u32 = 2u;
 const OP_STORE: u32 = 31u;
 const OP_STORE_COLOR: u32 = 32u;
 const OP_STORE_FLAG: u32 = 33u;
@@ -131,6 +136,9 @@ const OP_RELATED: u32 = 45u;
 // place the scene's layout gave a row its data does not position.
 const OP_FILL_POSITION: u32 = 46u;
 const OP_BRIGHTNESS: u32 = 47u;
+// Stores one end of the range of CSS pixels word `a` packs (see `pack_range`): its upper end where
+// `b` is 1, else its lower.
+const OP_STORE_RANGE: u32 = 48u;
 
 // Depth of the expression machine's value stack.
 const STACK: u32 = 16u;
@@ -368,18 +376,30 @@ const LABEL_DOWN_UNITS: u32 = 2048u;
 // extra words.
 const TURNS: u32 = 4096u;
 // The mark says where along its path a row's color goes from its first to its second (see
-// `blend_on` in `lib/along.wesl`). A place is the same for every row, or where its `_ROW` flag is
-// set, a row word holds each row's.
+// `blend_on` in `lib/along.wesl`).
 const STROKE_BLENDED: u32 = 262144u;
-const BLEND_FROM_ROW: u32 = 524288u;
-const BLEND_TO_ROW: u32 = 1048576u;
-// A mark's glow: a row word holds each row's opacity, and the glow has a tint of its own.
-const GLOW_OPACITY_ROW: u32 = 2097152u;
+// The mark's own comet width is in position units, not CSS pixels.
+const FLOW_WIDTH_UNITS: u32 = 524288u;
+// A mark's glow has a tint of its own.
 const GLOW_TINT: u32 = 4194304u;
 // A label word holds each row's place. Otherwise the four bits from `LABEL_PLACE_SHIFT` hold the
 // place of every row, as a number from 1 to 8 in `Place`'s order, or 0 for none.
 const LABEL_PLACED_BY_ROW: u32 = 8192u;
 const LABEL_PLACE_SHIFT: u32 = 14u;
+
+// A mark's values (`mark.values`, read with `mark_value` in `lib/state.wesl`): each is the same for
+// every row, or where its bit of `mark.by_row` is set, the row word that holds each row's.
+// SIZE_RANGE: the CSS pixels a vertex's half size or a stroke's width stays within, packed (see
+// `pack_range`). FLOW_WIDTH, FLOW_LENGTH: a comet's head width and tail length. BLEND_FROM,
+// BLEND_TO: the fractions of a path where its color starts and ends changing. GLOW_OPACITY: the
+// glow's opacity.
+const VALUE_SIZE_RANGE: u32 = 0u;
+const VALUE_FLOW_WIDTH: u32 = 1u;
+const VALUE_FLOW_LENGTH: u32 = 2u;
+const VALUE_BLEND_FROM: u32 = 3u;
+const VALUE_BLEND_TO: u32 = 4u;
+const VALUE_GLOW_OPACITY: u32 = 5u;
+const VALUES: u32 = 8u;
 
 // The draws that bind a copy of a mark's uniform. ROWS: its rows, and every pass but the draws.
 // OPAQUE: only the pixels its rows cover fully, which draw first where depth varies. COMETS: only
@@ -468,9 +488,9 @@ const SHAPE_DIAMOND: u32 = 3u;
 // A stroke mark's markers (see `lib/along.wesl`): at most `STROKE_MARKERS`, each described in the
 // mark's uniform by `STROKE_MARKER_WORDS` words, two texels. A descriptor holds its flags, with
 // the row word of its `visible` flag above `ALONG_VISIBLE_SHIFT`, the fraction of the path it sits
-// at, how far it moves from there along the path, and its size, then its color and the least and
-// greatest size it takes, in CSS pixels. A word holds a value, or where its `_ROW` flag is set, the
-// row word that holds each row's.
+// at, how far it moves from there along the path, and its size, then its color and the CSS pixels
+// its size stays within, packed (see `pack_range`). A word holds a value, or where its `_ROW` flag
+// is set, the row word that holds each row's.
 const STROKE_MARKERS: u32 = 4u;
 const STROKE_MARKER_WORDS: u32 = 8u;
 const ALONG_FLAGS: u32 = 0u;
@@ -478,14 +498,14 @@ const ALONG_AT: u32 = 1u;
 const ALONG_OFFSET: u32 = 2u;
 const ALONG_SIZE: u32 = 3u;
 const ALONG_COLOR: u32 = 4u;
-const ALONG_SIZE_MIN: u32 = 5u;
-const ALONG_SIZE_MAX: u32 = 6u;
+const ALONG_RANGE: u32 = 5u;
 const ALONG_VISIBLE_SHIFT: u32 = 16u;
 // It sits where the stroke starts, or ends, not at a fraction.
 const ALONG_START: u32 = 1u;
 const ALONG_END: u32 = 2u;
 const ALONG_AT_ROW: u32 = 4u;
 const ALONG_OFFSET_ROW: u32 = 1024u;
+const ALONG_RANGE_ROW: u32 = 2048u;
 const ALONG_SIZE_ROW: u32 = 8u;
 const ALONG_COLOR_ROW: u32 = 16u;
 const ALONG_VISIBLE_ROW: u32 = 32u;
@@ -715,20 +735,13 @@ struct Mark {
     label_size: f32,
     label_right: f32,
     label_down: f32,
-    // The range of CSS pixels the mark's size is clamped to at any zoom: a vertex's half size, or a
-    // stroke's width.
-    size_min: f32,
-    size_max: f32,
     // The draw that binds this copy of the mark's uniform: a `DRAW_` code.
     draw: u32,
-    // Where a stroke mark's rows change color (`STROKE_BLENDED`): the fractions of the path where
-    // the change starts and ends, or the row words that hold each row's.
-    blend_from: u32,
-    blend_to: u32,
-    // The mark's glow (see `lib/glow.wesl`): how far it reaches in CSS pixels, its opacity or the
-    // row word that holds each row's (`GLOW_OPACITY_ROW`), and its tint (`GLOW_TINT`).
+    // Which of `values` are row words (see the `VALUE_` codes): bit `k` for value `k`.
+    by_row: u32,
+    // The mark's glow (see `lib/glow.wesl`): how far it reaches in CSS pixels, and its tint
+    // (`GLOW_TINT`).
     glow_radius: f32,
-    glow_opacity: u32,
     glow_color: u32,
     // How far along the axis a trace's dashes start, in CSS pixels: the page a slate's draw draws
     // into starts that far along (see `view/slate.rs`). 0 for any other draw.
@@ -741,16 +754,14 @@ struct Mark {
     fill_value: f32,
     // How the mark looks, from its theme or else the scene's (see `Theme`), lengths in CSS
     // pixels: the hover and selection glow's reach, the opacity of rows outside a selection, the
-    // scale of a hovered vertex, the dash period, comets (spacing and tail length in `flow_unit`),
-    // the space between parallel edges and how they converge (a `CONVERGE_` code), and the halo
-    // of label text.
+    // scale of a hovered vertex, the dash period, the comet spacing in `flow_unit`, the space
+    // between parallel edges and how they converge (a `CONVERGE_` code), and the halo of label
+    // text.
     focus_glow: f32,
     dim: f32,
     grow: f32,
     dash: f32,
     flow_spacing: f32,
-    flow_length: f32,
-    flow_width: f32,
     flow_unit: u32,
     // Comets: the seconds the travel pass adds to rows' travel this frame, and the seconds comets
     // have moved on since their rows' travel was written.
@@ -765,6 +776,8 @@ struct Mark {
     selected: vec4f,
     flow: vec4f,
     theme: array<vec4u, 4>,
+    // The values a row may hold its own of (see the `VALUE_` codes).
+    values: array<vec4u, 2>,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
     // `lib/along.wesl`). The copy a marker's draw binds describes that marker first, and the copy
     // that shows a slate places it in the first two (see `draw/slate.wesl`).

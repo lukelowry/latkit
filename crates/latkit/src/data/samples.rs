@@ -727,10 +727,10 @@ impl Samples {
         }
     }
 
-    /// Writes the entries of every level from frame `first` on.
-    pub(super) fn write_suffix(&self, first: u64, out: &mut crate::wire::Out) {
+    /// Writes the entries of every level from entry `starts(level)` on.
+    pub(super) fn write_from(&self, starts: impl Fn(u32) -> u64, out: &mut crate::wire::Out) {
         for level in 0..=LEVELS {
-            let entries = first / bucket_frames(level)..self.end / bucket_frames(level);
+            let entries = starts(level)..self.end / bucket_frames(level);
             if !entries.is_empty() {
                 self.write_level(&Run { level, entries }, out);
             }
@@ -810,16 +810,22 @@ impl Samples {
         Some(())
     }
 
-    /// Reads what [`write_suffix`](Samples::write_suffix) wrote, up to frame `end`, onto these
-    /// samples. `None` when the bytes do not hold it.
-    pub(super) fn install_suffix(&mut self, end: u64, rows: usize, input: &mut crate::wire::In<'_>) -> Option<()> {
+    /// Reads what [`write_from`](Samples::write_from) wrote from the same `starts`, up to frame
+    /// `end`, after the entries these samples hold. `None` when the bytes do not hold it.
+    pub(super) fn install_from(
+        &mut self,
+        starts: impl Fn(u32) -> u64,
+        end: u64,
+        rows: usize,
+        input: &mut crate::wire::In<'_>,
+    ) -> Option<()> {
         if self.lineage == UNWRITTEN || self.outgrown() {
             self.branch();
         }
         let layout = self.layout;
         let mut logs = self.logs(rows.div_ceil(PAGE_ROWS));
         for level in 0..=LEVELS {
-            let entries = self.end / bucket_frames(level)..end / bucket_frames(level);
+            let entries = starts(level)..end / bucket_frames(level);
             if !entries.is_empty() {
                 Self::install_level(&mut logs, &Run { level, entries }, rows, input, true)?;
             }

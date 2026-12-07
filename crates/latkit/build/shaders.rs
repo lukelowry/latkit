@@ -114,6 +114,7 @@ const KERNEL_CALLS: &[&str] = &[
     "k_load",
     "k_store",
     "k_store_flag",
+    "k_store_range",
     "k_position",
 ];
 
@@ -148,6 +149,7 @@ fn k_run(row: u32, start: u32, end: u32) -> Reduction {{
     k_store(row, 4u, k_fallback(k_bits(scaled), 7u));
     k_store(row, 5u, color ^ shown ^ k_elapsed());
     k_store_flag(row, 10u, 1u, scaled > 0.5);
+    k_store_range(row, 9u, 1u, k_bits(scaled));
     if (k_load(row, 10u) & 2u) == 0u {{ k_store(row, 6u, k_bits(-x)); }}
     k_finish(row);
     if !k_missing(x) {{ return Reduction(k_domains() + end, vec2u(~k_ordered(x), k_ordered(x))); }}

@@ -101,8 +101,8 @@ impl Lines {
 
     pub(crate) fn compile(&self, c: &mut Compiler<'_>, context: Context<'_>) -> Result<Drawing> {
         let mut drawing = Drawing::new(MarkKind::Lines);
-        drawing.size_px = self.stroke.px();
-        if matches!(context.space, Space::Plot(_)) {
+        let traces = matches!(context.space, Space::Plot(_));
+        if traces {
             if self.geometry.is_some() {
                 return Err(Error::invalid("in a plot, use trace instead of geometry").at("geometry"));
             }
@@ -171,10 +171,16 @@ impl Lines {
             flags: wgsl::LINE_FLAGS,
             theme_width: wgsl::THEME_LINE_WIDTH,
         };
-        self.stroke.compile(c, &words)?;
+        // A strip of a slate draws the segments within a stroke's reach of it, so a trace's has a
+        // bound.
+        let cap = if traces { TRACE_WIDEST } else { f32::INFINITY };
+        self.stroke.compile(c, &words, &mut drawing, cap)?;
         Ok(drawing)
     }
 }
+
+/// The widest a trace strokes, in CSS pixels.
+pub(crate) const TRACE_WIDEST: f32 = 64.0;
 
 /// The name of the derived field holding path field `field` as drawn on the earth: unwrapped across
 /// the antimeridian, with a point added every few degrees along long segments.
@@ -256,7 +262,7 @@ impl From<Expr> for Trace {
 /// scale and offset. `None` for any other expression.
 fn linear(expr: &Expr) -> Option<(Name, [f64; 2])> {
     match &*expr.0 {
-        Node::Field(f) if f.from.is_none() && f.of.is_none() && !f.step && f.component.is_none() => {
+        Node::Field(f) if f.from.is_none() && f.of.is_none() && !f.step && f.lag == 0.0 && f.component.is_none() => {
             Some((f.name.clone(), [1.0, 0.0]))
         }
         Node::Unary(Unary::Neg, a) => linear(a).map(|(f, [s, o])| (f, [-s, -o])),

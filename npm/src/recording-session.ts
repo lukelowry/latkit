@@ -7,7 +7,12 @@ export type Batch = {
   kind: 'append';
   seq: bigint;
   bytes: Uint8Array;
-  frames: boolean | Uint32Array;
+  /** Whether to answer with the batch as readers install it. */
+  frames: boolean;
+  /** The fields the answer carries, by file in ascending order. Every field without them. */
+  fields?: Uint32Array;
+  /** The fields whose heads the answer carries, by file in ascending order. */
+  heads?: Uint32Array;
 };
 export type Release = { kind: 'release'; seq: bigint; ends: string; final: boolean };
 
@@ -15,7 +20,7 @@ export type Command =
   | Open
   | Batch
   | Release
-  | { kind: 'capture' | 'possible' | 'endArchive' | 'close' }
+  | { kind: 'capture' | 'endArchive' | 'close' }
   | { kind: 'next'; bytes: number }
   | { kind: 'archive'; final: boolean }
   | { kind: 'finalIndex'; path: string; template: string };
@@ -28,44 +33,50 @@ export interface Answer {
   metadata?: string;
   frontier?: string;
   name?: string;
-  chunk?: number;
+  /** The recording's fields in file order, as JSON, after an append some joined with. */
+  fields?: string;
   /** Space needed by the first span of the following group; zero at the end. */
   nextBytes?: number;
   ready?: boolean;
   error?: string;
 }
 
-const allFields = new Uint32Array();
+const none = new Uint32Array();
 
 export class RecordingSession {
   #head?: Ingest;
   #archive?: Spans;
+  /** How many fields had joined the recording by the last answer. */
+  #fields = 0;
 
   run(command: Command): Answer {
     if (command.kind === 'open') {
       this.close();
       this.#head = new Ingest(command.base, command.metadata);
-      return { name: this.#head.name(), chunk: this.#head.chunk() };
+      this.#fields = this.#head.count();
+      return { name: this.#head.name() };
     }
     const head = this.#head;
     if (!head) throw Error('recording session is closed');
     switch (command.kind) {
-      case 'append':
-        return {
-          bytes: head.append(
-            command.seq,
-            command.bytes,
-            command.frames === true ? allFields : command.frames || undefined,
-          ),
-          ready: head.ready(),
-        };
+      case 'append': {
+        const bytes = head.append(
+          command.seq,
+          command.bytes,
+          command.frames,
+          command.fields,
+          command.heads ?? none,
+        );
+        const fields = head.count();
+        const joined = fields !== this.#fields;
+        this.#fields = fields;
+        return { bytes, ready: head.ready(), fields: joined ? head.fields() : undefined };
+      }
       case 'release':
         head.publish(command.seq, command.ends, command.final);
         return {};
       case 'capture':
         return { bytes: head.checkpoint(), metadata: head.frontier() };
-      case 'possible':
-        return { metadata: head.publishable() };
       case 'archive':
         this.#archive?.free();
         this.#archive = head.archive(command.final);

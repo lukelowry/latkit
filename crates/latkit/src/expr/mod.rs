@@ -51,12 +51,74 @@ pub(crate) enum Node {
     When(Expr, Expr, Expr),
     Is(Expr, Arc<str>),
     Contains(Expr, Arc<str>),
-    Scale { input: Expr, domain: Domain, range: [f64; 2] },
-    Colormap { input: Expr, colormap: Colormap, domain: Domain },
+    Scale(Mapping, [f64; 2]),
+    Colormap(Mapping, Colormap),
+}
+
+/// A value mapped across a domain: the input, the domain, and the curve between the domain's ends.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Mapping {
+    pub(crate) input: Expr,
+    pub(crate) domain: Domain,
+    pub(crate) curve: Curve,
+}
+
+impl Mapping {
+    fn of(input: Expr) -> Mapping {
+        Mapping { input, domain: Domain::Fit, curve: Curve::default() }
+    }
+
+    /// The input on the mapping's curve, where the domain's ends are measured too.
+    pub(crate) fn curved(&self) -> Expr {
+        let x = match self.curve.center {
+            Some(center) if center != 0.0 => self.input.clone() - center,
+            _ => self.input.clone(),
+        };
+        if self.curve.exponent == 1.0 {
+            return x;
+        }
+        when(x.clone().lt(0.0)).then(-1.0).otherwise(1.0) * x.abs().pow(self.curve.exponent)
+    }
+}
+
+/// How a mapping spreads values between its domain's ends: by each value's distance from `center`,
+/// or from 0 without one, raised to `exponent` with its sign kept. A domain fitted with a center
+/// reaches as far below it as above.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Curve {
+    pub(crate) center: Option<f64>,
+    pub(crate) exponent: f64,
+}
+
+impl Default for Curve {
+    fn default() -> Curve {
+        Curve { center: None, exponent: 1.0 }
+    }
+}
+
+impl Curve {
+    /// Where `value` lies on the curve.
+    pub(crate) fn apply(self, value: f64) -> f64 {
+        let x = value - self.center.unwrap_or(0.0);
+        if self.exponent == 1.0 { x } else { x.abs().powf(self.exponent).copysign(x) }
+    }
+
+    /// The value that lies at `curved` on the curve.
+    pub(crate) fn invert(self, curved: f64) -> f64 {
+        let x = if self.exponent == 1.0 { curved } else { curved.abs().powf(self.exponent.recip()).copysign(curved) };
+        x + self.center.unwrap_or(0.0)
+    }
+
+    /// The ends of a domain fitted to values that reach from `least` to `greatest` on the curve.
+    pub(crate) fn ends(self, [least, greatest]: [f64; 2]) -> [f64; 2] {
+        let reach = least.abs().max(greatest.abs());
+        if self.center.is_some() { [-reach, reach] } else { [least, greatest] }
+    }
 }
 
 /// A field reference: a field of the mark's own table, of another dataset's table joined by row
-/// id, or of the row that a reference field of the mark's table names.
+/// id, or of the row that a reference field of the mark's table names. With both `from` and `of`,
+/// it is a field of the row of `from` that has the id the reference names.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct FieldRef {
     pub(crate) name: Name,
@@ -64,6 +126,8 @@ pub(crate) struct FieldRef {
     /// The reference field of the mark's table whose row the field is read from.
     pub(crate) of: Option<Name>,
     pub(crate) step: bool,
+    /// How far behind the shown coordinate a sampled field is read, in axis units.
+    pub(crate) lag: f64,
     /// The component read from a point field: 0 for x, 1 for y.
     pub(crate) component: Option<u8>,
 }
@@ -149,7 +213,7 @@ pub(crate) fn holds(text: &str, needle: &str) -> bool {
 
 /// The value of field `name` in each row, written `"$name"` in JSON.
 pub fn field(name: impl Into<Name>) -> Expr {
-    node(Node::Field(FieldRef { name: name.into(), from: None, of: None, step: false, component: None }))
+    Expr::read(name.into(), None)
 }
 
 /// Starts a conditional: `when(c).then(a).when(d).then(b).otherwise(e)`.
@@ -193,7 +257,7 @@ pub fn zoom() -> Expr {
 /// A size in position units (degrees on the earth). It scales with the zoom. [`Size::at_least`]
 /// and [`Size::at_most`] bound it in CSS pixels.
 pub fn units(size: impl Into<Expr>) -> Size {
-    Size { expr: size.into(), units: true, px: Size::ANY }
+    Size::of(size.into(), true)
 }
 
 /// A length given in meters, in degrees of arc: the earth's unit for positions, elevations, and
@@ -351,7 +415,9 @@ impl Expr {
         node(Node::Contains(self, text.into()))
     }
 
-    /// Reads this expression's fields from `table` of dataset `data`, joined by row id.
+    /// Reads this expression's fields from `table` of dataset `data`, joined by row id. With
+    /// [`of`](Expr::of), each row reads the row of `table` that has the id its reference names, so
+    /// an edge reads a recording of its buses as `field("va").from_table("run", "Bus").of("from")`.
     #[must_use]
     pub fn from_table(self, data: impl Into<Name>, table: impl Into<Name>) -> Expr {
         let from = (data.into(), table.into());
@@ -378,11 +444,19 @@ impl Expr {
         self.map_fields(&|f| FieldRef { step: true, ..f.clone() })
     }
 
+    /// Reads this expression's sampled fields `by` axis units behind the shown coordinate,
+    /// interpolated as they are there, and missing before a field's first frame. Lags add. A rate
+    /// over half a second is `(field("w") - field("w").lag(0.5)) / 0.5`.
+    #[must_use]
+    pub fn lag(self, by: f64) -> Expr {
+        self.map_fields(&|f| FieldRef { lag: f.lag + by, ..f.clone() })
+    }
+
     /// The value mapped through `colormap`. The domain defaults to the extent of the values shown.
     /// Set it with [`Mapped::domain`]. A categorical map ignores the domain. It bins values by
     /// their integer part, or with [`values`](Colormap::values), by which of them each equals.
     pub fn colormap(self, colormap: impl Into<Colormap>) -> Mapped {
-        Mapped(node(Node::Colormap { input: self, colormap: colormap.into(), domain: Domain::Fit }))
+        Mapped(node(Node::Colormap(Mapping::of(self), colormap.into())))
     }
 
     /// The category of each row for a map with `values`: the place among them of the one this
@@ -415,16 +489,20 @@ impl Expr {
         }
     }
 
-    /// The value mapped linearly onto `range`, clamped. The domain defaults to the extent of the
-    /// values shown. Set it with [`Mapped::domain`].
+    /// The value mapped onto `range`, clamped. The domain defaults to the extent of the values
+    /// shown. Set it with [`Mapped::domain`]. The mapping is linear unless given a
+    /// [`Mapped::exponent`].
     pub fn scale(self, range: RangeInclusive<f64>) -> Mapped {
-        let range = [*range.start(), *range.end()];
-        Mapped(node(Node::Scale { input: self, domain: Domain::Fit, range }))
+        Mapped(node(Node::Scale(Mapping::of(self), [*range.start(), *range.end()])))
     }
 
     pub(crate) fn component(name: impl Into<Name>, component: u8) -> Expr {
-        let name = name.into();
-        node(Node::Field(FieldRef { name, from: None, of: None, step: false, component: Some(component) }))
+        Expr::read(name.into(), Some(component))
+    }
+
+    /// Field `name` of the mark's own table, or one component of it.
+    fn read(name: Name, component: Option<u8>) -> Expr {
+        node(Node::Field(FieldRef { name, from: None, of: None, step: false, lag: 0.0, component }))
     }
 
     fn map_fields(&self, f: &impl Fn(&FieldRef) -> FieldRef) -> Expr {
@@ -435,11 +513,11 @@ impl Expr {
             Node::When(c, a, b) => node(Node::When(c.map_fields(f), a.map_fields(f), b.map_fields(f))),
             Node::Is(a, text) => node(Node::Is(a.map_fields(f), text.clone())),
             Node::Contains(a, text) => node(Node::Contains(a.map_fields(f), text.clone())),
-            Node::Scale { input, domain, range } => {
-                node(Node::Scale { input: input.map_fields(f), domain: *domain, range: *range })
+            Node::Scale(mapping, range) => {
+                node(Node::Scale(Mapping { input: mapping.input.map_fields(f), ..*mapping }, *range))
             }
-            Node::Colormap { input, colormap, domain } => {
-                node(Node::Colormap { input: input.map_fields(f), colormap: colormap.clone(), domain: *domain })
+            Node::Colormap(mapping, colormap) => {
+                node(Node::Colormap(Mapping { input: mapping.input.map_fields(f), ..*mapping }, colormap.clone()))
             }
             Node::Number(_) | Node::Bool(_) | Node::Color(_) | Node::Missing | Node::State(_) => self.clone(),
         }
@@ -452,8 +530,8 @@ impl Expr {
             Node::Unary(_, a)
             | Node::Is(a, _)
             | Node::Contains(a, _)
-            | Node::Scale { input: a, .. }
-            | Node::Colormap { input: a, .. } => (Some(a), None, None),
+            | Node::Scale(Mapping { input: a, .. }, _)
+            | Node::Colormap(Mapping { input: a, .. }, _) => (Some(a), None, None),
             Node::Binary(_, a, b) => (Some(a), Some(b), None),
             Node::When(c, a, b) => (Some(c), Some(a), Some(b)),
             Node::Number(_) | Node::Bool(_) | Node::Color(_) | Node::Missing | Node::Field(_) | Node::State(_) => {
@@ -493,21 +571,21 @@ impl Expr {
         }
     }
 
-    /// The first colormap the expression maps through, with its input and domain. A legend shows
-    /// it. A conditional's `otherwise` is searched before its cases, since it is the general case.
-    pub(crate) fn colormap_of(&self) -> Option<(&Colormap, &Expr, Domain)> {
+    /// The first colormap the expression maps through, with its mapping. A legend shows it. A
+    /// conditional's `otherwise` is searched before its cases, since it is the general case.
+    pub(crate) fn colormap_of(&self) -> Option<(&Colormap, &Mapping)> {
         match &*self.0 {
-            Node::Colormap { colormap, domain, input } => Some((colormap, input, *domain)),
+            Node::Colormap(mapping, colormap) => Some((colormap, mapping)),
             Node::Unary(_, a) | Node::Is(a, _) | Node::Contains(a, _) => a.colormap_of(),
             Node::Binary(_, a, b) => a.colormap_of().or_else(|| b.colormap_of()),
             Node::When(c, a, b) => b.colormap_of().or_else(|| a.colormap_of()).or_else(|| c.colormap_of()),
-            Node::Scale { input, .. } => input.colormap_of(),
+            Node::Scale(mapping, _) => mapping.input.colormap_of(),
             Node::Number(_) | Node::Bool(_) | Node::Color(_) | Node::Missing | Node::Field(_) | Node::State(_) => None,
         }
     }
 }
 
-/// A value mapped through a colormap or onto a range. Its domain can be set.
+/// A value mapped through a colormap or onto a range. Its domain and its curve can be set.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Mapped(Expr);
 
@@ -515,22 +593,42 @@ impl Mapped {
     /// Sets the input values that map to the ends of the range or colormap.
     #[must_use]
     pub fn domain(self, domain: RangeInclusive<f64>) -> Mapped {
-        self.with_domain(Domain::Fixed([*domain.start(), *domain.end()]))
+        self.with(|mapping| mapping.domain = Domain::Fixed([*domain.start(), *domain.end()]))
     }
 
     /// Sets the domain to the extent of every value the input field holds, in every frame of a
     /// sampled field, so colors stay put as the shown coordinate moves. The input must be a field.
     #[must_use]
     pub fn domain_all(self) -> Mapped {
-        self.with_domain(Domain::All)
+        self.with(|mapping| mapping.domain = Domain::All)
     }
 
-    fn with_domain(self, domain: Domain) -> Mapped {
+    /// Sets the value that maps to the middle. A domain fitted to the values shown, or to all of
+    /// them, then reaches as far below the center as above it: `center(0.0)` keeps zero in the
+    /// middle of a diverging colormap, whatever the values. An [`exponent`](Mapped::exponent)
+    /// measures from the center. A domain given as two values stays as given.
+    #[must_use]
+    pub fn center(self, center: f64) -> Mapped {
+        self.with(|mapping| mapping.curve.center = Some(center))
+    }
+
+    /// Maps each value by its distance from the center, or from zero without one, raised to
+    /// `exponent` with its sign kept. The domain's ends map the same way. `0.5` spreads small
+    /// values apart as a square root does. It must be above 0. Defaults to 1, a linear mapping.
+    #[must_use]
+    pub fn exponent(self, exponent: f64) -> Mapped {
+        self.with(|mapping| mapping.curve.exponent = exponent)
+    }
+
+    fn with(self, set: impl FnOnce(&mut Mapping)) -> Mapped {
+        let changed = |mapping: &Mapping| {
+            let mut mapping = mapping.clone();
+            set(&mut mapping);
+            mapping
+        };
         Mapped(match &*self.0.0 {
-            Node::Colormap { input, colormap, .. } => {
-                node(Node::Colormap { input: input.clone(), colormap: colormap.clone(), domain })
-            }
-            Node::Scale { input, range, .. } => node(Node::Scale { input: input.clone(), domain, range: *range }),
+            Node::Colormap(mapping, colormap) => node(Node::Colormap(changed(mapping), colormap.clone())),
+            Node::Scale(mapping, range) => node(Node::Scale(changed(mapping), *range)),
             _ => unreachable!("a mapped value is a colormap or a scale"),
         })
     }
@@ -582,36 +680,68 @@ pub struct Size {
     pub(crate) expr: Expr,
     /// Whether it is in position units rather than CSS pixels.
     pub(crate) units: bool,
-    /// The CSS pixel bounds it stays within at any zoom.
-    pub(crate) px: [f32; 2],
+    /// The CSS pixels it stays within at any zoom. Without a bound, 0 and infinity.
+    pub(crate) least: Expr,
+    pub(crate) most: Expr,
 }
 
 impl Size {
-    /// No bounds: from 0 to infinitely many CSS pixels.
-    pub(crate) const ANY: [f32; 2] = [0.0, f32::INFINITY];
+    fn of(expr: Expr, units: bool) -> Size {
+        Size { expr, units, least: 0.0.into(), most: f64::INFINITY.into() }
+    }
 
     /// Sets a minimum size of `px` CSS pixels on screen, however far the view zooms out. For
     /// example, `units(field("r")).at_least(2.0)` scales with the map but never shrinks below 2
-    /// pixels. A marker is bounded on its larger side and keeps its proportions. Negative values
-    /// count as 0.
+    /// pixels. A marker is bounded on its larger side and keeps its proportions. `px` is a number,
+    /// or an expression that gives each row its own. Negative values count as 0, and a row with no
+    /// value has no minimum.
     #[must_use]
-    pub fn at_least(mut self, px: f32) -> Size {
-        self.px[0] = px.max(0.0);
+    pub fn at_least(mut self, px: impl Into<Expr>) -> Size {
+        self.least = px.into();
         self
     }
 
-    /// Sets a maximum on-screen size of `px` CSS pixels, however far the view zooms in. Negative
-    /// values count as 0.
+    /// Sets a maximum on-screen size of `px` CSS pixels, however far the view zooms in: a number,
+    /// or an expression that gives each row its own. Negative values count as 0, and a row with no
+    /// value has no maximum.
     #[must_use]
-    pub fn at_most(mut self, px: f32) -> Size {
-        self.px[1] = px.max(0.0);
+    pub fn at_most(mut self, px: impl Into<Expr>) -> Size {
+        self.most = px.into();
         self
+    }
+
+    /// Its bounds times `scale`, in CSS pixels, when both are numbers.
+    pub(crate) fn px(&self, scale: f32) -> Option<[f32; 2]> {
+        match (&*self.least.0, &*self.most.0) {
+            (Node::Number(least), Node::Number(most)) => {
+                Some([*least as f32, *most as f32].map(|px| px.max(0.0) * scale))
+            }
+            _ => None,
+        }
+    }
+
+    /// Its expressions: its value, then its bounds.
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        [&self.expr, &self.least, &self.most].into_iter()
+    }
+
+    /// Whether it has a bound.
+    pub(crate) fn bounded(&self) -> bool {
+        self.px(1.0) != Some([0.0, f32::INFINITY])
+    }
+
+    /// The word that packs the range `px` of CSS pixels, as `pack_range` in `lib/state.wesl` does:
+    /// each end in 16 bits, in 1/16 pixel, the upper all ones where it has no bound.
+    pub(crate) fn range([least, most]: [f32; 2]) -> u32 {
+        let end = |px: f32| (px.clamp(0.0, 4095.9375) * 16.0).round() as u32;
+        let top = if most > 4095.9375 { 0xffff } else { end(most) };
+        end(least) | top << 16
     }
 }
 
 impl<T: Into<Expr>> From<T> for Size {
     fn from(value: T) -> Size {
-        Size { expr: value.into(), units: false, px: Size::ANY }
+        Size::of(value.into(), false)
     }
 }
 
@@ -703,19 +833,27 @@ mod tests {
     }
 
     #[test]
-    fn domain_applies_to_the_mapping_regardless_of_order() {
-        let a: Expr = field("vm").colormap(Colormap::BALANCE).domain(0.9..=1.1).into();
-        let Node::Colormap { domain, .. } = &*a.0 else { panic!("a colormap") };
-        assert_eq!(*domain, Domain::Fixed([0.9, 1.1]));
+    fn a_mapping_takes_its_options_in_any_order() {
+        let a: Expr = field("vm").colormap(Colormap::BALANCE).exponent(0.5).domain(0.9..=1.1).center(1.0).into();
+        let Node::Colormap(mapping, _) = &*a.0 else { panic!("a colormap") };
+        assert_eq!(mapping.domain, Domain::Fixed([0.9, 1.1]));
+        let curve = mapping.curve;
+        assert_eq!(curve, Curve { center: Some(1.0), exponent: 0.5 });
+        assert_eq!([0.75, 1.0, 1.25].map(|v| curve.apply(v)), [-0.5, 0.0, 0.5], "the sign is kept");
+        assert_eq!(curve.invert(-0.5), 0.75);
+        assert_eq!(curve.ends([-0.5, 0.2]), [-0.5, 0.5], "a fitted domain reaches as far either side");
     }
 
     #[test]
-    fn a_join_applies_to_every_field() {
-        let e = (field("a") + field("b")).from_table("weather", "Station");
+    fn a_join_a_reference_and_a_lag_apply_to_every_field() {
+        let e = (field("a") + field("b").lag(1.0)).from_table("weather", "Station").of("from").lag(0.5);
         let Node::Binary(_, a, b) = &*e.0 else { panic!("a sum") };
-        for side in [a, b] {
+        let lags = [a, b].map(|side| {
             let Node::Field(f) = &*side.0 else { panic!("a field") };
             assert_eq!(f.from, Some(("weather".into(), "Station".into())));
-        }
+            assert_eq!(f.of, Some("from".into()));
+            f.lag
+        });
+        assert_eq!(lags, [0.5, 1.5], "lags add");
     }
 }

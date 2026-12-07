@@ -307,9 +307,10 @@ fn markers_sit_along_strokes_which_part_under_them() {
     // The edge stops at the clear circle's box and goes on after it.
     assert!(!lit(pixel([start[0] + 40, start[1]])), "the edge parts under a marker");
     assert!(lit(pixel([start[0] + 30, start[1]])) && lit(pixel([start[0] + 50, start[1]])), "and goes on after it");
-    // An edge of no length points nowhere, so it carries no marker around its vertex.
+    // An edge of no length points nowhere, so it carries no marker around its vertex and the comet
+    // there, whose head reaches 3 pixels.
     let around =
-        (-9..=9_i32).flat_map(|dx| (-9..=9_i32).map(move |dy| [dx, dy])).filter(|d| d[0].abs().max(d[1].abs()) >= 3);
+        (-9..=9_i32).flat_map(|dx| (-9..=9_i32).map(move |dy| [dx, dy])).filter(|d| d[0].abs().max(d[1].abs()) >= 4);
     let near = around.filter(|&[dx, dy]| lit(pixel([point[0] + dx, point[1] + dy]))).count();
     assert_eq!(near, 0, "nothing lit around an edge of no length");
     // Red pixels in the box `dx` pixels before a tip, and 6 either side of its edge.

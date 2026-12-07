@@ -264,9 +264,8 @@ async function run(custom: boolean, compiled: boolean) {
       new TextEncoder().encode(
         JSON.stringify({
           data: 'base.latk',
-          chunk: 8,
           url: '{level}/{index}.latk',
-          frames: [{ table: 'Signal', field: 'v', levels: 0, frames: [0, 8] }],
+          frames: [{ table: 'Signal', field: 'v', chunk: 8, levels: 0, frames: [0, 8] }],
         }),
       ),
     ],

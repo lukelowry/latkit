@@ -501,7 +501,8 @@ impl Shown {
     /// A bit mask of the channels that place its rows and labels: row position, size, and
     /// visibility, and label text.
     pub(crate) fn placing_channels(&self) -> u32 {
-        self.channels_named(&["position", "radius", "width", "height", "elevation", "visible", "text"])
+        let sizes = ["radius", "width", "height", "atLeast", "atMost"];
+        self.channels_named(&["position", "elevation", "visible", "text"]) | self.channels_named(&sizes)
     }
 
     /// A bit mask of the channels that set where its rows draw and how they are stroked: those
@@ -710,7 +711,7 @@ impl Shown {
                     set(word + 3, wgsl::BLEND_SNAP);
                     set(word + wgsl::VERTEX_FLAGS - wgsl::VERTEX_POSITION, wgsl::BLEND_SNAP);
                 }
-                wgsl::OP_STORE_FLAG | wgsl::OP_STORE_CODE => set(word, wgsl::BLEND_SNAP),
+                wgsl::OP_STORE_FLAG | wgsl::OP_STORE_CODE | wgsl::OP_STORE_RANGE => set(word, wgsl::BLEND_SNAP),
                 _ => {}
             }
         }

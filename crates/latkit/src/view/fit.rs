@@ -435,9 +435,12 @@ impl View {
             crate::Mark::Edges(_) => (theme.edge.width, theme.edge.halo),
             crate::Mark::Lines(_) => (theme.line.width, theme.line.halo),
             crate::Mark::Vertices(v) if glow > 0.0 => {
-                let px = |size: &crate::Size| match &*size.expr.0 {
-                    crate::expr::Node::Number(n) if !size.units => (*n as f32).clamp(size.px[0], size.px[1]),
-                    _ => size.px[0],
+                let px = |size: &crate::Size| {
+                    let [least, most] = size.px(1.0).unwrap_or_default();
+                    match &*size.expr.0 {
+                        crate::expr::Node::Number(n) if !size.units => (*n as f32).clamp(least, most),
+                        _ => least,
+                    }
                 };
                 let half = if let Some(s) = &v.size {
                     let [x, y] = s.each_ref().map(px);
@@ -452,10 +455,13 @@ impl View {
         let halo = if let Px(halo) = halo { halo.max(0.0) } else { 0.0 };
         let marker = |marker: &crate::StrokeMarker| match &marker.size {
             None => 2.0 * theme.vertex.radius,
-            Some(size) => match &*size.expr.0 {
-                crate::expr::Node::Number(px) if !size.units => size.px[0].max(*px as f32),
-                _ => size.px[0],
-            },
+            Some(size) => {
+                let [least, _] = size.px(1.0).unwrap_or_default();
+                match &*size.expr.0 {
+                    crate::expr::Node::Number(px) if !size.units => least.max(*px as f32),
+                    _ => least,
+                }
+            }
         };
         let markers = mark.stroke_markers().iter().map(marker).fold(0.0, f32::max);
         let width = if glow > 0.0 {

@@ -760,16 +760,25 @@ fn sampled_fields_read_at_the_shown_coordinate() {
     view.set_at(5.0);
     let pixel = at(&frame(&gpu, &mut view).pixels(), center, center);
     assert!(close(pixel, [0, 0, 0, 255]), "a step reads the last frame: {pixel:?}");
+    let mut shown = |color: latkit::Expr, t: f64| {
+        let vertex = Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(8.0).color(color);
+        view.set_scene(Scene::new(plane()).theme(plain_theme()).draw(vertex));
+        view.set_at(t);
+        at(&frame(&gpu, &mut view).pixels(), center, center)[0]
+    };
     // A domain over the field's history spans every frame, not only the value shown.
-    let history = field("v").colormap(Colormap::GRAYS).domain_all();
-    view.set_scene(
-        Scene::new(plane())
-            .theme(plain_theme())
-            .draw(Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(8.0).color(history)),
-    );
-    view.set_at(10.0);
-    let pixel = at(&frame(&gpu, &mut view).pixels(), center, center);
-    assert!(pixel[0] > 250, "the greatest value maps to the colormap's end: {pixel:?}");
+    let history = || field("v").colormap(Colormap::GRAYS).domain_all();
+    let greatest = shown(history().into(), 10.0);
+    assert!(greatest > 250, "the greatest value maps to the colormap's end: {greatest}");
+    // With a center, a domain reaches as far below it as above, so the center maps to the middle.
+    let centered = shown(history().center(0.0).into(), 0.0);
+    assert!(centered.abs_diff(100) <= 3, "the center of every value maps to the middle: {centered}");
+    let fitted = shown(field("v").colormap(Colormap::GRAYS).center(0.0).into(), 5.0);
+    assert!(fitted > 250, "a fitted domain reaches from its center to the value shown: {fitted}");
+    let curved = shown(gray(field("v")).exponent(0.5).into(), 2.5);
+    assert!(curved.abs_diff(100) <= 3, "an exponent of a half maps a quarter to the middle: {curved}");
+    let lagged = shown(gray(field("v").lag(5.0)).into(), 10.0);
+    assert!(lagged.abs_diff(100) <= 3, "a lag reads that far behind the coordinate shown: {lagged}");
 }
 
 #[test]
@@ -1579,28 +1588,28 @@ fn dashes_run_on_across_a_paths_segments() {
 /// with tails of 8 (in position units if `units`). Comets flow at `speed`, or not at all if `None`.
 fn comets(gpu: &latkit::Gpu, units: bool, speed: Option<f64>) -> View {
     let data = Data::new("d");
-    data.apply(Table::new("Path", Ids::count(1)).field("geometry", vec![vec![[-50.0, 0.0], [50.0, 0.0]]]))
-        .expect("valid");
-    let mut view = View::new(gpu, comets_scene(units, speed));
+    let path = vec![vec![[-50.0, 0.0], [50.0, 0.0]]];
+    data.apply(Table::new("Path", Ids::count(1)).field("geometry", path).field("wide", vec![16.0])).expect("valid");
+    let mut view = View::new(gpu, comets_scene(units, speed.map(latkit::Flow::of)));
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
     view
 }
 
-fn comets_scene(units: bool, speed: Option<f64>) -> Scene {
+fn comets_scene(units: bool, flow: Option<latkit::Flow>) -> Scene {
     let length = |v| if units { latkit::Length::Units(v) } else { latkit::Length::Px(v) };
-    let flow = latkit::FlowTheme {
+    let theme = latkit::FlowTheme {
         color: Color::rgb(1.0, 0.0, 0.0),
         spacing: length(30.0),
         length: length(8.0),
         width: 8.0.into(),
     };
     let line = Lines::of("d", "Path").width(1.0).color(Color::rgb(0.25, 0.25, 0.25));
-    let line = match speed {
-        Some(speed) => line.flow(speed),
+    let line = match flow {
+        Some(flow) => line.flow(flow),
         None => line,
     };
-    Scene::new(plane()).theme(Theme { flow, ..plain_theme() }).ease(std::time::Duration::ZERO).draw(line)
+    Scene::new(plane()).theme(Theme { flow: theme, ..plain_theme() }).ease(std::time::Duration::ZERO).draw(line)
 }
 
 /// The x of each comet head along pixel row `y`: the reddest pixel of each run of red.
@@ -1627,6 +1636,13 @@ fn comets_run_wider_than_their_line() {
     let beside = red(&pixels, c + 2);
     assert!(beside > 0 && beside < 60, "comets reach past the line, spaced apart: {beside} of 90 pixels");
     assert_eq!(red(&pixels, c + 6), 0, "and no further than their width");
+    // A row's own width takes the place of the theme's.
+    view.set_scene(comets_scene(false, Some(latkit::Flow::of(40.0).width(field("wide")).length(4.0))));
+    for _ in 0..4 {
+        target.draw(&mut view);
+    }
+    assert!(red(&target.pixels(), c + 6) > 0, "a row's comets are as wide as the row says");
+    view.set_scene(comets_scene(false, Some(40.0.into())));
     // While the camera pans, comets fade out and rest, and once it holds still they come back.
     for i in 1..=10 {
         view.set_camera(Camera::Map { center: [0.5 * f64::from(i), 0.0, 0.0], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
@@ -1652,7 +1668,7 @@ fn comets_carry_on_from_where_they_are_when_their_flow_changes() {
     let before = heads(&step(&gpu, &mut view).pixels(), SIZE / 2 + 2);
     let moved = |a: &[u32], b: &[u32]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(99);
     assert!(!before.is_empty() && moved(&paused, &before) <= 2, "{paused:?} then {before:?}");
-    view.set_scene(comets_scene(false, Some(41.0)));
+    view.set_scene(comets_scene(false, Some(41.0.into())));
     let after = heads(&step(&gpu, &mut view).pixels(), SIZE / 2 + 2);
     assert_eq!(before.len(), after.len(), "{before:?} then {after:?}");
     assert!(moved(&before, &after) <= 2, "a new speed moves comets one frame's travel: {before:?} then {after:?}");
@@ -1752,22 +1768,32 @@ fn comets_in_units_stay_on_their_lines_as_the_view_zooms() {
 fn sizes_in_units_clamp_to_their_pixel_limits() {
     let gpu = gpu();
     let data = Data::new("d");
-    data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0])).expect("valid");
-    // The width in pixels of a red marker through the center, at zoom 0 (one unit per pixel).
-    let across = |radius: latkit::Size| {
-        let marker =
-            Vertices::of("d", "Node").position(field("x"), field("y")).radius(radius).color(Color::rgb(1.0, 0.0, 0.0));
-        let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(marker));
+    let node = Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]);
+    let path = vec![vec![[-50.0, 0.0], [50.0, 0.0]]];
+    data.apply(node.field("geometry", path).field("least", vec![5.0]).field("most", vec![6.0])).expect("valid");
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    // The height in pixels of a red mark through the center, at zoom 0 (one unit per pixel).
+    let tall = |mark: latkit::Mark| {
+        let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(mark));
         view.set_camera(camera());
         view.set_sources([&data]).expect("a source");
         let pixels = frame(&gpu, &mut view).pixels();
-        (0..SIZE).filter(|&x| at(&pixels, x, SIZE / 2)[0] > 128).count()
+        (0..SIZE).filter(|&y| at(&pixels, SIZE / 2, y)[0] > 128).count()
+    };
+    let across = |radius: latkit::Size| {
+        tall(Vertices::of("d", "Node").position(field("x"), field("y")).radius(radius).color(red).into())
     };
     assert!(across(latkit::units(0.01)) <= 1, "a hundredth of a unit covers at most a pixel");
     let held = across(latkit::units(0.01).at_least(5.0));
     assert!((9..=11).contains(&held), "a radius of at least 5 pixels: {held} across");
     let capped = across(latkit::units(1000.0).at_most(6.0));
     assert!((11..=13).contains(&capped), "a radius of at most 6 pixels: {capped} across");
+    // A bound can be each row's own, on a marker and on a stroke.
+    let own = across(latkit::units(0.01).at_least(field("least")));
+    assert!((9..=11).contains(&own), "a radius of at least the row's 5 pixels: {own} across");
+    let line = Lines::of("d", "Node").width(latkit::units(1000.0).at_most(field("most"))).color(red);
+    let wide = tall(line.into());
+    assert!((5..=7).contains(&wide), "a width of at most the row's 6 pixels: {wide} across");
 }
 
 #[test]

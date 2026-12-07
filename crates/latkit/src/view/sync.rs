@@ -43,7 +43,7 @@ use crate::data::{
 use crate::derive::order::Order;
 use crate::derive::shapes::PagedShapes;
 use crate::derive::{Beside, Derivations};
-use crate::expr::compile::{ColumnUse, Program, Reads, Words};
+use crate::expr::compile::{ColumnUse, JoinUse, Program, Reads, Words};
 use crate::gpu::Inner;
 use crate::gpu::arena::{Ask, Content, PageKey, PathPage, path_pieces};
 use crate::gpu::packed::{self, Packing};
@@ -68,7 +68,7 @@ enum Stamp {
     Field(Version, u64),
     Sampled(Version, Option<u64>, u32),
     Trace(Version, TraceWindow),
-    Join(Version, Version),
+    Join(Built),
 }
 
 /// What a trace shows: the axis window, the pixel columns it spans, the most entries it may hold,
@@ -667,14 +667,35 @@ impl ColumnTable {
     }
 }
 
-/// Rows of the mark's table joined by id to rows of another table.
+/// Rows of the mark's table joined by id to rows of another table: by their own ids, or by the
+/// ids a reference field of theirs names.
 struct Join {
     from: (Name, Name),
-    structure: (Version, Version),
-    /// Each row's row of the other table. `None` when the tables list the same ids in the same
-    /// order, so every row reads its own. Such a join needs no table on the GPU: its fields read
-    /// like the mark's own.
+    /// The program column of the reference whose ids find the rows, or `None` for the rows' own.
+    through: Option<u32>,
+    /// What the rows were found for (see [`found_for`]).
+    built: Built,
+    /// Each row's row of the other table. `None` when every row reads the row it would without
+    /// the join: its own, where the tables list the same ids in the same order, or the row its
+    /// reference names. Such a join needs no table on the GPU.
     rows: Option<JoinRows>,
+}
+
+/// What a join's rows are found for: the rows of the mark's table and of the other table, and the
+/// ids of the reference they are found through.
+type Built = (Version, Version, Option<Version>);
+
+/// What the join of `table`'s rows to `other`'s is found for. Without `other`, no row reads any.
+fn found_for(table: &Table, reference: Option<&Reference>, other: Option<&Table>) -> Built {
+    (table.structure, other.map_or(table.structure, |other| other.structure), reference.map(|r| r.version))
+}
+
+/// The reference field of `table` whose rows program column `column` holds.
+fn reference_of<'a>(program: &Program, column: u32, table: &'a Table) -> Option<&'a Reference> {
+    match table.field_named(&program.columns.get(column as usize)?.name)? {
+        Field::Reference(reference) => Some(reference),
+        _ => None,
+    }
 }
 
 /// A join whose rows read other rows than their own.
@@ -696,22 +717,24 @@ impl JoinRows {
 }
 
 impl Join {
-    /// The join of `table`'s rows to the rows of `other` with the same ids. Without `other`, no
-    /// row reads any.
-    fn of(from: &(Name, Name), table: &Table, other: Option<&Table>) -> Join {
-        let Some(other) = other else {
-            let structure = (table.structure, table.structure);
-            return Join { from: from.clone(), structure, rows: Some(JoinRows::default()) };
-        };
-        let structure = (table.structure, other.structure);
+    /// The join of `table`'s rows to the rows of `other` with the same ids, or with `reference`,
+    /// with the ids it names. Without `other`, no row reads any.
+    fn of((from, through): JoinUse<'_>, table: &Table, reference: Option<&Reference>, other: Option<&Table>) -> Join {
+        let built = found_for(table, reference, other);
+        let join = |rows| Join { from: from.clone(), through, built, rows };
+        let Some(other) = other else { return join(Some(JoinRows::default())) };
         let rows: Vec<u32> = (0..table.len())
-            .map(|r| table.ids.key(r).and_then(|key| other.row(key)).map_or(wgsl::NONE, |row| row as u32))
+            .map(|r| table.join_key(r, reference).and_then(|key| other.row(key)).map_or(wgsl::NONE, |row| row as u32))
             .collect();
-        if other.len() == rows.len() && rows.iter().enumerate().all(|(r, &o)| o == r as u32) {
-            return Join { from: from.clone(), structure, rows: None };
+        let alike = match reference {
+            Some(reference) => rows == reference.targets(),
+            None => other.len() == rows.len() && rows.iter().enumerate().all(|(r, &o)| o == r as u32),
+        };
+        if alike {
+            return join(None);
         }
         let pages = rows.chunks(wgsl::PAGE_ROWS as usize).map(|chunk| (PageId::next(), Arc::from(chunk))).collect();
-        Join { from: from.clone(), structure, rows: Some(JoinRows { pages, naming: OnceLock::new() }) }
+        join(Some(JoinRows { pages, naming: OnceLock::new() }))
     }
 }
 
@@ -963,16 +986,23 @@ impl<'a> Source<'a> {
     }
 }
 
-/// What a sync reads besides the mark's own rows: every dataset, the shown coordinate, the trace
-/// window, and the order of each paged table in the mark's dataset.
+/// What a sync reads besides the mark's own rows: every dataset, the shown coordinate, the tile
+/// sets, which say what coordinate a tiled dataset shows meanwhile, the trace window, and the
+/// order of each paged table in the mark's dataset.
 pub(crate) struct Inputs<'a> {
     pub(crate) all: &'a [Snapshot],
     pub(crate) at: f64,
+    pub(crate) tiles: &'a crate::tiles::TileSets,
     pub(crate) window: Window,
     pub(crate) orders: &'a [(Name, Order)],
 }
 
 impl Inputs<'_> {
+    /// The coordinate sampled fields of dataset `data` are read at.
+    fn at_of(&self, data: &Name) -> f64 {
+        self.tiles.shown(data, self.at)
+    }
+
     /// The order of table `table` in the mark's dataset, if that table is paged.
     fn order_of(&self, table: &Name) -> Option<&Order> {
         self.orders.iter().find(|(name, _)| name == table).map(|(_, order)| order)
@@ -989,7 +1019,7 @@ impl Inputs<'_> {
 /// One column a program reads: a field, or the rows a join maps to.
 enum Use<'a> {
     Field { column: &'a ColumnUse, join: u32 },
-    Join(&'a (Name, Name)),
+    Join(JoinUse<'a>),
 }
 
 impl Tables {
@@ -1009,24 +1039,25 @@ impl Tables {
         // Each join's rows, when the mark's rows are paged as its data is. A drawing holds the rows
         // in its own order, and packs each join's rows in that order instead.
         let built: Vec<usize> = match rows {
-            Rows::Own => joins.iter().map(|from| self.join(from, source, inputs.all)).collect(),
+            Rows::Own => joins.iter().map(|&join| self.join(join, program, source, inputs.all)).collect(),
             Rows::Held(_) => Vec::new(),
         };
         let fields = program.columns.iter().map(|column| {
-            let join = match (&column.from, column.through) {
-                (None, _) => wgsl::NONE,
-                // The column of rows that the field's reference names.
-                (Some(_), Some(rows)) => rows,
-                (Some(from), None) => {
-                    let k = joins.iter().position(|j| *j == from).expect("listed");
-                    // A join whose rows each read their own row is no join.
-                    let aligned = built.get(k).is_some_and(|&at| self.joins[at].rows.is_none());
-                    if aligned { wgsl::NONE } else { (program.columns.len() + k) as u32 }
+            // Without a join, a field reads the row itself, or the column of rows that its
+            // reference names.
+            let direct = column.through.unwrap_or(wgsl::NONE);
+            let join = match column.join() {
+                None => direct,
+                Some(join) => {
+                    let k = joins.iter().position(|j| *j == join).expect("listed");
+                    // A join whose rows each read the row they would without it is no join.
+                    let alike = built.get(k).is_some_and(|&at| self.joins[at].rows.is_none());
+                    if alike { direct } else { (program.columns.len() + k) as u32 }
                 }
             };
             Use::Field { column, join }
         });
-        let uses: Vec<Use<'_>> = fields.chain(joins.iter().map(|from| Use::Join(from))).collect();
+        let uses: Vec<Use<'_>> = fields.chain(joins.iter().map(|&join| Use::Join(join))).collect();
         // Rebuild every table when there are no tables of this shape yet. If a reshape is already
         // staged, compare against it instead.
         let reshaped = staged.is_some_and(|s| s.reshape && s.tables.len() == uses.len());
@@ -1042,8 +1073,11 @@ impl Tables {
                 Use::Field { column, .. } => {
                     (stamp(column, source, inputs), if column.from.is_none() { held } else { 0 })
                 }
-                Use::Join(from) => match joined(from, inputs.all) {
-                    Some(other) => (Stamp::Join(source.table.structure, other.structure), held),
+                Use::Join((from, through)) => match joined(from, inputs.all) {
+                    Some(other) => {
+                        let reference = through.and_then(|column| reference_of(program, column, source.table));
+                        (Stamp::Join(found_for(source.table, reference, Some(other))), held)
+                    }
                     None => (Stamp::Missing, held),
                 },
             };
@@ -1075,10 +1109,10 @@ impl Tables {
                     descriptor[wgsl::COLUMN_JOIN as usize] = join;
                     builder.finish(stamp, paged, descriptor)
                 }
-                Use::Join(from) => {
+                Use::Join(use_) => {
                     let join = built.get(i - program.columns.len()).map(|&at| &self.joins[at]);
                     let mut builder = Builder::new(gpu, None);
-                    let descriptor = builder.join(join, from, source, rows, inputs.all);
+                    let descriptor = builder.join(join, *use_, program, source, rows, inputs.all);
                     builder.finish(stamp, paged, descriptor)
                 }
             };
@@ -1361,14 +1395,17 @@ impl Tables {
         self.synced = false;
     }
 
-    /// Where the join from `from` lies among `joins`. It is built again only when either table's
-    /// rows came or went, so a frame that changes values builds none.
-    fn join(&mut self, from: &(Name, Name), source: &Source<'_>, all: &[Snapshot]) -> usize {
-        let other = joined(from, all);
-        let structure = (source.table.structure, other.map_or(source.table.structure, |other| other.structure));
-        let at = self.joins.iter().position(|join| &join.from == from).unwrap_or(self.joins.len());
-        if self.joins.get(at).is_none_or(|join| join.structure != structure) {
-            let join = Join::of(from, source.table, other);
+    /// Where join `join` lies among `joins`. It is built again only when either table's rows came
+    /// or went, or the reference it reads through names other ids, so a frame that changes values
+    /// builds none.
+    fn join(&mut self, join: JoinUse<'_>, program: &Program, source: &Source<'_>, all: &[Snapshot]) -> usize {
+        let (from, through) = join;
+        let reference = through.and_then(|column| reference_of(program, column, source.table));
+        // Through a field that is no reference, no row reads any.
+        let other = joined(from, all).filter(|_| through.is_none() || reference.is_some());
+        let at = self.joins.iter().position(|built| (&built.from, built.through) == join).unwrap_or(self.joins.len());
+        if self.joins.get(at).is_none_or(|built| built.built != found_for(source.table, reference, other)) {
+            let join = Join::of(join, source.table, reference, other);
             match self.joins.get_mut(at) {
                 Some(stale) => *stale = join,
                 None => self.joins.push(join),
@@ -1378,7 +1415,8 @@ impl Tables {
     }
 
     /// How the mark's rows, paged as `rows`, read `column`, a field of another table. `None`
-    /// when its join was built for other rows than the tables hold now.
+    /// when its join was built for other rows than the tables hold now, or a drawing's rows read
+    /// by the ids a reference names, which no list follows back.
     fn via<'a>(
         &'a self,
         column: &ColumnUse,
@@ -1388,18 +1426,21 @@ impl Tables {
         all: &'a [Snapshot],
     ) -> Option<Via<'a>> {
         let from = column.from.as_ref()?;
-        if let Some(through) = column.through {
-            let field = source.table.field_named(&program.columns.get(through as usize)?.name);
-            let Some(Field::Reference(reference)) = field else { return None };
-            return Some(Via::Naming(reference.inverse()));
-        }
+        let reference = column.through.and_then(|rows| reference_of(program, rows, source.table));
+        let Some(join) = column.join() else { return Some(Via::Naming(reference?.inverse())) };
         let other = joined(from, all)?;
         if let Rows::Held(_) = rows {
-            return Some(Via::Ids(other));
+            return column.through.is_none().then_some(Via::Ids(other));
         }
-        let join = self.joins.iter().find(|join| &join.from == from)?;
-        let current = join.structure == (source.table.structure, other.structure);
-        current.then(|| join.rows.as_ref().map_or(Via::Own, |rows| Via::Naming(rows.naming())))
+        let built = self.joins.iter().find(|built| (&built.from, built.through) == join)?;
+        if built.built != found_for(source.table, reference, Some(other)) {
+            return None;
+        }
+        Some(match (&built.rows, reference) {
+            (Some(rows), _) => Via::Naming(rows.naming()),
+            (None, Some(reference)) => Via::Naming(reference.inverse()),
+            (None, None) => Via::Own,
+        })
     }
 }
 
@@ -1493,26 +1534,22 @@ fn unpin(pins: &[PageKey], gpu: &mut Inner) {
     }
 }
 
-/// The distinct tables the program's joins read, in first-read order. A field read through a
-/// reference joins nothing: the reference's rows are a column of the program.
-fn joins(program: &Program) -> Vec<&(Name, Name)> {
-    let mut joins: Vec<&(Name, Name)> = Vec::new();
-    for from in program.columns.iter().filter(|c| c.through.is_none()).filter_map(|c| c.from.as_ref()) {
-        if !joins.contains(&from) {
-            joins.push(from);
+/// The distinct joins the program's columns read through, in first-read order (see
+/// [`ColumnUse::join`]).
+fn joins(program: &Program) -> Vec<JoinUse<'_>> {
+    let mut joins: Vec<JoinUse<'_>> = Vec::new();
+    for join in program.columns.iter().filter_map(ColumnUse::join) {
+        if !joins.contains(&join) {
+            joins.push(join);
         }
     }
     joins
 }
 
-/// Bits of the program's columns that read through the join from `from`.
-fn columns_from(program: &Program, from: &(Name, Name)) -> u64 {
-    program
-        .columns
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.through.is_none() && c.from.as_ref() == Some(from))
-        .fold(0, |bits, (i, _)| bits | Reads::column(i))
+/// Bits of the program's columns that read through `join`.
+fn columns_from(program: &Program, join: JoinUse<'_>) -> u64 {
+    let reads = program.columns.iter().enumerate().filter(|(_, column)| column.join() == Some(join));
+    reads.fold(0, |bits, (i, _)| bits | Reads::column(i))
 }
 
 /// The table a join reads.
@@ -1625,6 +1662,7 @@ fn page_ends(blocks: &[(Samples, usize)], run: &Run) -> Vec<u64> {
 /// Where sampled `column` reads `samples` at axis coordinate `at`: the frame shown there, and how
 /// far toward the next one it is (0 for a column that steps).
 fn shown_frame(samples: &Samples, column: &ColumnUse, at: f64) -> (Option<u64>, f32) {
+    let at = column.read_at(at);
     let frame = samples.frame_at(at);
     let t = if column.step { 0.0 } else { frame.map_or(0.0, |f| samples.t(f, at)) };
     (frame, t)
@@ -1657,14 +1695,14 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
     if let Some(shapes) = source.paged(&column.name).filter(|_| column.derived) {
         return Stamp::Field(shapes.version, shapes.order);
     }
-    let Some((_, table)) = source.table_of(column, inputs.all) else { return Stamp::Missing };
+    let Some((data, table)) = source.table_of(column, inputs.all) else { return Stamp::Missing };
     match table.field_named(&column.name) {
         None => Stamp::Missing,
         Some(Field::Sampled(samples, version)) if column.trace => {
             Stamp::Trace(*version, TraceWindow::new(samples, inputs.window))
         }
         Some(Field::Sampled(samples, version)) => {
-            let (frame, t) = shown_frame(samples, column, inputs.at);
+            let (frame, t) = shown_frame(samples, column, inputs.at_of(data));
             Stamp::Sampled(*version, frame, t.to_bits())
         }
         Some(Field::Reference(reference)) => {
@@ -1906,7 +1944,7 @@ impl<'g> Builder<'g> {
                 self.trace(&mut d, samples, &blocks, inputs.window);
             }
             Some(Field::Sampled(samples, _)) => {
-                let frame = self.sampled(&mut d, column, samples, inputs.at);
+                let frame = self.sampled(&mut d, column, samples, inputs.at_of(data));
                 self.cursors(samples, frame, table.len().div_ceil(wgsl::PAGE_ROWS as usize), |_| true);
             }
             None => self.pages = None,
@@ -1982,7 +2020,7 @@ impl<'g> Builder<'g> {
             Some(Field::Sampled(samples, _)) => {
                 // Held rows read the table's own frames through each one's table row (`low`), so
                 // showing another frame packs nothing.
-                let frame = self.sampled(d, column, samples, inputs.at);
+                let frame = self.sampled(d, column, samples, inputs.at_of(data));
                 let reads = drawing.reads();
                 self.cursors(samples, frame, reads.len(), |page| reads[page]);
                 d[wgsl::COLUMN_LOW as usize] = self.words.len() as u32;
@@ -2036,12 +2074,14 @@ impl<'g> Builder<'g> {
     }
 
     /// A join's table: a bits column holding, for each of the mark's rows, the row of the other
-    /// table with the same id. `join` holds those rows for a table paged as its data is. It has
-    /// none when every row reads its own, and then the table is empty: no field reads through it.
+    /// table with the same id, or with the id its reference names. `join` holds those rows for a
+    /// table paged as its data is. It has none when every row reads the row it would without the
+    /// join, and then the table is empty: no field reads through it.
     fn join(
         &mut self,
         join: Option<&Join>,
-        from: &(Name, Name),
+        (from, through): JoinUse<'_>,
+        program: &Program,
         source: &Source<'_>,
         rows: Rows<'_>,
         all: &[Snapshot],
@@ -2051,13 +2091,15 @@ impl<'g> Builder<'g> {
         d[wgsl::COLUMN_ROWS as usize] = source.table.len() as u32;
         if let Rows::Held(drawing) = rows {
             d[wgsl::COLUMN_ROWS as usize] = drawing.live();
-            let Some(other) = joined(from, all) else { return d };
-            let field = format!("{}/{}", from.0, from.1).into();
+            let reference = through.and_then(|column| reference_of(program, column, source.table));
+            let Some(other) = joined(from, all).filter(|_| through.is_none() || reference.is_some()) else { return d };
+            let named = through.map_or("", |column| program.columns[column as usize].name.as_str());
+            let field = format!("{}/{}/{named}", from.0, from.1).into();
             let packing = Packing {
-                reads: stamp_of((source.table.structure, other.structure, other.order)),
+                reads: stamp_of((found_for(source.table, reference, Some(other)), other.order)),
                 ..packing(drawing, source, &source.table.name, field, Words::Bits)
             };
-            self.held_pages(drawing, &packing, None, |_, rows| packed::joined(source.table, rows, other));
+            self.held_pages(drawing, &packing, None, |_, rows| packed::joined(source.table, reference, rows, other));
             return d;
         }
         let pages = join.and_then(|join| join.rows.as_ref()).map_or(&[][..], |rows| &rows.pages[..]);
@@ -2663,17 +2705,24 @@ mod tests {
         assert_eq!(reading(&named, &write("Cell", vec![2])), Some(vec![]), "no row names it");
         assert_eq!(reading(&named, &write("Cell", vec![0, 1])), None, "every row named was written");
         // Through a join: the rows sharing an id with a written row.
-        let from: (Name, Name) = ("d".into(), "Same".into());
+        let from = |table: &str| -> (Name, Name) { ("d".into(), table.into()) };
         let (same, reverse) = (table(&data.snapshot(), "Same"), table(&data.snapshot(), "Reverse"));
-        let aligned = Join::of(&from, &own, Some(&same));
+        let aligned = Join::of((&from("Same"), None), &own, None, Some(&same));
         assert!(aligned.rows.is_none(), "tables listing the same ids in the same order need no rows");
         assert_eq!(reading(&Via::Own, &write("Same", vec![3, u64::from(page) + 5])), Some(vec![0, 1]));
         // `Reverse` holds the last row's id first, so its first row is read from the last block.
-        let join = Join::of(&from, &own, Some(&reverse));
+        let join = Join::of((&from("Reverse"), None), &own, None, Some(&reverse));
         let listed = Via::Naming(join.rows.as_ref().expect("rows that read other rows").naming());
         let last = write("Reverse", vec![u64::from(rows) - 1]);
         assert_eq!(reading(&listed, &last), Some(vec![2]));
         assert_eq!(reading(&Via::Ids(&reverse), &last), Some(vec![2]), "by id, as a drawing's rows are found");
+        // Through a join by the ids a reference names: the rows naming a written row's id.
+        let cell = table(&data.snapshot(), "Cell");
+        let direct = Join::of((&from("Cell"), Some(0)), &own, Some(reference), Some(&cell));
+        assert!(direct.rows.is_none(), "in the table a reference names, its own rows are the join");
+        let through = Join::of((&from("Reverse"), Some(0)), &own, Some(reference), Some(&reverse));
+        let naming = Via::Naming(through.rows.as_ref().expect("rows that read other rows").naming());
+        assert_eq!(reading(&naming, &write("Reverse", vec![0])), Some(vec![0]), "the first page names id 0");
         let every = write("Reverse", (0..u64::from(rows)).collect());
         assert_eq!((reading(&listed, &every), reading(&Via::Ids(&reverse), &every)), (None, None));
     }
