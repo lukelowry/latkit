@@ -98,7 +98,10 @@ strip = true
 [profile.wasm.package.latkit]
 opt-level = "s"
 
-# The worker entry points marshal data between JavaScript and the shared core.
+# The browser and worker entry points marshal data between JavaScript and the shared core.
+[profile.wasm.package.latkit-js]
+opt-level = "s"
+
 [profile.wasm.package.latkit-jobs]
 opt-level = "z"
 
