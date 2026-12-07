@@ -1421,16 +1421,33 @@ impl Samples {
 
     /// Writes each missing bucket of `level` whose eight entries one level below are all present.
     /// Decoding uses it to rebuild the buckets the binary format omits.
-    pub(crate) fn derive(&mut self, level: u32) {
+    pub(crate) fn derive(&mut self, level: u32) -> Result<()> {
         let below: Vec<Run> = self.runs().into_iter().filter(|r| r.level + 1 == level).collect();
         for run in below {
             let buckets = run.entries.start.div_ceil(8)..run.entries.end / 8;
             for missing in self.missing(level, buckets) {
                 let (coordinates, values, rows) = self.bucket_values(level, &missing);
                 let run = Run { level, entries: missing };
-                self.insert(&run, &coordinates, &values, rows).expect("only missing buckets are inserted");
+                self.insert(&run, &coordinates, &values, rows)?;
             }
         }
+        Ok(())
+    }
+
+    /// Each inserted run is ordered internally. Check the seams between its pages and the other
+    /// pages of this level, including across gaps whose entries live in the archive.
+    pub(super) fn check_order(&self, level: u32) -> Result<()> {
+        if let Some(log) = self.axes.get(level as usize) {
+            let pages = held(log, self.visible(level));
+            for pair in pages.windows(2) {
+                let (a, left) = &pair[0];
+                let (b, right) = &pair[1];
+                if a.coordinate(left.end - 1, 1) > b.coordinate(right.start, 0) {
+                    return Err(Error::invalid("a field's coordinates must not decrease between runs"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The ranges of `entries` of `level` that are not present.
@@ -2230,7 +2247,7 @@ mod tests {
         let (at, values) = samples.read(&stored[0], &[0]);
         copy.insert(&stored[0], &at, &values, 1).expect("frames");
         for level in 1..=LEVELS {
-            copy.derive(level);
+            copy.derive(level).unwrap();
         }
         assert_eq!(copy.runs(), samples.runs());
         for b in 0..8 {

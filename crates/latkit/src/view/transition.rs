@@ -230,7 +230,6 @@ pub(crate) fn holds_alike(a: &Holding, b: &Holding) -> bool {
 impl Shown {
     /// Takes over `before`'s held rows and their words, as a changed version of the same mark.
     pub(crate) fn inherit(&mut self, before: &mut Shown) {
-        self.take_slate(before);
         self.words = std::mem::take(&mut before.words);
         if self.mark.flows() && before.mark.flows() {
             self.flow_time = before.flow_time;

@@ -1,8 +1,6 @@
 // Geometry shared by raster hover and queries.
 import package::lib::types::{
-    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, PROBE_KEY, PROBE_INSTANCE, PROBE_DEPTH, PROBE_X, PROBE_Y,
-    PROBE_UNDER, PROBE_ROW, PROBE_SEGMENT, PROBE_LOCATE_X, PROBE_LOCATE_Y, PROBE_LOCATED,
-    HIT_WORDS, WordStep,
+    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, WordStep,
 };
 import package::lib::bind::{frame, eye, mark, word};
 import package::lib::state::row_at;

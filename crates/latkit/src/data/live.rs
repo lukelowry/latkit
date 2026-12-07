@@ -488,7 +488,8 @@ impl RecordingHead {
         let before = std::mem::replace(self, batch.head.clone());
         self.keeps = before.keeps;
         // A field the batch brought whole keeps only what its head holds.
-        let followed = self.fields.iter_mut().zip(&before.fields).zip(&batch.since).filter(|(_, since)| since.is_some());
+        let followed =
+            self.fields.iter_mut().zip(&before.fields).zip(&batch.since).filter(|(_, since)| since.is_some());
         for ((field, held), _) in followed {
             let kept = std::mem::replace(&mut field.kept, held.kept);
             if kept == held.kept {
@@ -757,33 +758,35 @@ impl RecordingHead {
     /// to its end.
     fn ends_with(field: &mut Recorded, data: &mut Snapshot) -> Result<()> {
         let chunk = u64::from(field.chunk);
-        data.sampled(&field.table, &field.field, |samples| {
-            for level in 1..=LEVELS {
-                samples.derive(level);
-            }
-            let end = samples.end();
-            samples.reads(0..end);
-            let runs = samples.runs();
-            for (level, archived) in field.archived.iter_mut().enumerate() {
-                let entries = end / bucket_frames(level as u32);
-                let held = runs.iter().find(|run| run.level as usize == level && run.entries.end == entries);
-                let boundary = held.map_or(entries, |run| run.entries.start).div_ceil(chunk) * chunk;
-                *archived = boundary.max(*archived);
-                samples.release_level(level as u32, (*archived).min(entries));
-            }
-            true
-        });
-        let samples = Self::sample(data, &field.table, &field.field).expect("given frames");
+        let mut samples = Self::sample(data, &field.table, &field.field).expect("given frames").clone();
         let end = samples.end();
-        if field.archived.iter().enumerate().any(|(level, &from)| from > end / bucket_frames(level as u32)) {
-            return Err(Error::invalid("frames end a field's history with each level's entries from a span boundary on")
-                .at(&field.field)
-                .at(&field.table));
+        samples.reads(0..end);
+        for level in 0..=LEVELS {
+            if level > 0 {
+                samples.derive(level)?;
+            }
+            samples.check_order(level)?;
+        }
+        let runs = samples.runs();
+        for (level, archived) in field.archived.iter_mut().enumerate() {
+            let entries = end / bucket_frames(level as u32);
+            let held = runs.iter().find(|run| run.level as usize == level && run.entries.end == entries);
+            let start = held.map_or(entries, |run| run.entries.start);
+            let boundary = start.div_ceil(chunk).checked_mul(chunk).filter(|&n| n <= entries);
+            *archived = (*archived).max(boundary.ok_or_else(|| {
+                Error::invalid("frames end a field's history with each level's entries from a span boundary on")
+            })?);
+            samples.release_level(level as u32, *archived);
         }
         field.kept = field.archived;
         field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
-        field.index = FieldIndex::joined(samples, field.chunk).map(Arc::new);
-        Self::whole(field, samples, field.last)
+        field.index = FieldIndex::joined(&samples, field.chunk).map(Arc::new);
+        Self::whole(field, &samples, field.last)?;
+        data.sampled(&field.table, &field.field, |s| {
+            *s = samples;
+            true
+        });
+        Ok(())
     }
 
     /// Checks that `samples` hold what a head should of `field`, whose last frame is at `last`:
@@ -873,8 +876,12 @@ impl Recording {
                         batch.ends[i] = end.ok_or_else(|| Error::invalid("too many frames"))?;
                     }
                 }
-                Op::Frames { table, field, run, .. } if run.level <= LEVELS => {
+                Op::Frames { table, field, run, at, values } if run.level <= LEVELS => {
                     self.place(&mut batch, table, field, true)?;
+                    let rows = self.head.head.table(table).expect("placed").len();
+                    if run.sizes(rows) != Some((at.len(), values.len())) {
+                        return Err(Error::invalid("recorded frames need values for every row").at(field).at(table));
+                    }
                 }
                 _ => {
                     return Err(Error::invalid(
@@ -891,10 +898,12 @@ impl Recording {
         let mut whole: Vec<(usize, Recorded)> = moved.chain((known..).zip(joined)).collect();
         // Whether the entries not yet archived fit the limit once the fields' frames end at `ends`.
         let fits = |whole: &[(usize, Recorded)], ends: &[u64]| {
+            let mut brought = whole.iter().peekable();
             let size = (ends.iter().enumerate())
                 .map(|(i, &end)| {
-                    let brought = whole.iter().find(|(place, _)| *place == i);
-                    let field = brought.map_or_else(|| &self.head.fields[i], |(_, field)| field);
+                    let field = brought
+                        .next_if(|(place, _)| *place == i)
+                        .map_or_else(|| &self.head.fields[i], |(_, field)| field);
                     pending(self.head.rows(field), &field.archived, end)
                 })
                 .fold(0, u64::saturating_add);
@@ -907,7 +916,7 @@ impl Recording {
         let mut next = self.head.head.applied(patch)?;
         if past.contains(&Some(true)) {
             for (i, field) in whole.iter_mut().filter(|(i, _)| given(*i)) {
-                RecordingHead::ends_with(field, &mut next)?;
+                RecordingHead::ends_with(field, &mut next).map_err(|e| e.at(&field.field).at(&field.table))?;
                 let end = RecordingHead::sample(&next, &field.table, &field.field).expect("given frames").end();
                 (first[*i], ends[*i], last[*i]) = (end, end, field.last);
             }
@@ -1363,6 +1372,42 @@ mod tests {
     }
 
     #[test]
+    fn recording_frames_validate_rows_and_run_boundaries_before_advancing() {
+        let mut writer = Recording::new(base(2), Some(8), 1 << 20).unwrap();
+        let mut reader = (*writer).clone();
+        let first = Patch::new().frames("Bus", "v", 0, 0, [0., 2.], [1.; 4]);
+        reader.install(1, &writer.append(1, first).unwrap().encode(), None).unwrap();
+        let before = writer.frontier();
+        let snapshot = writer.snapshot().to_bytes();
+        let partial = Patch::new().frames("Bus", "v", 0, 2, [3.], [1.]);
+        let decreasing = Patch::new().frames("Bus", "v", 0, 2, [1., 3.], [1.; 4]);
+        let bucket = Patch::new().frames("Bus", "new", 0, 0, [10., 11., 12., 13.], [1.; 8]).frames(
+            "Bus",
+            "new",
+            0,
+            4,
+            [0., 1., 2., 3.],
+            [1.; 8],
+        );
+        for invalid in [partial, decreasing, bucket] {
+            assert!(writer.append(2, invalid).is_err());
+            assert_eq!(writer.frontier(), before);
+            assert_eq!(writer.snapshot().to_bytes(), snapshot);
+        }
+        // A retry may give the runs out of entry order, and adjacent coordinates may be equal.
+        let next = Patch::new().frames("Bus", "v", 0, 4, [4., 5., 6., 7.], [1.; 8]).frames(
+            "Bus",
+            "v",
+            0,
+            2,
+            [2., 3.],
+            [1.; 4],
+        );
+        reader.install(2, &writer.append(2, next).unwrap().encode(), None).unwrap();
+        assert_eq!(reader.snapshot().to_bytes(), writer.snapshot().to_bytes());
+    }
+
+    #[test]
     fn frames_end_a_field_with_a_history_whose_spans_the_store_holds() {
         const CHUNK: u32 = 8;
         let rows = 3;
@@ -1408,7 +1453,8 @@ mod tests {
         let mut reader = (*late).clone();
         // Without its last frames, or a level's entries back to a span boundary, it does not join.
         for missing in 0..runs.len() {
-            let rest: Vec<Run> = runs.iter().enumerate().filter(|(i, _)| *i != missing).map(|(_, r)| r.clone()).collect();
+            let rest: Vec<Run> =
+                runs.iter().enumerate().filter(|(i, _)| *i != missing).map(|(_, r)| r.clone()).collect();
             assert!(late.append(1, ending(&whole, &rest)).is_err(), "without {:?}", runs[missing]);
             assert_eq!((late.sequence(), late.field_count()), (0, 0));
         }

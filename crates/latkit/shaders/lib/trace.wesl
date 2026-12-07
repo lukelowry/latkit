@@ -51,6 +51,12 @@ fn trace_read(base: TraceCursor, point: u32) -> vec3u {
 // As `trace_read`, from a ring of records that starts at `head`: another traced field's, planned
 // as the mark's trace is.
 fn trace_at(base: TraceCursor, point: u32, head: u32) -> vec3u {
+    return trace_entry(base, point, head).xyz;
+}
+
+// The coordinate, transformed value, and the offset of the entry that supplied it. A hit
+// returns the latter two words so the reader can identify the precise frame or bucket.
+fn trace_entry(base: TraceCursor, point: u32, head: u32) -> vec4u {
     let slot = (head + point) & (mark.trace_capacity - 1u);
     let cursor = word_quad(program_words, base.records + 4u * slot);
     let per = cursor.w & TRACE_ROWS;
@@ -58,6 +64,7 @@ fn trace_at(base: TraceCursor, point: u32, head: u32) -> vec3u {
     let greatest = (cursor.w & TRACE_GREATEST) != 0u;
     var value = MISSING;
     var best = 0.0;
+    var entry = 0u;
     for (var i = 0u; i < count; i++) {
         let bits = word(cursor.z + i * per + base.row);
         let v = bitcast<f32>(bits);
@@ -67,9 +74,10 @@ fn trace_at(base: TraceCursor, point: u32, head: u32) -> vec3u {
         let takes = !missing_bits(bits) & better;
         value = select(value, bits, takes);
         best = select(best, v, takes);
+        entry = select(entry, i, takes);
     }
     let missing = (point >= base.points) | (cursor.z == NONE) | (base.row >= per);
-    return select(vec3u(cursor.xy, trace_drawn(base, value)), vec3u(0u, 0u, MISSING), missing);
+    return select(vec4u(cursor.xy, trace_drawn(base, value), entry), vec4u(0u, 0u, MISSING, 0u), missing);
 }
 
 fn trace_sample(row: u32, point: u32) -> vec3u {

@@ -435,17 +435,9 @@ const LIT: u32 = 27u;
 // markers keep at any zoom.
 const EXTENT_WORDS: u32 = 8u;
 
-// Probe buffer words. KEY: the least hit key (distance, then the mark drawn last). INSTANCE: the
-// hit instance plus one. DEPTH, X, Y: where the hit lies. UNDER: the nearest depth drawn around the
-// probe. ROW, SEGMENT: the hit's held row and part.
-const PROBE_KEY: u32 = 0u;
-const PROBE_INSTANCE: u32 = 1u;
-const PROBE_DEPTH: u32 = 2u;
-const PROBE_X: u32 = 3u;
-const PROBE_Y: u32 = 4u;
-const PROBE_UNDER: u32 = 5u;
-const PROBE_ROW: u32 = 6u;
-const PROBE_SEGMENT: u32 = 7u;
+// A hover returns the same hit record as a pick, then the nearest depth and the mark
+// (NONE for no hit). A locate query reuses the final four words.
+const PROBE_UNDER: u32 = 8u;
 // Where a located row lies on screen, and whether it shows. Query results follow the probe's
 // `PROBE_WORDS` words.
 const PROBE_LOCATE_X: u32 = 8u;
@@ -454,7 +446,8 @@ const PROBE_LOCATED: u32 = 10u;
 const PROBE_MARK: u32 = 11u;
 const PROBE_WORDS: u32 = 12u;
 
-// Words per query hit: held row, distance in 1/64 CSS pixel, part, screen x and y, and depth.
+// Words per hit: held row, distance in 1/64 CSS pixel, part, screen x and y, depth,
+// transformed trace value, and the contributing entry's offset within its planned point.
 const HIT_WORDS: u32 = 8u;
 
 // Overlay sprites.

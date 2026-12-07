@@ -604,6 +604,9 @@ impl View {
                     let mut before = old[at].take().expect("taken once");
                     before.tables.release(&mut inner);
                     shown.inherit(&mut before);
+                    if slate::slated(&shown.mark, &scene.space) {
+                        shown.take_slate(&mut before);
+                    }
                     came_from.insert(at, i);
                     if easing && shown.compiled.is_some() {
                         shown.begin(None, None);

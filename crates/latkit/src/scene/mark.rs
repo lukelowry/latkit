@@ -703,6 +703,11 @@ impl Mark {
         if let Some(glow) = self.active_glow() {
             f(&glow.opacity);
         }
+        if let Mark::Lines(lines) = self
+            && let Some(terms) = lines.trace.as_ref().and_then(super::lines::Trace::terms)
+        {
+            terms.iter().for_each(&mut *f);
+        }
         style.color.iter().chain([&style.visible]).chain(&style.priority).for_each(&mut *f);
         if let Some(label) = &style.label {
             let offset = label.offset.iter().flatten().map(|size| &size.expr);

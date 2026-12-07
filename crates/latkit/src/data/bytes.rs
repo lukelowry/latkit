@@ -590,7 +590,7 @@ impl Reader<'_> {
         }
         for level in 0..=levels {
             if level > 0 {
-                samples.derive(level);
+                samples.derive(level)?;
             }
             for (run, at, values) in runs.iter().filter(|(run, ..)| run.level == level) {
                 samples.insert(run, at, values, rows)?;

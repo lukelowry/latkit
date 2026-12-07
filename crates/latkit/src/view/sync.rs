@@ -299,13 +299,6 @@ impl Plan {
         Some((self.runs[p.run].run.level, p.at, p.entries, p.side))
     }
 
-    /// What point `point` draws: the level it reads, the entries of that level, and whether it
-    /// draws their least (0) or their greatest (1). `None` for a point that breaks the line.
-    pub(crate) fn entries(&self, point: u32) -> Option<(u32, Range<u64>, usize)> {
-        let p = self.point(point)?;
-        Some((self.runs[p.run].run.level, p.entries, p.side))
-    }
-
     /// The segments of each row within axis coordinates `lo` to `hi`: from the last point at or
     /// before `lo` through the first at or after `hi`, so the segments crossing either end count.
     /// `at` gives the coordinate an entry of a level draws at. A run whose points do not rise
@@ -2431,8 +2424,7 @@ mod tests {
             }
             assert_eq!(plan.point(n), None, "the point between runs breaks the line");
             // Two buckets draw their least values, a break, then their greatest.
-            let drawn: Vec<_> =
-                (0..5).map(|k| plan.entries(n + 1 + k).map(|(_, entries, side)| (entries, side))).collect();
+            let drawn: Vec<_> = (0..5).map(|k| plan.point(n + 1 + k).map(|p| (p.entries, p.side))).collect();
             assert_eq!(
                 drawn,
                 [Some((100..101, 0)), Some((101..102, 0)), None, Some((100..101, 1)), Some((101..102, 1))]

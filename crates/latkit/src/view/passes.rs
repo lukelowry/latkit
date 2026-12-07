@@ -1332,7 +1332,7 @@ impl View {
             inner.probing.finish(&mut raster, &input(i), self.marks.len() as u32);
         } else {
             let mut reset = [0_u32; wgsl::PROBE_WORDS as usize];
-            reset[wgsl::PROBE_KEY as usize] = wgsl::NONE;
+            reset[wgsl::PROBE_MARK as usize] = wgsl::NONE;
             resources.probe().write(&gpu.0.queue, 0, &reset);
         }
         Readback::words(&inner.readbacks, device, encoder, resources.probe(), 0, wgsl::PROBE_WORDS, &self.waker)

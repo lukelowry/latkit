@@ -369,6 +369,33 @@ fn a_trace_draws_each_row_at_its_own_scale_and_offset() {
 }
 
 #[test]
+fn a_trace_hit_uses_the_drawn_match_join_and_view_state() {
+    let gpu = gpu();
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1)).field("name", vec!["alpha".to_owned()])).unwrap();
+    data.apply(Patch::new().append("Signal", [0., 1., 2.], [("v", vec![1.; 3])])).unwrap();
+    let calibration = Data::new("calibration");
+    calibration.apply(Table::new("Signal", Ids::count(1)).field("offset", vec![5.])).unwrap();
+    let offset = latkit::when(field("name").contains("alpha"))
+        .then(field("offset").from_table("calibration", "Signal"))
+        .otherwise(0.);
+    let zoom = latkit::when(latkit::zoom().gt(-1000.)).then(1.).otherwise(2.);
+    let trace = Lines::of("signals", "Signal").trace(field("v") + offset + zoom).width(4.);
+    let scene = Scene::new(Plot::default()).theme(plain_theme()).draw(trace);
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [0., 2.], y: Some([0., 10.]), follow: None });
+    view.set_sources([&data]).unwrap();
+    frame(&gpu, &mut view);
+    view.set_sources([&data, &calibration]).unwrap();
+    frame(&gpu, &mut view);
+    let point = view.screen([1., 7., 0.]).unwrap();
+    let pending = view.pick(point, 2.);
+    let hits = answer(&gpu, &mut view, pending);
+    let sample = hits.first().and_then(|h| h.sample).expect("a hit on the transformed trace");
+    assert_eq!((sample.frame, sample.at, sample.value), (1, 1., 7.));
+}
+
+#[test]
 fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     let gpu = gpu();
     let data = Data::new("signals");

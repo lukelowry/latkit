@@ -1079,6 +1079,75 @@ fn a_plot_never_shows_less_while_a_trace_or_its_source_is_replaced() {
 }
 
 #[test]
+fn a_named_plot_trace_can_be_replaced_by_a_geometry_line() {
+    let gpu = gpu();
+    let data = Data::new("d");
+    let path = Table::new("Path", Ids::count(1)).field("geometry", vec![vec![[-40., 0.], [40., 0.]]]);
+    data.apply(path).unwrap();
+    data.apply(Patch::new().append("Path", [0., 1.], [("v", vec![0.; 2])])).unwrap();
+    let line = || Lines::of("d", "Path").named("line").width(4.).color(Color::WHITE);
+    let mut view = View::new(&gpu, Scene::new(Plot::default()).theme(plain_theme()).draw(line().trace("v")));
+    view.set_sources([&data]).unwrap();
+    view.set_camera(Camera::Plot { x: [0., 1.], y: Some([-1., 1.]), follow: None });
+    frame(&gpu, &mut view);
+    let destination = Scene::new(plane()).theme(plain_theme()).draw(line());
+    view.set_scene(destination.clone());
+    view.set_camera(camera());
+    let mut fresh = View::new(&gpu, destination);
+    fresh.set_sources([&data]).unwrap();
+    fresh.set_camera(camera());
+    let expected = frame(&gpu, &mut fresh).pixels();
+    assert!(at(&expected, SIZE / 2, SIZE / 2)[0] > 200);
+    assert!(frame(&gpu, &mut view).pixels() == expected, "the switched scene draws the entire geometry line");
+}
+
+#[test]
+fn a_budgeted_trace_updates_while_its_offset_keeps_changing() {
+    let gpu = gpu();
+    gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
+    let data = Data::new("signals");
+    let rows = |offset: f64| Table::new("Signal", Ids::count(4)).field("offset", vec![offset; 4]);
+    data.apply(rows(0.)).unwrap();
+    let times: Vec<_> = (0..2000).map(f64::from).collect();
+    let values: Vec<_> =
+        times.iter().flat_map(|t| (0..4).map(move |r| (t * 0.016).sin() * 0.15 + f64::from(r) * 0.02)).collect();
+    data.apply(Patch::new().append("Signal", times, [("v", values)])).unwrap();
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = |name: &str| {
+        let line = Lines::of("signals", "Signal")
+            .named(name)
+            .trace(field("v") + field("offset"))
+            .width(2.)
+            .color(Color::WHITE);
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .ease(std::time::Duration::ZERO)
+            .draw(line)
+    };
+    let camera = Camera::Plot { x: [0., 1999.], y: Some([-0.5, 1.5]), follow: None };
+    let open = |name: &str| {
+        let mut view = View::new(&gpu, scene(name));
+        view.set_sources([&data]).unwrap();
+        view.set_camera(camera);
+        view
+    };
+    let mut view = open("first");
+    let initial = frame(&gpu, &mut view).pixels();
+    // Hand the displayed layer to a replacement just as its offsets start changing.
+    view.set_scene(scene("live"));
+    let target = common::Target::new(&gpu);
+    for i in 0..64 {
+        data.apply(Patch::new().set(rows(0.75 + f64::from(i % 2) * 0.05))).unwrap();
+        target.draw(&mut view);
+    }
+    assert!(target.pixels() != initial, "the plot updates before the writes stop");
+    assert!(
+        frame(&gpu, &mut view).pixels() == frame(&gpu, &mut open("live")).pixels(),
+        "all columns reach the final offset"
+    );
+}
+
+#[test]
 fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
     let gpu = gpu();
     // Two traces that cross: one rises as the other falls.

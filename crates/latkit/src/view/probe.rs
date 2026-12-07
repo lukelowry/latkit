@@ -15,8 +15,7 @@ use super::{Device, View};
 use crate::derive::Working;
 use crate::gpu::readback::Readback;
 use crate::gpu::shaders as wgsl;
-use crate::expr::cpu::Rows;
-use crate::{Camera, Expr, Name, Row, Snapshot, wire};
+use crate::{Camera, Name, Row, wire};
 
 /// A hit, with its depth (for dragging) and, for an edge, the nearer endpoint: 0 for the first,
 /// 1 for the second.
@@ -35,52 +34,40 @@ pub(crate) struct Answer {
     pub(crate) under: f32,
 }
 
-/// A record of what a frame drew, for decoding answers about it: each mark's held rows, the
-/// frame's camera, and the datasets its rows read, each with the axis coordinate the frame showed
-/// it at.
+/// The marks' held rows and the camera of the frame that answered a probe.
 #[derive(Clone)]
 pub(crate) struct Drew {
     marks: Arc<[Held]>,
     projected: Projected,
-    data: Arc<[Snapshot]>,
-    shown: Arc<[f64]>,
 }
 
 /// One mark as its frame drew it: its dataset, table, and name, whether selection picks its rows,
-/// the rows its state held, and, for a line tracing a field, the field, the scale and offset each
-/// row draws its values at, and its trace plan.
+/// the rows its state held, and, for a trace, its field and plan.
 struct Held {
     data: Name,
     table: Name,
     name: Option<Name>,
     selects: bool,
     holding: Option<Holding>,
-    traced: Option<(Name, [Expr; 2], Arc<Plan>)>,
+    traced: Option<(Name, Arc<Plan>)>,
 }
 
 impl Drew {
-    /// The row at held row `held` of mark `i`, and its index in its table.
-    pub(super) fn row(&self, i: usize, held: u32) -> Option<(Row, usize)> {
+    /// The row at held row `held` of mark `i`.
+    pub(super) fn row(&self, i: usize, held: u32) -> Option<Row> {
         let mark = self.marks.get(i)?;
         let holding = mark.holding.as_ref()?;
         let r = holding.source_row(held)?;
         let id = holding.table.ids.id(r as usize)?;
-        Some((Row { data: mark.data.clone(), table: mark.table.clone(), id }, r as usize))
+        Some(Row { data: mark.data.clone(), table: mark.table.clone(), id })
     }
 
-    /// The hit at held row `held` of mark `i` as the frame drew it: at screen `point` and `depth`,
-    /// `distance` 1/64 CSS pixels from where it was asked, on `part` (a segment's index along its
-    /// path). `None` when the frame held no such row.
-    pub(super) fn hit(
-        &self,
-        i: usize,
-        held: u32,
-        point: [f32; 2],
-        depth: f32,
-        distance: u32,
-        part: u32,
-    ) -> Option<Hit> {
-        let (row, at) = self.row(i, held)?;
+    /// Decodes the same eight-word hit record for a pick, hover, or keyboard step.
+    pub(super) fn hit(&self, i: usize, entry: &[u32; wgsl::HIT_WORDS as usize]) -> Option<Hit> {
+        let [held, distance, part, x, y, depth, value, offset] = *entry;
+        let row = self.row(i, held)?;
+        let point = [x, y].map(f32::from_bits);
+        let depth = f32::from_bits(depth);
         Some(Hit {
             row,
             mark: self.marks.get(i)?.name.clone(),
@@ -88,7 +75,7 @@ impl Drew {
             point,
             position: self.projected.position(self.projected.unproject(point.map(f64::from), f64::from(depth))),
             distance: distance as f32 / 64.0,
-            sample: self.sample(i, at, part),
+            sample: self.sample(i, part, offset, f32::from_bits(value)),
         })
     }
 
@@ -97,27 +84,20 @@ impl Drew {
         self.marks.get(i).is_some_and(|m| m.selects)
     }
 
-    /// The sample that point `point` of row `row`'s traced path shows, on mark `i` tracing a field,
-    /// with its value as drawn.
-    fn sample(&self, i: usize, row: usize, point: u32) -> Option<Sample> {
+    /// Resolves the entry the GPU drew to its absolute frame and coordinate.
+    fn sample(&self, i: usize, point: u32, offset: u32, value: f32) -> Option<Sample> {
+        if !value.is_finite() {
+            return None;
+        }
         let mark = self.marks.get(i)?;
-        let (field, [scale, offset], plan) = mark.traced.as_ref()?;
-        let (level, entries, side) = plan.entries(point)?;
+        let (field, plan) = mark.traced.as_ref()?;
+        let (level, _, entries, _) = plan.identity(point)?;
+        let index = entries.start.checked_add(u64::from(offset)).filter(|i| entries.contains(i))?;
         let table = &mark.holding.as_ref()?.table;
         let crate::data::Field::Sampled(samples, _) = table.field_named(field)? else { return None };
-        // A point shows the least or the greatest of the entries it reads. A frame stores one
-        // value, which is both.
-        let stored = side.min(crate::data::sides(level) - 1);
-        let held = entries.filter_map(|index| Some((index, samples.entry(row, level, stored, index)?)));
-        let (index, value) =
-            held.reduce(|a, b| if (side == 1 && b.1 > a.1) || (side == 0 && b.1 < a.1) { b } else { a })?;
         // A bucket shows its middle frame.
         let span = crate::data::bucket_frames(level);
-        // The row's scale and offset, read as the frame read them.
-        let shown = |data: &Name| self.data.iter().position(|d| d.name() == data).map_or(f64::NAN, |i| self.shown[i]);
-        let rows = Rows::new(table, &self.data).at(Some(shown(&mark.data))).joined_at(&shown);
-        let value = value * rows.number(scale, row)? + rows.number(offset, row)?;
-        Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value })
+        Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value: f64::from(value) })
     }
 }
 
@@ -308,9 +288,10 @@ impl View {
             .map(|shown| {
                 let style = shown.mark.style();
                 let traced = match &shown.mark {
-                    crate::Mark::Lines(lines) => lines.trace.as_ref().and_then(|trace| {
-                        Some((trace.field()?.clone(), trace.terms()?.clone(), shown.tables.plan()?.clone()))
-                    }),
+                    crate::Mark::Lines(lines) => lines
+                        .trace
+                        .as_ref()
+                        .and_then(|trace| Some((trace.field()?.clone(), shown.tables.plan()?.clone()))),
                     _ => None,
                 };
                 Held {
@@ -323,8 +304,7 @@ impl View {
                 }
             })
             .collect();
-        let shown = self.snapshots.iter().map(|data| self.derived.tiles.shown(data.name(), self.at)).collect();
-        Drew { marks: marks.into(), projected: self.projected(), data: self.snapshots.as_slice().into(), shown }
+        Drew { marks: marks.into(), projected: self.projected() }
     }
 
     /// Hands a finished probe's answer to hover and gestures, unless a cancel or the pointer leaving
@@ -373,20 +353,11 @@ impl View {
 
 /// Decodes a probe's words against what its frame drew.
 fn answer(words: &[u32], drew: &Drew) -> Answer {
-    let word = |i: u32| words.get(i as usize).copied().unwrap_or(0);
-    Answer { hit: hit(&word, drew), under: f32::from_bits(word(wgsl::PROBE_UNDER)) }
-}
-
-fn hit(word: &impl Fn(u32) -> u32, drew: &Drew) -> Option<Probed> {
-    let key = word(wgsl::PROBE_KEY);
-    if key == wgsl::NONE || word(wgsl::PROBE_INSTANCE) == 0 {
-        return None;
-    }
-    let depth = f32::from_bits(word(wgsl::PROBE_DEPTH));
-    let point = [f32::from_bits(word(wgsl::PROBE_X)), f32::from_bits(word(wgsl::PROBE_Y))];
-    let part = word(wgsl::PROBE_SEGMENT);
-    let hit = drew.hit(word(wgsl::PROBE_MARK) as usize, word(wgsl::PROBE_ROW), point, depth, key, part)?;
-    Some(Probed { hit, depth, end: part })
+    let Some(words) = words.first_chunk::<{ wgsl::PROBE_WORDS as usize }>() else { return Answer::default() };
+    let hit = drew
+        .hit(words[wgsl::PROBE_MARK as usize] as usize, words.first_chunk().expect("hit record"))
+        .map(|hit| Probed { hit, depth: f32::from_bits(words[5]), end: words[2] });
+    Answer { hit, under: f32::from_bits(words[wgsl::PROBE_UNDER as usize]) }
 }
 
 impl super::marks::Shown {

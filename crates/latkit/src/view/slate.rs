@@ -280,14 +280,6 @@ struct Basis {
     content: Content,
 }
 
-impl Basis {
-    /// Whether a layer drawn from `other` holds the same pixels at its own look: the same rows,
-    /// painted alike, from the same samples.
-    fn paints_like(&self, other: &Basis) -> bool {
-        (self.paint, self.lineage, self.content) == (other.paint, other.lineage, other.content)
-    }
-}
-
 /// A texture rows draw into. One of colors has the group that shows it. One of rows has a second
 /// texture, for the row beneath each pixel's top one. Its textures are retired when it goes, as
 /// every texture latkit stops using is (see `gpu/retired.rs`).
@@ -313,6 +305,9 @@ impl Drop for Textures {
 struct Layer {
     textures: Textures,
     basis: Basis,
+    /// Its columns were painted over several versions. It can be shown, but must be replaced
+    /// by a layer painted entirely at the settled version.
+    mixed: bool,
     /// What it was last drawn from. `None` before its first draw, and for a layer another mark
     /// drew, which shows as that mark left it.
     course: Option<Course>,
@@ -567,7 +562,16 @@ impl Slate {
         };
         let textures =
             self.spare.take().filter(fits).unwrap_or_else(|| Textures::new(planning, &basis.look, basis.content));
-        Layer { textures, basis, course: None, held: 0..0, stale: Vec::new(), tail: f64::NAN, blank: true }
+        Layer {
+            textures,
+            basis,
+            mixed: false,
+            course: None,
+            held: 0..0,
+            stale: Vec::new(),
+            tail: f64::NAN,
+            blank: true,
+        }
     }
 
     /// Plans this frame's draws from what its mark traces, and how the frame shows the slate.
@@ -588,18 +592,25 @@ impl Slate {
         };
         // A layer of other samples stays until the mark's own have landed: a course that stands in
         // for them never takes its place.
-        let waits = |layer: &Layer| !landed && layer.basis.lineage != basis.lineage;
-        let stays = self.shown.as_ref().is_some_and(|shown| {
-            shown.basis == basis || (shows(shown) && (waits(shown) || whole(course) > *left))
-        });
-        let mut held_back = false;
+        if !landed
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|layer| shows(layer) && (layer.course.is_none() || layer.basis.lineage != basis.lineage))
+        {
+            self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
+            self.hold(planning);
+            return;
+        }
+        let stays =
+            self.shown.as_ref().is_some_and(|shown| shown.matches(basis) || (shows(shown) && whole(course) > *left));
         if !stays {
             self.spare = self.shown.take().map(|old| old.textures).or(self.spare.take());
             let layer = self.layer(planning, basis);
             self.shown = Some(layer);
         }
         let shown = self.shown.as_mut().expect("just made");
-        if shown.basis == basis {
+        if shown.matches(basis) {
             self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
             self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
         } else {
@@ -610,11 +621,18 @@ impl Slate {
                 let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
                 self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
             }
-            let waits = waits(shown);
-            // A next layer started at another look goes on (see below). One painted otherwise or
-            // from other samples starts over: its columns would not agree.
+            // Finish a sweep even while the paint changes. Restart only when the existing
+            // columns no longer cover the view or belong to a different source or texture kind.
             let mut next = match self.next.take() {
-                Some(next) if next.basis == basis || (next.basis.paints_like(&basis) && shows(&next)) => next,
+                Some(mut next)
+                    if next.basis.lineage == basis.lineage
+                        && next.basis.content == basis.content
+                        && (next.basis.paint == basis.paint || landed)
+                        && (next.basis.look == basis.look || shows(&next)) =>
+                {
+                    next.mixed |= next.basis.paint != basis.paint;
+                    next
+                }
                 Some(next) => {
                     self.spare = Some(next.textures);
                     self.layer(planning, basis)
@@ -623,14 +641,13 @@ impl Slate {
             };
             // A layer started at another look finishes at it, so a range that keeps changing
             // still gets a whole slate every few frames.
-            let (within, keep) = if next.basis == basis {
+            let (within, keep) = if next.basis.look == basis.look {
                 (wanted.clone(), Keep::Exact)
             } else {
                 (next.showing(&wanted, &planning.look), Keep::Newest)
             };
             self.work[1] = next.update(course, within.clone(), keep, reach, rows, left);
-            held_back = waits && next.whole(&within);
-            if next.whole(&within) && !waits {
+            if next.whole(&within) {
                 let old = self.shown.replace(next).expect("shown");
                 self.spare = Some(old.textures);
                 self.work.swap(0, 1);
@@ -641,8 +658,7 @@ impl Slate {
             }
         }
         let shown = self.shown.as_ref().expect("shown");
-        // A next layer that only waits for the mark's samples to land has no column to draw.
-        self.building = !held_back && (self.next.is_some() || shown.basis != basis || !shown.whole(&wanted));
+        self.building = self.next.is_some() || !shown.matches(basis) || !shown.whole(&wanted);
         self.show(planning);
         self.idle = if self.spare.is_some() && self.next.is_none() { self.idle + 1 } else { 0 };
         if self.idle > SPARE_UNUSED {
@@ -689,6 +705,10 @@ impl Slate {
 }
 
 impl Layer {
+    fn matches(&self, basis: Basis) -> bool {
+        !self.mixed && self.basis == basis
+    }
+
     /// How a frame of `planning` shows this layer, at `opacity`: the words of `draw/slate.wesl`.
     fn placed(&self, planning: &Planning<'_>, opacity: f32) -> [[f32; 4]; 2] {
         let (look, now) = (&self.basis.look, &planning.look);
@@ -850,7 +870,7 @@ impl View {
             let on_slate = look.is_some() && self.on_slate(&self.marks[i]);
             match (&mut self.marks[i].slate, on_slate) {
                 (slate @ None, true) => *slate = Some(Box::default()),
-                (Some(slate), false) => slate.clear(),
+                (slot @ Some(_), false) => *slot = None,
                 _ => {}
             }
         }
@@ -893,13 +913,21 @@ impl View {
             let slate = shown.slate.as_mut().expect("checked");
             (slate.dash, slate.opacity) = (dash, opacity);
             let Some(course) = course else {
-                if waits { slate.hold(&planning) } else { slate.clear() }
+                if waits {
+                    slate.hold(&planning);
+                } else {
+                    slate.clear();
+                }
                 continue;
             };
             slate.repaints += u64::from(repaints);
             let paint = stamp_of((paint, slate.repaints));
             let basis = Basis { look, paint, lineage: course.lineage, content };
-            slate.plan(&planning, &Traced { course: &course, basis, landed: !waits, reach, rows }, &mut allowance);
+            slate.plan(
+                &planning,
+                &Traced { course: &course, basis, landed: !waits && shown.exits == 0, reach, rows },
+                &mut allowance,
+            );
         }
         if input {
             inner.frame.draw = allowance;
