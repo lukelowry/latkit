@@ -1878,11 +1878,10 @@ const view = await View.create(canvas, {
   which then frames at them. Use [`View.fly()`](#view-fly) to ease. A camera of the wrong kind for the
   space, such as a plot camera on a map, is ignored.
 
-  Camera moves stay within the camera's zoom and pan limits. On the earth, the space sets the
-  limits inside the insets, as [`Earth`](#earth) describes. A fit narrows them as far as the scene's
-  [`controls.reach`](#controls-reach) says: unless it says otherwise, to 3 zoom levels out from the box the fit
-  framed, with the center near that box. When a resize, new insets, or a new space moves the
-  camera back within its limits, a `camera` event reports it.
+  The camera goes where it is set. Its zoom and pan limits bind only gestures, which slow into
+  them. On the earth, the space sets the limits inside the insets, as [`Earth`](#earth) describes. A fit
+  narrows them as far as the scene's [`controls.reach`](#controls-reach) says: unless it says otherwise, to 3 zoom
+  levels out from the box the fit framed, with the center near that box.
 
 {#view-insets .member}
 **`insets`**`:` [`Insets`](#insets) [¶](#view-insets){.headerlink}
@@ -2003,8 +2002,8 @@ const view = await View.create(canvas, {
 **`fly`**`(camera: Partial<`[`Camera`](#camera)`>, seconds?: number): void` [¶](#view-fly){.headerlink}
 : Eases the camera to `camera` over `seconds`, or over twice the scene's ease time without it,
   replacing a fit not yet applied. Fields left out keep their values. When motion is reduced, it
-  moves at once. The camera stays within its limits, as [`View.camera`](#view-camera) describes. A camera
-  of the wrong kind for the space is ignored.
+  moves at once. Like [`View.camera`](#view-camera), it goes where it is told. A camera of the wrong kind
+  for the space is ignored.
 
 {#view-screen .member}
 **`screen`**`(position:` [`Position`](#position)`):` [`Point`](#point) `| null` [¶](#view-screen){.headerlink}

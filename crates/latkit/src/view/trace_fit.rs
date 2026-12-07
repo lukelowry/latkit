@@ -175,10 +175,8 @@ impl Piece {
             self.raw.len() != terms.len() || self.owned != owned || self.stroke != stroke || self.fill != fill;
         if different {
             let filled = constant.is_some() || !fill.is_empty();
-            let prefix = !filled
-                && self.fill.is_empty()
-                && self.raw.len() == terms.len()
-                && stroke.starts_with(&self.stroke);
+            let prefix =
+                !filled && self.fill.is_empty() && self.raw.len() == terms.len() && stroke.starts_with(&self.stroke);
             let first = if prefix { self.stroke.len() } else { 0 };
             if !prefix {
                 self.raw.clear();
@@ -202,9 +200,11 @@ impl Piece {
             self.owned = owned;
         }
         if different || terms_changed {
-            self.extent = self.raw.iter().zip(terms).try_fold(NO_EXTENT, |extent, (&raw, &terms)| {
-                Some(widen(extent, transformed(raw, terms)?))
-            });
+            self.extent = self
+                .raw
+                .iter()
+                .zip(terms)
+                .try_fold(NO_EXTENT, |extent, (&raw, &terms)| Some(widen(extent, transformed(raw, terms)?)));
         }
         self.extent
     }
@@ -320,7 +320,11 @@ impl RowFit {
             fill: tables.column_generation(drawing.fill),
         };
         let fields_changed = versions != self.versions;
-        if !moved && !fields_changed && let Some((prior, result)) = self.cached && prior == key {
+        if !moved
+            && !fields_changed
+            && let Some((prior, result)) = self.cached
+            && prior == key
+        {
             return result;
         }
         let aligned = drawing.fill != wgsl::NONE && drawing.fill != drawing.trace && tables.fill_layout(0).is_some();
@@ -335,7 +339,9 @@ impl RowFit {
         for (b, (reads, block)) in stroke.iter().zip(&mut self.blocks).enumerate() {
             let width = layout.map_or_else(|| (table.len() - b * PAGE_ROWS).min(PAGE_ROWS), |d| d.filled(b) as usize);
             let pages = || columns.iter().map(|c| c.and_then(|c| c.pages().get(b)).map(|p| p.id));
-            let changed = moved || regather || block.terms.len() != width
+            let changed = moved
+                || regather
+                || block.terms.len() != width
                 || (layout.is_none() && !block.inputs.iter().copied().eq(pages()));
             if changed {
                 block.inputs.clear();
@@ -370,7 +376,12 @@ impl RowFit {
                     let z = if filled { (end + 2).min(points) } else { end };
                     let other = if fill.is_empty() { &[][..] } else { &fill[a..z] };
                     let e = block.pieces.entry(slot).or_default().update(
-                        &stroke[a..z], other, constant, (start - a, end - start), &block.terms, changed,
+                        &stroke[a..z],
+                        other,
+                        constant,
+                        (start - a, end - start),
+                        &block.terms,
+                        changed,
                     );
                     extent = extent.zip(e).map(|(a, b)| widen(a, b));
                     start = end;

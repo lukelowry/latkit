@@ -340,7 +340,8 @@ impl View {
             && !self.fits_trace_span();
         let traced = matches!(self.camera, Camera::Plot { y: None, .. })
             && self.marks.iter().any(|m| m.kind() == MarkKind::Lines)
-            && (self.fitting.plot_gpu || self.marks.iter().any(|m| m.measured() && matches!(m.plot_fit(), PlotFit::Gpu)));
+            && (self.fitting.plot_gpu
+                || self.marks.iter().any(|m| m.measured() && matches!(m.plot_fit(), PlotFit::Gpu)));
         asked || traced
     }
 
@@ -354,13 +355,14 @@ impl View {
                 PlotFit::Gpu => return PlotExtent::NeedsGpu,
                 PlotFit::Uniform([gain, offset]) => {
                     let Some(raw) = mark.tables.traced_values() else { return PlotExtent::Pending };
-                    super::trace_fit::transformed(raw, [gain, offset])
-                        .map_or(PlotExtent::NeedsGpu, PlotExtent::Ready)
+                    super::trace_fit::transformed(raw, [gain, offset]).map_or(PlotExtent::NeedsGpu, PlotExtent::Ready)
                 }
                 PlotFit::Rows => {
                     let (Some(compiled), Some(holding), Some(fit)) =
                         (&mark.compiled, &mark.holding, &mut mark.trace_fit)
-                    else { return PlotExtent::Pending };
+                    else {
+                        return PlotExtent::Pending;
+                    };
                     fit.measure(&mark.tables, &compiled.drawing, holding)
                 }
             };

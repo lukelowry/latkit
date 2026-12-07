@@ -196,6 +196,25 @@ impl Point {
 }
 
 impl Drawn {
+    /// Writes the changed points' coordinates and returns the run of entries needed for their values.
+    fn coordinates(&self, axis: &Samples, first: usize, points: &[Option<Point>], across: &mut [f64]) -> Run {
+        let mut run = self.run.clone();
+        if first > self.first as usize
+            && let Some(at) = points.iter().flatten().map(Point::first_entry).min()
+        {
+            run.entries.start = at;
+        }
+        let middles = axis.drawn(&run);
+        for (x, point) in across.iter_mut().zip(points) {
+            *x = match point.as_ref().map(|p| p.at) {
+                Some(At::Entry(entry)) => middles[(entry - run.entries.start) as usize],
+                Some(At::Coordinate(bits)) => f64::from_bits(bits),
+                None => f64::NAN,
+            };
+        }
+        run
+    }
+
     /// The number of points it takes when frames step as `steps`.
     fn points(&self, steps: u32) -> u32 {
         let n = self.run.len() as u32;
@@ -2266,11 +2285,8 @@ impl<'g> Builder<'g> {
         ]);
         self.words.resize(4 + 4 * stride * blocks.len(), wgsl::NONE);
         let mapped: Vec<_> = (first as u32..plan.points).map(|p| plan.point(p)).collect();
-        let mut reads: Vec<Vec<Option<FitRead>>> = if self.fit_rows {
-            (0..blocks.len()).map(|_| vec![None; points - first]).collect()
-        } else {
-            Vec::new()
-        };
+        let mut reads: Vec<Vec<Option<FitRead>>> =
+            if self.fit_rows { (0..blocks.len()).map(|_| vec![None; points - first]).collect() } else { Vec::new() };
         let mut across = vec![f64::NAN; points - first];
         self.values = prior.map_or(crate::data::NO_EXTENT, |(old, _)| old.values);
         for (i, drawn) in plan.runs.iter().enumerate() {
@@ -2280,22 +2296,7 @@ impl<'g> Builder<'g> {
                 continue;
             }
             let changed = &mapped[start - first..end - first];
-            let mut run = drawn.run.clone();
-            if first > drawn.first as usize {
-                let at = changed.iter().flatten().map(Point::first_entry).min();
-                if let Some(at) = at {
-                    run.entries.start = at;
-                }
-            }
-            let middles = axis.drawn(&run);
-            for (j, mapped) in changed.iter().enumerate() {
-                let point = start + j;
-                across[point - first] = match mapped.as_ref().map(|p| p.at) {
-                    Some(At::Entry(entry)) => middles[(entry - run.entries.start) as usize],
-                    Some(At::Coordinate(bits)) => f64::from_bits(bits),
-                    None => f64::NAN,
-                };
-            }
+            let run = drawn.coordinates(axis, start, changed, &mut across[start - first..end - first]);
             let stored = sides(run.level);
             for (b, (samples, block)) in blocks.iter().enumerate() {
                 if !self.fit_rows {
@@ -2304,16 +2305,7 @@ impl<'g> Builder<'g> {
                 }
                 for side in 0..stored {
                     let pages = samples.pages(*block, run.level, side, run.entries.clone());
-                    let sources: Vec<_> = pages
-                        .iter()
-                        .map(|(page, held)| {
-                            let source = self.words.len();
-                            let key = PageKey::of(page.id, Words::Values, false);
-                            let need = ((held.end - page.first) * u64::from(page.per)) as u32;
-                            self.push(key, need, || Content::Frames(page.clone()));
-                            source
-                        })
-                        .collect();
+                    let sources: Vec<_> = pages.iter().map(|(page, held)| self.trace_page(page, held.end)).collect();
                     let mut page_index = 0;
                     for (j, mapped) in changed.iter().enumerate() {
                         let point = start + j;
@@ -2358,6 +2350,15 @@ impl<'g> Builder<'g> {
         self.across = prior.map_or_else(Log::default, |(old, _)| old.across.clone()).with_suffix(first, &across);
         let read: Vec<u64> = blocks.iter().map(|(samples, _)| samples.lineage()).collect();
         self.lineage = crate::stamp::stamp_of((axis.lineage(), read));
+    }
+
+    /// Reserves the page through the last needed entry and returns the word its trace cursors reference.
+    fn trace_page(&mut self, page: &crate::data::FramePage, end: u64) -> usize {
+        let source = self.words.len();
+        let key = PageKey::of(page.id, Words::Values, false);
+        let need = ((end - page.first) * u64::from(page.per)) as u32;
+        self.push(key, need, || Content::Frames(page.clone()));
+        source
     }
 
     /// A cursor for each of `pages` pages of rows, at `frame` and the frame after it. A page that
