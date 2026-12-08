@@ -1406,14 +1406,18 @@ A value mapped through a colormap or onto a range. Its input domain and its curv
 {#mapped-domain .member}
 **`domain`**`(low: number, high: number): Mapped` [¶](#mapped-domain){.headerlink}
 : Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-  the input field holds, in every frame of a sampled field, so colors stay put as `at` moves.
-  Without it, the domain fits the values shown.
+  the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
+  is a field, times a value plus a value, which may each read the row's fields without frames:
+  `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
+  fits the values shown.
 
 {.member}
 **`domain`**`(all: 'all'): Mapped`
 : Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-  the input field holds, in every frame of a sampled field, so colors stay put as `at` moves.
-  Without it, the domain fits the values shown.
+  the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
+  is a field, times a value plus a value, which may each read the row's fields without frames:
+  `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
+  fits the values shown.
 
 {#mapped-center .member}
 **`center`**`(center: number): Mapped` [¶](#mapped-center){.headerlink}
@@ -1903,6 +1907,19 @@ const view = await View.create(canvas, {
 : Where marks draw: inside the insets and the room that titles, legends, and a plot's axes take.
   Line up what the page shows over the data with it, such as a timeline under a plot. An `area`
   event reports each change. All zero until the view first draws.
+
+{#view-domains .member}
+`readonly` **`domains`**`: ([least: number, greatest: number] | null)[]` [¶](#view-domains){.headerlink}
+: The values at the ends of the domain each mark's color maps through, by the mark's place in
+  `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
+  (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
+  colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
+  event reports each change. Two marks whose colors map the same input over every value share
+  these ends.
+
+  ```ts
+  view.on('domains', ([buses]) => (colorbar.domain = buses));
+  ```
 
 {#view-orbit .member}
 **`orbit`**`: number` [¶](#view-orbit){.headerlink}

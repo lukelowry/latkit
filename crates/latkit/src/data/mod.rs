@@ -62,7 +62,8 @@ pub(crate) use {
     name::{PageId, Version},
     patch::Op,
     samples::{
-        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, SpanCoverage, bucket_frames, detail, sides, widen,
+        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, RawAxis, RowMix, Run, SpanCoverage, bucket_frames,
+        detail, join, sides, widen,
     },
     table::{Inverse, UNWIRED},
 };

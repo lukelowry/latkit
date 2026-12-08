@@ -1449,8 +1449,9 @@ stay unbroken across the antimeridian.
   row's samples in the order they were recorded, where both have frames at matching timestamps.
   Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
   first frame arrives. A continuous colormap can color each sample. A separate color field needs
-  individual frames at matching timestamps, otherwise the line takes the theme's missing color. A
-  fitted domain with a per-row gain or offset colors each row at the playhead.
+  frames at matching timestamps, and the line takes the theme's missing color where they differ or
+  a pixel column draws buckets of frames rather than frames. A fitted domain with a per-row gain
+  or offset colors each row at the playhead.
 
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
@@ -1798,8 +1799,10 @@ under a title or legend in a corner. A row whose text is missing or empty has no
 
 A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows a
 ticked bar of the colormap across its domain, a cell for each category, or a swatch beside each
-name in the colormap's `categories`. The mark's `color` must map through a colormap with a fixed
-domain or named categories. In a conditional, `otherwise` is searched before the cases.
+name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar spans
+a fixed domain, every value with `'all'`, or the values the view fits, where they read only the
+mark's data and not the clock, camera, pointer, or selection. In a conditional, `otherwise` is
+searched before the cases.
 
 On the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.
 
@@ -2102,8 +2105,9 @@ A value mapped onto a range, clamped to the range.
 
 {#scalenode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#scalenode-domain){.headerlink}
-: The values mapped to the range's ends, or `all` for every value a field holds, in every frame of
-  a sampled field. Defaults to the extent of the values shown.
+: The values mapped to the range's ends, or `all` for every value the input takes, in every frame
+  of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+  extent of the values shown.
 
 {#scalenode-center .member}
 **`center`**`?: number | null` [¶](#scalenode-center){.headerlink}
@@ -2136,8 +2140,9 @@ A value mapped through a colormap.
 
 {#colormapnode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#colormapnode-domain){.headerlink}
-: The values mapped to the colormap's ends, or `all` for every value a field holds, in every frame
-  of a sampled field. Defaults to the extent of the values shown. A categorical map ignores it.
+: The values mapped to the colormap's ends, or `all` for every value the input takes, in every
+  frame of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+  extent of the values shown. A categorical map ignores it.
 
 {#colormapnode-center .member}
 **`center`**`?: number | null` [¶](#colormapnode-center){.headerlink}
@@ -2524,7 +2529,7 @@ View events and hits, dataset descriptions and values, and frame statistics.
 ### `ViewEvent`
 
 {.signature}
-`type ViewEvent = { type: 'click'; detail: { … } } | { type: 'open'; detail: { … } } | { type: 'menu'; detail: { … } } | { type: 'drag'; detail: { … } } | { type: 'connect'; detail: { … } } | { type: 'delete'; detail: { … } } | { type: 'hovered'; detail: { … } } | { type: 'selection'; detail: { … } } | { type: 'camera'; detail:` [`Camera`](#camera) `} | { type: 'at'; detail: number } | { type: 'area'; detail: [number, number, number, number] } | { type: 'waiting'; detail:` [`Waiting`](#waiting) `} | { type: 'failures'; detail:` [`Failure`](#failure)`[] } | { type: 'error'; detail:` [`Failure`](#failure) `}`
+`type ViewEvent = { type: 'click'; detail: { … } } | { type: 'open'; detail: { … } } | { type: 'menu'; detail: { … } } | { type: 'drag'; detail: { … } } | { type: 'connect'; detail: { … } } | { type: 'delete'; detail: { … } } | { type: 'hovered'; detail: { … } } | { type: 'selection'; detail: { … } } | { type: 'camera'; detail:` [`Camera`](#camera) `} | { type: 'at'; detail: number } | { type: 'area'; detail: [number, number, number, number] } | { type: 'domains'; detail: ([number, number] | null)[] } | { type: 'waiting'; detail:` [`Waiting`](#waiting) `} | { type: 'failures'; detail:` [`Failure`](#failure)`[] } | { type: 'error'; detail:` [`Failure`](#failure) `}`
 
 Something that happened in a view, as [`view.on`](#view-on) reports it.
 
@@ -2665,6 +2670,10 @@ Something that happened in a view, as [`view.on`](#view-on) reports it.
 **`'area'`**`: [number, number, number, number]` [¶](#viewevent-area){.headerlink}
 : Where marks draw changed: [`view.area`](#view-area), `[x, y, width, height]` in CSS pixels. The view's size,
   its insets, or its guides changed it.
+
+{#viewevent-domains .member}
+**`'domains'`**`: ([number, number] | null)[]` [¶](#viewevent-domains){.headerlink}
+: The domain a mark's color maps through changed: [`view.domains`](#view-domains), one per mark.
 
 {#viewevent-waiting .member}
 **`'waiting'`**`:` [`Waiting`](#waiting) [¶](#viewevent-waiting){.headerlink}
@@ -3041,19 +3050,26 @@ nested `[x, y]` points; a reference as the id of the row it names.
 {.signature}
 `interface Sample`
 
-A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value.
+Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+coordinate and values the line draws at the hit itself.
 
 {#sample-frame .member}
 **`frame`**`:` [`Id`](#id) [¶](#sample-frame){.headerlink}
-: The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1.
+: The frame nearest the hit, numbered from the first ever recorded, or where the line draws
+  buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
 
 {#sample-at .member}
 **`at`**`: number` [¶](#sample-at){.headerlink}
-: The axis coordinate.
+: The axis coordinate at the hit, between those of the samples on either side. Where a line of
+  `[x, y]` crosses itself, each branch gives its own.
 
 {#sample-value .member}
 **`value`**`: number` [¶](#sample-value){.headerlink}
-: The value as the line draws it, at the trace's scale.
+: The value the line draws up the plot at the hit, at the trace's scale.
+
+{#sample-across .member}
+**`across`**`?: number` [¶](#sample-across){.headerlink}
+: For a line of `[x, y]`, the value it draws across the plot at the hit.
 
 (stats)=
 

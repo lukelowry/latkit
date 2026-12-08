@@ -272,7 +272,7 @@ fn install_selection(
         }
         next.reads(listed.frames.clone());
         if keeps_layout {
-            next.extends_layout(before);
+            next.appended_to(before);
         }
         next.same_lineage(current);
         replace_samples(data, listed, next);
@@ -328,7 +328,7 @@ fn extend_window(
         }
     }
     next.reads(0..end);
-    next.extends_layout(before);
+    next.appended_to(before);
     next.same_lineage(current);
     Some(next)
 }
