@@ -74,6 +74,77 @@ test('replacing the final frame gives the same envelope before and after seriali
   assert.deepEqual(restored.envelope(request), data.envelope(request));
 });
 
+test('sparse frame retries preserve history and every level respects the same timestamps', async (t) => {
+  const make = () => {
+    const data = new Data('sparse').replace('t', [1]);
+    t.after(() => data.destroy());
+    return data;
+  };
+  const bucket = {
+    kind: 'buckets',
+    level: 1,
+    first: 1,
+    at: [100, 107],
+    values: [0, 7],
+    buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+  };
+  const raw = (first, at) => ({ kind: 'frames', first, at: [at], values: [7] });
+  const tail = raw(15, 107);
+  const data = make().frames('t', 'x', bucket).frames('t', 'x', tail);
+  const before = data.toBytes();
+  data.frames('t', 'x', tail);
+  assert.deepEqual(data.toBytes(), before);
+  assert.deepEqual(data.describe().span, [100, 107]);
+  const copy = await Data.read(data.toBytes());
+  t.after(() => copy.destroy());
+  assert.deepEqual(copy.describe().span, [100, 107]);
+
+  for (const invalid of [raw(7, 101), raw(8, 101), raw(11, 108), raw(16, 8)]) {
+    assert.throws(() => data.frames('t', 'x', invalid), { code: 'invalid' });
+    assert.deepEqual(data.toBytes(), before);
+    const reverse = make().frames('t', 'x', invalid);
+    assert.throws(() => reverse.frames('t', 'x', bucket), { code: 'invalid' });
+  }
+  data.frames('t', 'x', { kind: 'frames', first: 15, at: [107, 107], values: [7, 8] });
+  data.append('t', [108], { x: [9] });
+  assert.deepEqual(data.describe().span, [100, 108]);
+});
+
+test('a sparse write on a snapshot keeps other versions out of its gap', async (t) => {
+  const times = Array.from({ length: 8 }, (_, i) => i);
+  for (const appendFirst of [true, false]) {
+    const data = new Data('fork').replace('t', [1]).append('t', times, { x: times });
+    const base = data.snapshot();
+    t.after(() => {
+      base.destroy();
+      data.destroy();
+    });
+    const append = () =>
+      data.append(
+        't',
+        times.map((i) => i + 8),
+        { x: times.map(() => 5000) },
+      );
+    if (appendFirst) append().restore(base);
+    data.frames('t', 'x', { kind: 'frames', first: 16, at: [16], values: [16] });
+    const sparse = data.snapshot();
+    t.after(() => sparse.destroy());
+    if (!appendFirst) {
+      data.restore(base);
+      append();
+    }
+    const copy = await Data.read(sparse.toBytes());
+    t.after(() => copy.destroy());
+    for (const view of [sparse, copy]) {
+      assert.equal(view.get('t', 1, 'x', { at: 10 }), null);
+      assert.deepEqual(
+        [...view.envelope({ table: 't', field: 'x', range: [0, 16], spans: 1 }).greatest],
+        [16],
+      );
+    }
+  }
+});
+
 test('fields join a recording as they are appended, and a listener that adds one takes its head', async (t) => {
   const files = new Map();
   const write = async (path, bytes) => {

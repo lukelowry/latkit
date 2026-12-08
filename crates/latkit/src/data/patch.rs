@@ -444,8 +444,9 @@ impl Op {
                     Some(Field::Sampled(samples, _)) => samples.clone(),
                     Some(_) => return Err(Error::invalid("not a sampled field").at(&field).at(&table)),
                 };
-                samples.write_run(&run, &at, &values, target.len(), &buckets).map_err(|e| e.at(&field).at(&table))?;
-                target.insert(field, Field::Sampled(samples, Version::next()));
+                if samples.write_run(&run, &at, &values, target.len(), &buckets).map_err(|e| e.at(&field).at(&table))? {
+                    target.insert(field, Field::Sampled(samples, Version::next()));
+                }
                 Ok(())
             }
         }

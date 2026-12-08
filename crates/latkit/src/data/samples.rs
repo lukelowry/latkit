@@ -111,6 +111,28 @@ impl Run {
         Some((n.checked_mul(coordinates(self.level))?, n.checked_mul(rows)?.checked_mul(sides(self.level))?))
     }
 
+    /// Compare the endpoints shared by two overlapping runs, without visiting every finer entry.
+    fn ordered_with(&self, at: &[f64], other: &Run, times: &[f64]) -> bool {
+        if self.level < other.level {
+            return other.ordered_with(times, self, at);
+        }
+        debug_assert!(self.level > other.level);
+        let width = bucket_frames(self.level - other.level);
+        let per = coordinates(other.level);
+        let first = self.entries.start.max(other.entries.start / width);
+        let past = self.entries.end.min(other.entries.end.div_ceil(width));
+        (first..past).all(|i| {
+            let bucket = i * width..(i + 1) * width;
+            let start = bucket.start.max(other.entries.start);
+            let end = bucket.end.min(other.entries.end);
+            let low = times[(start - other.entries.start) as usize * per];
+            let high = times[(end - other.entries.start) as usize * per - 1];
+            let offset = (i - self.entries.start) as usize * 2;
+            let (a, b) = (at[offset], at[offset + 1]);
+            a <= low && high <= b && (start != bucket.start || a == low) && (end != bucket.end || b == high)
+        })
+    }
+
     /// Checks the level payload before a span or a live batch changes any visible pages.
     pub(super) fn check_payload(
         &self,
@@ -151,6 +173,11 @@ pub(crate) fn join(runs: &mut Vec<Run>, run: Run) {
 /// The union of occupied frame ranges from different levels, in increasing order.
 pub(super) fn merged_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     ranges.sort_unstable_by_key(|r| r.start);
+    merge_sorted(&mut ranges);
+    ranges
+}
+
+fn merge_sorted(ranges: &mut Vec<Range<u64>>) {
     ranges.dedup_by(|next, prior| {
         if next.start > prior.end {
             return false;
@@ -158,7 +185,6 @@ pub(super) fn merged_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
         prior.end = prior.end.max(next.end);
         true
     });
-    ranges
 }
 
 /// A list shared between versions. Indices are absolute: a version reads items `start..end`, so
@@ -660,6 +686,12 @@ impl FramePage {
     }
 }
 
+fn same_values(a: &[f32], b: &[f32]) -> bool {
+    let n = a.len().min(b.len());
+    a[..n].iter().zip(&b[..n]).all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+        && a[n..].iter().chain(&b[n..]).all(|v| v.is_nan())
+}
+
 /// Independent lanes let the compiler reduce a block of rows with SIMD. Comparisons skip NaNs.
 fn value_extent(values: &[f32]) -> [f32; 2] {
     let (groups, rest) = values.as_chunks::<4>();
@@ -786,32 +818,50 @@ fn place<T: Copy>(log: &mut Log<Page<T>>, page: Page<T>) {
     if tip { log.push(page) } else { log.edit(|pages| pages.insert(at, page)) }
 }
 
-/// Caps the last page of `log` at entry `end`, so this version no longer reads entries a newer
-/// version appended from `end` on. Called before this version writes past `end`.
+/// Freeze the writable tail before a sparse write or fork exposes more of the shared log.
 fn cap<T: Copy>(log: &mut Log<Page<T>>, end: u64) {
-    if log.last().is_some_and(|page| page.end() > end) {
+    if let Some(page) = log.last()
+        && (page.cap == u32::MAX && page.store.grows || page.end() > end)
+    {
+        let past = page.end().min(end);
         log.edit(|pages| {
-            let last = pages.last_mut().expect("a last page");
-            *last = last.capped(end.saturating_sub(last.first) as u32);
+            *pages.last_mut().expect("tail page") = page.capped(past.saturating_sub(page.first) as u32);
         });
     }
 }
 
-/// Removes exactly these entries, sharing the surviving ends of boundary pages.
-fn take_out<T: Copy>(log: &mut Log<Page<T>>, entries: &Range<u64>) {
-    if first_range(log, entries.clone()).is_none() {
+/// Cuts sorted disjoint ranges in one copy of the log. Surviving page slices share their storage.
+fn take_out<T: Copy>(log: &mut Log<Page<T>>, ranges: &[Range<u64>]) {
+    if !ranges.iter().any(|r| first_held(log, r.clone()).is_some()) {
         return;
     }
     log.edit(|pages| {
-        let from = pages.partition_point(|p| p.begin() <= entries.start).saturating_sub(1);
-        let end = pages.partition_point(|p| p.begin() < entries.end);
-        let left = &pages[from];
-        let left_end = pages.get(from + 1).map_or(left.end(), |p| left.end().min(p.begin())).min(entries.start);
-        let prefix = (left.begin() < left_end).then(|| left.slice(left.begin()..left_end));
-        let right = &pages[end - 1];
-        let right_end = pages.get(end).map_or(right.end(), |p| right.end().min(p.begin()));
-        let suffix = (entries.end < right_end).then(|| right.slice(entries.end..right_end));
-        pages.splice(from..end, prefix.into_iter().chain(suffix));
+        let from = pages.partition_point(|p| p.begin() < ranges[0].start).saturating_sub(1);
+        let past = pages.partition_point(|p| p.begin() < ranges.last().expect("occupied range").end);
+        let mut kept = Vec::new();
+        let mut cuts = ranges;
+        for i in from..past {
+            let page = &pages[i];
+            let mut at = page.begin();
+            let end = pages.get(i + 1).map_or(page.end(), |next| next.begin().min(page.end()));
+            cuts = &cuts[cuts.partition_point(|r| r.end <= at)..];
+            if cuts.first().is_none_or(|r| r.start >= end) {
+                if at < end {
+                    kept.push(page.slice(at..end));
+                }
+                continue;
+            }
+            for cut in cuts.iter().take_while(|r| r.start < end) {
+                if at < cut.start {
+                    kept.push(page.slice(at..cut.start));
+                }
+                at = cut.end;
+            }
+            if at < end {
+                kept.push(page.slice(at..end));
+            }
+        }
+        pages.splice(from..past, kept);
     });
 }
 
@@ -896,6 +946,19 @@ fn put<T: Copy>(log: &mut Log<Page<T>>, entries: &Range<u64>, items: &[T], per: 
 struct Logs {
     axes: Vec<Log<AxisPage>>,
     blocks: Vec<Vec<Log<FramePage>>>,
+}
+
+impl Logs {
+    fn cap_at(&mut self, end: u64) {
+        for (level, axis) in self.axes.iter_mut().enumerate() {
+            cap(axis, end / bucket_frames(level as u32));
+        }
+        for block in &mut self.blocks {
+            for (slot, log) in block.iter_mut().enumerate() {
+                cap(log, end / bucket_frames(slot.div_ceil(2) as u32));
+            }
+        }
+    }
 }
 
 /// A sampled field's values over the axis, as frames and the levels of detail above them. Any level
@@ -1235,10 +1298,7 @@ impl Samples {
         rows: usize,
         input: &mut crate::wire::In<'_>,
     ) -> Option<()> {
-        if self.lineage == UNWRITTEN || self.outgrown() {
-            self.branch();
-        }
-        let mut logs = self.logs(rows.div_ceil(PAGE_ROWS));
+        let mut logs = self.append_logs(rows.div_ceil(PAGE_ROWS));
         for level in 0..=LEVELS {
             let entries = starts(level)..end / bucket_frames(level);
             if !entries.is_empty() {
@@ -1653,6 +1713,18 @@ impl Samples {
         })
     }
 
+    fn append_logs(&mut self, blocks: usize) -> Logs {
+        let mut logs = self.logs(blocks);
+        if self.outgrown() {
+            logs.cap_at(self.end);
+            self.filling = Arc::default();
+            self.branch();
+        } else if self.lineage == UNWRITTEN {
+            self.branch();
+        }
+        logs
+    }
+
     /// The coordinate of the last frame, or if that frame is missing, the end of the span across
     /// all levels.
     fn last_coordinate(&self) -> Option<f64> {
@@ -1689,11 +1761,8 @@ impl Samples {
             }
             last = Some(t);
         }
-        if self.lineage == UNWRITTEN || self.outgrown() {
-            self.branch();
-        }
         let blocks = rows.div_ceil(PAGE_ROWS);
-        let mut logs = self.logs(blocks);
+        let mut logs = self.append_logs(blocks);
         let filling = self.filling.clone();
         let mut filling = filling.lock().unwrap_or_else(PoisonError::into_inner);
         // The values as `f32`, NaN where missing: as stored when they are, else converted at once.
@@ -1773,6 +1842,19 @@ impl Samples {
         rows: usize,
         buckets: &[BucketInfo],
     ) -> Result<()> {
+        self.validate_run(run, coordinates, values, rows, buckets)?;
+        self.check_times(run, coordinates)?;
+        self.insert_run(run, coordinates, values, rows, buckets)
+    }
+
+    fn validate_run(
+        &self,
+        run: &Run,
+        coordinates: &[f64],
+        values: &[f32],
+        rows: usize,
+        buckets: &[BucketInfo],
+    ) -> Result<()> {
         let expected = if run.level == 0 { 0 } else { run.len() };
         if buckets.len() != expected || buckets.iter().any(|b| !b.valid(rows)) {
             return Err(Error::invalid("invalid bucket metadata"));
@@ -1781,7 +1863,6 @@ impl Samples {
         if level > MAX_LEVEL {
             return Err(Error::invalid(format!("level {level} is above the highest level, {MAX_LEVEL}")));
         }
-        let (per, sides) = (self::coordinates(level), sides(level));
         if run.entries.is_empty() || run.sizes(rows) != Some((coordinates.len(), values.len())) {
             return Err(Error::invalid(format!("wrong sizes for {} level-{level} entries and {rows} rows", run.len())));
         }
@@ -1795,28 +1876,62 @@ impl Samples {
         if frames.start < self.forgotten {
             return Err(Error::invalid("the run starts at a forgotten frame"));
         }
-        let visible = self.visible(level);
-        let within = run.entries.start.max(visible.start)..run.entries.end.min(visible.end);
-        if let Some(log) = self.axes.get(level as usize) {
-            if first_held(log, within).is_some() {
-                return Err(Error::invalid(format!("entries {:?} of level {level} are already present", run.entries)));
+        Ok(())
+    }
+
+    fn check_times(&self, run: &Run, at: &[f64]) -> Result<()> {
+        let frames = run.frames();
+        for (level, log) in self.axes.iter().enumerate() {
+            if log.len() == 0 {
+                continue;
             }
-            let before = last_coordinate_in(log, visible.start..run.entries.start.min(visible.end));
-            let after = first_held(log, run.entries.end.max(visible.start)..visible.end)
-                .and_then(|i| self.coordinate(level, i, 0));
-            if before.is_some_and(|t| t > coordinates[0])
-                || after.is_some_and(|t| t < coordinates[coordinates.len() - 1])
-            {
+            let level = level as u32;
+            let width = bucket_frames(level);
+            let overlap = frames.start / width..frames.end.div_ceil(width);
+            let visible = self.visible(level);
+            let before = last_coordinate_in(log, visible.start..overlap.start.min(visible.end));
+            let after =
+                first_held(log, overlap.end.max(visible.start)..visible.end).and_then(|i| self.coordinate(level, i, 0));
+            if before.is_some_and(|t| t > at[0]) || after.is_some_and(|t| t < at[at.len() - 1]) {
                 return Err(Error::invalid("a field's coordinates must not decrease between runs"));
             }
+            if level != run.level {
+                for (page, entries) in self.axis_pages(level, overlap) {
+                    let per = coordinates(level);
+                    let start = (entries.start - page.first) as usize * per;
+                    let end = (entries.end - page.first) as usize * per;
+                    let other = Run { level, entries };
+                    if !page.read(|times| run.ordered_with(at, &other, &times[start..end])) {
+                        return Err(Error::invalid("a bucket's coordinates conflict with its frames"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn insert_run(
+        &mut self,
+        run: &Run,
+        coordinates: &[f64],
+        values: &[f32],
+        rows: usize,
+        buckets: &[BucketInfo],
+    ) -> Result<()> {
+        let level = run.level;
+        let (per, sides) = (self::coordinates(level), sides(level));
+        let frames = run.frames();
+        let visible = self.visible(level);
+        let within = run.entries.start.max(visible.start)..run.entries.end.min(visible.end);
+        if self.axes.get(level as usize).is_some_and(|log| first_held(log, within).is_some()) {
+            return Err(Error::invalid(format!("entries {:?} of level {level} are already present", run.entries)));
         }
         if self.lineage == UNWRITTEN {
             self.lineage = new_lineage();
         }
         let blocks = rows.div_ceil(PAGE_ROWS);
         let mut logs = self.logs_at(blocks, level);
-        // Entries a newer version appended past this version's frames stay the newer version's.
-        cap(&mut logs.axes[level as usize], visible.end);
+        logs.cap_at(self.end);
         put(&mut logs.axes[level as usize], &run.entries, coordinates, per, FRAME_PAGE_WORDS / 2);
         if level > 0 {
             for (page, part) in held(&logs.axes[level as usize], run.entries.clone()) {
@@ -1835,7 +1950,6 @@ impl Samples {
                     page.extend_from_slice(&entry[b * PAGE_ROWS..b * PAGE_ROWS + width]);
                 }
                 let log = &mut block[slot(level, side)];
-                cap(log, visible.end);
                 put(log, &run.entries, &page, width, FRAME_PAGE_WORDS);
             }
         }
@@ -1853,17 +1967,83 @@ impl Samples {
     /// needed. The entries left hold what they held, so the lineage stays: whoever inserts the
     /// entries again with values that may differ takes a new one first (see [`branch`](Samples::branch)).
     pub(crate) fn remove(&mut self, run: &Run) {
-        if self.axes.get(run.level as usize).is_none() {
+        self.remove_ranges(run.level, std::slice::from_ref(&run.entries));
+    }
+
+    fn remove_ranges(&mut self, level: u32, ranges: &[Range<u64>]) {
+        if self.axes.get(level as usize).is_none() {
             return;
         }
-        let mut logs = self.logs_at(0, run.level);
-        take_out(&mut logs.axes[run.level as usize], &run.entries);
+        let mut logs = self.logs_at(0, level);
+        take_out(&mut logs.axes[level as usize], ranges);
         for block in &mut logs.blocks {
-            for side in 0..sides(run.level) {
-                take_out(&mut block[slot(run.level, side)], &run.entries);
+            for side in 0..sides(level) {
+                take_out(&mut block[slot(level, side)], ranges);
             }
         }
         self.keep(logs);
+    }
+
+    fn stored_rows(&self, level: u32, entries: Range<u64>) -> usize {
+        (0..self.blocks.len())
+            .rev()
+            .find_map(|block| {
+                self.pages(block, level, 0, entries.clone())
+                    .iter()
+                    .map(|(p, _)| block * PAGE_ROWS + p.per as usize)
+                    .max()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Count resident entries and find their changed parents in bounded batches.
+    fn changed_parents(
+        &self,
+        run: &Run,
+        at: &[f64],
+        values: &[f32],
+        rows: usize,
+        buckets: &[BucketInfo],
+    ) -> (usize, Vec<Range<u64>>) {
+        let mut count = 0;
+        let mut changes: Vec<Range<u64>> = Vec::new();
+        let per = coordinates(run.level);
+        for (axis, entries) in self.axis_pages(run.level, run.entries.clone()) {
+            let width = self.stored_rows(run.level, entries.clone());
+            let batch = (FRAME_PAGE_WORDS / width.max(1) / per).max(1) as u64;
+            let mut first = entries.start;
+            while first < entries.end {
+                let past = first.saturating_add(batch).min(entries.end);
+                let part = Run { level: run.level, entries: first..past };
+                let (times, old) = self.read_all(&part, width);
+                count += part.len();
+                for (j, entry) in part.entries.clone().enumerate() {
+                    let parent = entry / 8;
+                    if changes.last().is_some_and(|r| parent < r.end) {
+                        continue;
+                    }
+                    let i = (entry - run.entries.start) as usize;
+                    let same = times[j * per..(j + 1) * per]
+                        .iter()
+                        .zip(&at[i * per..])
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                        && (run.level == 0 || axis.bucket(entry, |b| *b == buckets[i]))
+                        && (0..sides(run.level)).all(|side| {
+                            let a = (side * part.len() + j) * width;
+                            let b = (side * run.len() + i) * rows;
+                            same_values(&old[a..a + width], &values[b..b + rows])
+                        });
+                    if !same {
+                        match changes.last_mut() {
+                            Some(r) if r.end == parent => r.end += 1,
+                            _ => changes.push(parent..parent + 1),
+                        }
+                    }
+                }
+                first = past;
+            }
+        }
+        (count, changes)
     }
 
     /// Writes a patch run. Replacing a suffix changes every intersecting ancestor and
@@ -1875,7 +2055,7 @@ impl Samples {
         values: &[f32],
         table_rows: usize,
         buckets: &[BucketInfo],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let level = run.level;
         if Run::checked(level, run.entries.clone()).is_none() {
             return Err(Error::invalid("invalid sampled run range or level"));
@@ -1885,6 +2065,7 @@ impl Samples {
         if rows > table_rows {
             return Err(Error::invalid(format!("values for {rows} rows, but the table has {table_rows}")));
         }
+        self.validate_run(run, at, values, rows, buckets)?;
         let visible = self.visible(level);
         let replaced = self.axes.get(level as usize).is_some_and(|log| {
             let first = run.entries.start.max(visible.start);
@@ -1893,22 +2074,33 @@ impl Samples {
         });
         let top = self.levels();
         if replaced {
+            let (held, mut changes) = self.changed_parents(run, at, values, rows, buckets);
+            if changes.is_empty() && held == run.len() {
+                return Ok(false);
+            }
             self.remove(&Run { level, entries: run.entries.start..u64::MAX });
-            self.branch();
-            self.filling = Arc::default();
+            if !changes.is_empty() {
+                for parent in level + 1..=top {
+                    self.remove_ranges(parent, &changes);
+                    for r in &mut changes {
+                        *r = r.start / 8..r.end.div_ceil(8);
+                    }
+                    merge_sorted(&mut changes);
+                }
+            }
         }
-        self.insert(run, at, values, rows, buckets)?;
+        self.check_times(run, at)?;
+        self.branch();
+        self.filling = Arc::default();
+        self.insert_run(run, at, values, rows, buckets)?;
         let frames = run.frames();
         for parent in level.min(top + 1).max(1)..=top.max(level) {
             let width = bucket_frames(parent);
             let entries =
                 if parent > top { self.visible(parent) } else { frames.start / width..frames.end.div_ceil(width) };
-            if replaced && parent > level {
-                self.remove(&Run { level: parent, entries: entries.clone() });
-            }
-            self.derive_within(parent, entries, parent == level || !replaced)?;
+            self.derive_within(parent, entries, true)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Writes each missing bucket whose eight children are present.
@@ -1939,15 +2131,8 @@ impl Samples {
     fn derive_run(&mut self, run: &Run, present: bool) -> Result<()> {
         let level = run.level;
         let children = run.entries.start * 8..run.entries.end * 8;
-        let rows = (0..self.blocks.len())
-            .rev()
-            .find_map(|block| {
-                let width = |k, entries| self.pages(block, k, 0, entries).iter().map(|(p, _)| p.per as usize).max();
-                let below = width(level - 1, children.clone());
-                let here = present.then(|| width(level, run.entries.clone())).flatten();
-                below.max(here).map(|width| block * PAGE_ROWS + width)
-            })
-            .unwrap_or(0);
+        let rows = self.stored_rows(level - 1, children);
+        let rows = if present { rows.max(self.stored_rows(level, run.entries.clone())) } else { rows };
         let logs = self.logs_at(self.blocks.len(), level);
         let n = run.len();
         let mut coordinates = Vec::with_capacity(n * 2);
@@ -1972,14 +2157,15 @@ impl Samples {
         if present {
             let (at, stored) = self.read_all(run, rows);
             if !at.iter().zip(coordinates).all(|(a, b)| a.to_bits() == b.to_bits())
-                || !stored.iter().zip(values).all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+                || !same_values(&stored, &values)
                 || self.bucket_infos(run) != infos
             {
                 return Err(Error::invalid(format!("level {level} bucket conflicts with its children")));
             }
             Ok(())
         } else {
-            self.insert(run, &coordinates, &values, rows, &infos)
+            self.validate_run(run, &coordinates, &values, rows, &infos)?;
+            self.insert_run(run, &coordinates, &values, rows, &infos)
         }
     }
 
@@ -2766,6 +2952,32 @@ mod tests {
         assert_eq!(samples.entry(0, 1, 1, 1), None);
         assert_eq!(samples.entry(0, 1, 1, 2), Some(6.));
         assert_eq!(samples.value(0, 10), Some(9.));
+    }
+
+    #[test]
+    fn a_mixed_suffix_preserves_unchanged_sparse_buckets() {
+        let times: Vec<_> = (0..24).map(f64::from).collect();
+        let values: Vec<_> = (0..24).flat_map(|i| [i as f32, if i == 16 { 9. } else { f32::NAN }]).collect();
+        let mut full = Samples::default();
+        full.append(&times, &Values::from(values), 2).unwrap();
+        let coarse = Run { level: 1, entries: 0..3 };
+        let (at, extrema) = full.read_all(&coarse, 2);
+        let mut samples = Samples::default();
+        samples.write_run(&coarse, &at, &extrema, 2, &full.bucket_infos(&coarse)).unwrap();
+        for i in [7, 16] {
+            let run = Run { level: 0, entries: i..i + 1 };
+            let (at, values) = full.read_all(&run, 2);
+            samples.write_run(&run, &at, &values, 2, &[]).unwrap();
+        }
+        let run = Run { level: 0, entries: 7..17 };
+        let (at, values) = full.read_all(&run, 1);
+        assert!(samples.write_run(&run, &at, &values, 2, &[]).unwrap());
+        assert_eq!(samples.span(), Some([0., 16.]));
+        assert_eq!(samples.bucket(1, 0, Clone::clone), full.bucket(1, 0, Clone::clone));
+        assert_eq!(samples.bucket(1, 1, Clone::clone), full.bucket(1, 1, Clone::clone));
+        assert!(!samples.held(1, 2));
+        assert_eq!(samples.value(1, 16), None);
+        assert!(!samples.write_run(&run, &at, &values, 2, &[]).unwrap());
     }
 
     #[cfg(feature = "gpu")]
