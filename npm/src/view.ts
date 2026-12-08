@@ -321,6 +321,22 @@ export class View extends Handle {
   }
 
   /**
+   * The values at the ends of the domain each mark's color maps through, by the mark's place in
+   * `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
+   * (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
+   * colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
+   * event reports each change. Two marks whose colors map the same input over every value share
+   * these ends.
+   *
+   * ```ts
+   * view.on('domains', ([buses]) => (colorbar.domain = buses));
+   * ```
+   */
+  get domains(): ([least: number, greatest: number] | null)[] {
+    return JSON.parse(view(this).domains) as ([number, number] | null)[];
+  }
+
+  /**
    * Degrees per second the camera turns about its center on a map or plane. 0 stops it.
    */
   get orbit(): number {

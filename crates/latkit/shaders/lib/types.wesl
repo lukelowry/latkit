@@ -447,15 +447,21 @@ const EXTENT_WORDS: u32 = 8u;
 // A hover returns the same hit record as a pick, then four words that end with the mark (NONE
 // for no hit). A locate query writes the three before it: where a located row lies on screen, and
 // whether it shows. Query results follow the probe's `PROBE_WORDS` words.
-const PROBE_LOCATE_X: u32 = 8u;
-const PROBE_LOCATE_Y: u32 = 9u;
-const PROBE_LOCATED: u32 = 10u;
-const PROBE_MARK: u32 = 11u;
-const PROBE_WORDS: u32 = 12u;
+const PROBE_LOCATE_X: u32 = 12u;
+const PROBE_LOCATE_Y: u32 = 13u;
+const PROBE_LOCATED: u32 = 14u;
+const PROBE_MARK: u32 = 15u;
+const PROBE_WORDS: u32 = 16u;
 
-// Words per hit: held row, distance in 1/64 CSS pixel, part, screen x and y, depth,
-// transformed trace value, and the contributing entry's offset within its planned point.
-const HIT_WORDS: u32 = 8u;
+// How far inside a row a hit records its distance from, in CSS pixels. Among the rows and
+// segments a probe lies within, the one whose middle it lies nearest comes first.
+const PROBE_INSIDE: f32 = 1024.0;
+
+// Words per hit, as three quads: held row, distance in 1/64 CSS pixel from `PROBE_INSIDE` inside
+// the row, part, and screen x; screen y, depth, and on a trace, the value drawn up the plot at the
+// hit and which entry of the nearer point gave its value; then how far along its segment the hit
+// lies, the value drawn across the plot there for a line of `[x, y]`, and two unused words.
+const HIT_WORDS: u32 = 12u;
 
 // Overlay sprites.
 const SPRITE_LINE: u32 = 0u;

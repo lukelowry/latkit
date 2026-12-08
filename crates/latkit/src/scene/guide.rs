@@ -143,8 +143,10 @@ impl<'de> Deserialize<'de> for Title {
 
 /// A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows
 /// a ticked bar of the colormap across its domain, a cell for each category, or a swatch beside
-/// each name in the colormap's `categories`. The mark's `color` must map through a colormap with a
-/// fixed domain or named categories. In a conditional, `otherwise` is searched before the cases.
+/// each name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar
+/// spans a fixed domain, every value with `'all'`, or the values the view fits, where they read
+/// only the mark's data and not the clock, camera, pointer, or selection. In a conditional,
+/// `otherwise` is searched before the cases.
 ///
 /// On the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.
 ///

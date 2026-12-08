@@ -22,6 +22,7 @@ mod plan;
 mod probe;
 mod program;
 mod query;
+mod quiet;
 mod resources;
 mod rig;
 mod slate;
@@ -123,6 +124,8 @@ pub struct View {
     told_failures: Vec<Error>,
     /// The area the last `Area` event reported.
     told_area: [f32; 4],
+    /// The domains the last `Domains` event reported.
+    told_domains: Vec<Option<[f64; 2]>>,
     /// The sources the application gave, each a named dataset.
     sources: Vec<Source>,
     /// Sources given since, while the tiles among them that the view does not draw yet load. The
@@ -301,6 +304,7 @@ impl View {
             scene_failures_due: false,
             told_failures: Vec::new(),
             told_area: [0.0; 4],
+            told_domains: Vec::new(),
             sources: Vec::new(),
             incoming_sources: None,
             snapshots: Vec::new(),
@@ -386,6 +390,7 @@ impl View {
         // Failures already told are told again only when they change.
         moved.told_failures = std::mem::take(&mut self.told_failures);
         moved.told_area = self.told_area;
+        moved.told_domains = std::mem::take(&mut self.told_domains);
         // The camera where it was placed, and the fit not yet applied, which keeps its pitch and
         // bearing.
         if self.placed {
@@ -1489,6 +1494,17 @@ impl View {
         }
         let [left, top, right, bottom] = self.edges();
         [left, top, right - left, bottom - top].map(|v| v as f32)
+    }
+
+    /// The values at the ends of the domain each mark's color maps through, by the mark's place in
+    /// the scene: a fixed domain, a categorical map's `[0, categories]`, every value its input
+    /// takes (`'all'`), or the values a line on a plot draws. `None` for a mark whose color maps
+    /// through no colormap, and for a domain fitted to a mark's rows, which the GPU fits as it
+    /// draws. A [`Domains`](Event::Domains) event reports each change.
+    ///
+    /// Two marks whose colors map the same input over every value share these ends.
+    pub fn domains(&self) -> Vec<Option<[f64; 2]>> {
+        (0..self.scene.marks.len()).map(|i| self.color_domain(i, false)).collect()
     }
 
     /// The edges of the [`area`](View::area): left, top, right, and bottom. At least one pixel

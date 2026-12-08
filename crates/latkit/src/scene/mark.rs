@@ -1378,7 +1378,7 @@ macro_rules! style_methods {
             }
 
             /// Draws a [`Legend`](crate::Legend) of the mark's colors: a title, or legend options.
-            /// The color must map through a colormap with a fixed domain or named categories.
+            /// The color must map through a colormap (see [`Legend`](crate::Legend)).
             #[must_use]
             pub fn legend(mut self, legend: impl Into<$crate::Legend>) -> Self {
                 self.style.legend = Some(legend.into());

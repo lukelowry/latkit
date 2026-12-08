@@ -2,7 +2,7 @@
 //! platform's H.264 encoder. It needs no window or async runtime.
 
 #[cfg(windows)]
-#[allow(unsafe_code, reason = "Media Foundation is COM: the FFI stays in this module, behind Encoder")]
+#[expect(unsafe_code, reason = "Media Foundation is COM: the FFI stays in this module, behind Encoder")]
 mod media_foundation;
 
 use std::io::{Read, Seek, SeekFrom};

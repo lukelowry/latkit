@@ -8,6 +8,7 @@ pub(crate) mod compile;
 pub(crate) mod cpu;
 pub(crate) mod form;
 mod length;
+pub(crate) mod linear;
 mod ramp;
 
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Neg, Not, RangeInclusive, Rem, Sub};
@@ -193,7 +194,7 @@ pub(crate) enum Domain {
     /// Fitted to the extent of the values shown, computed by a reduction on the GPU.
     Fit,
     Fixed([f64; 2]),
-    /// The extent of every value the input field holds, in every frame of a sampled field.
+    /// The extent of every value the input takes, in every frame of a sampled field.
     All,
 }
 
@@ -611,8 +612,10 @@ impl Mapped {
         self.with(|mapping| mapping.domain = Domain::Fixed([*domain.start(), *domain.end()]))
     }
 
-    /// Sets the domain to the extent of every value the input field holds, in every frame of a
-    /// sampled field, so colors stay put as the shown coordinate moves. The input must be a field.
+    /// Sets the domain to the extent of every value the input takes, in every frame of a sampled
+    /// field, so colors stay put as the shown coordinate moves. The input must be a field, times a
+    /// value plus a value, which may each read the row's fields without frames:
+    /// `field("v") * field("base")` spans each row's values at its own base.
     #[must_use]
     pub fn domain_all(self) -> Mapped {
         self.with(|mapping| mapping.domain = Domain::All)

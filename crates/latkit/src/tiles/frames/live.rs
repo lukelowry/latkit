@@ -15,7 +15,7 @@ impl Drawing {
     /// while the set shows coordinate `shown`, as [`update`](Drawing::update) does for a
     /// manifest's spans. The dataset holds the fields the recording holds: one that joins starts
     /// with no entries, and one the recording dropped loses its own.
-    #[allow(clippy::too_many_arguments, reason = "the recording and the set drawing it")]
+    #[expect(clippy::too_many_arguments, reason = "the recording and the set drawing it")]
     pub(super) fn update_live(
         &mut self,
         set: u64,
@@ -204,7 +204,7 @@ fn keep_bounds(data: &mut Snapshot, listed: &Listed) -> bool {
 /// Makes field `listed` of `data` hold the runs of `pages`, adding only the entries it did not hold.
 /// While the spans it requests load, it keeps the spans it drew that cover them. Returns whether it
 /// changed.
-#[allow(clippy::too_many_arguments, reason = "the field, its selected and requested spans, and the fetched pages")]
+#[expect(clippy::too_many_arguments, reason = "the field, its selected and requested spans, and the fetched pages")]
 fn install_selection(
     selection: &mut Selection,
     data: &mut Snapshot,

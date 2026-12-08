@@ -1,7 +1,7 @@
 //! Code that `build/shaders.rs` generates from the WESL shaders: constants, `#[repr(C)]` mirrors of
 //! shared structs, bind group layouts, and each shader's text.
 
-#![allow(clippy::unreadable_literal)]
+#![expect(clippy::unreadable_literal, reason = "the shaders' constants, as they write them")]
 
 use super::specialize::Constant;
 #[cfg(not(target_arch = "wasm32"))]

@@ -101,13 +101,23 @@ marks: [
 ```
 
 Elsewhere, `coordinate()` is the coordinate shown. Without a domain, the colormap spans the values
-or coordinates the plot draws. A missing color sample takes the theme's `missing` color. When a
-different field supplies the color, both fields must draw individual frames at matching timestamps.
-If their timestamps differ or the view groups frames into extrema, the whole line takes the theme's
-`missing` color. A trace colored by its own field keeps its sample colors at every detail level.
+or coordinates the plot draws. A missing color sample takes the theme's `missing` color. A
+different field that supplies the color needs frames at the trace's timestamps, and colors the
+frames each pixel column draws. Where the timestamps differ, or a column spans enough frames to
+draw buckets of them, the whole line takes the theme's `missing` color. A trace colored by its own
+field keeps its sample colors at every detail level.
 
-A fixed domain supports a different gain or offset for each row. With an automatically fitted
-domain, such an expression colors each row at the playhead. Categorical maps also color whole rows.
+A fixed domain, or `'all'`, supports a different gain or offset for each row, read from the row's
+fields without frames: `field('v').mul(field('base'))` with `'all'` spans every row's values at its
+own base. With an automatically fitted domain, such an expression colors each row at the playhead.
+Categorical maps also color whole rows.
+
+`view.domains` holds the ends each mark's colormap spans, and the `domains` event reports each
+change, so a page can label a colorbar of its own, or give another view the same domain:
+
+```ts
+view.on('domains', ([buses]) => (colorbar.domain = buses));
+```
 
 ## Trace one field against another
 
@@ -116,7 +126,10 @@ samples in the order they were recorded. A phasor's real and imaginary parts, fr
 sample to the latest:
 
 ```ts
-marks: [{ lines: buses, trace: ['vr', 'vi'], color: coordinate().colormap('cividis') }];
+marks: [
+  { lines: buses, trace: ['vr', 'vi'], color: coordinate().colormap('cividis') },
+  { vertices: buses, position: [field('vr'), field('vi')] }, // where each row is at the coordinate shown
+];
 ```
 
 Each side is a field times a value plus a value, and both need frames at matching timestamps, or
@@ -124,11 +137,14 @@ the line draws nothing. The x range shows values, so the plot has no playhead, f
 coordinate, and pans where it would scrub. The line draws every sample, or with `ahead: false` those
 up to the coordinate shown, and a fit frames the values it draws. Every line of such a plot traces
 `[x, y]`, runs straight between samples, and fills nothing. It draws from its samples each frame,
-rather than keeping what it drew as the next section describes.
+rather than keeping what it drew as the next section describes. A hit on the line carries its
+`sample`: the frame nearest it, and the coordinate and both values drawn at the hit, so where the
+line crosses itself, each branch gives its own.
 
-Past its budget, the line draws each bucket of frames from both fields' least to their greatest:
-the diagonal of the box the bucket's frames lie in, within a pixel of each where the box is under
-a pixel wide or tall. A color of a third field then takes the theme's `missing` color.
+A bucket of frames that lie within a pixel each way, in every row, draws as one segment: the
+diagonal of the box they lie in, from both fields' least to their greatest. A line that rests or
+creeps costs a few segments, not one a frame. Past its budget, the line draws buckets that way
+whatever they span. A color draws across each bucket from its least to its greatest too.
 
 ## What a plot draws each frame
 

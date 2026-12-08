@@ -166,6 +166,12 @@ impl View {
         self.view.read(|v| v.area().to_vec())
     }
 
+    /// The domain each mark's color maps through, as JSON.
+    #[wasm_bindgen(getter)]
+    pub fn domains(&self) -> String {
+        to_json(&self.view.read(latkit::View::domains))
+    }
+
     #[wasm_bindgen(getter)]
     pub fn orbit(&self) -> f64 {
         self.view.read(latkit::View::orbit)

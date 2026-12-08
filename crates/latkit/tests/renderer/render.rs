@@ -765,6 +765,36 @@ fn sampled_fields_read_at_the_shown_coordinate() {
 }
 
 #[test]
+fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
+    let gpu = gpu();
+    let data = Data::new("grid");
+    let buses = Table::new("Bus", Ids::count(2)).field("x", vec![-20.0, 20.0]).field("y", vec![0.0, 0.0]);
+    data.apply(buses.field("k", vec![1.0, -2.0])).expect("valid");
+    // Each bus runs from 0 to 1, so at its own scale the first spans 0 to 1 and the second -2 to 0.
+    data.apply(Patch::new().append("Bus", [0.0, 10.0], [("v", vec![0.0, 0.0, 1.0, 1.0])])).expect("frames");
+    let color = (field("v") * field("k")).colormap(Colormap::GRAYS).domain_all();
+    let vertices = Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(8.0).color(color);
+    let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(vertices));
+    view.set_camera(camera());
+    view.set_sources([&data]).expect("a source");
+    view.set_at(10.0);
+    let center = SIZE / 2;
+    let pixels = frame(&gpu, &mut view).pixels();
+    let [first, second] = [center - 20, center + 20].map(|x| at(&pixels, x, center)[0]);
+    assert!(first > 250 && second < 5, "1 is the greatest of every value, -2 the least: {first} and {second}");
+    let domains = |view: &mut View| {
+        let told = view.events().filter_map(|e| if let Event::Domains(d) = e { Some(d) } else { None }).last();
+        (view.domains(), told)
+    };
+    assert_eq!(domains(&mut view), (vec![Some([-2.0, 1.0])], Some(vec![Some([-2.0, 1.0])])));
+    data.apply(Patch::new().append("Bus", [20.0], [("v", vec![3.0, 0.0])])).expect("a frame");
+    frame(&gpu, &mut view);
+    assert_eq!(domains(&mut view), (vec![Some([-2.0, 3.0])], Some(vec![Some([-2.0, 3.0])])), "a new frame widens it");
+    frame(&gpu, &mut view);
+    assert_eq!(domains(&mut view).1, None, "reported once");
+}
+
+#[test]
 fn opaque_markers_hide_vertices_below_and_show_vertices_above() {
     let gpu = gpu();
     let data = Data::new("mesh");
@@ -1198,6 +1228,37 @@ fn a_trace_colors_each_sample_by_the_field_its_color_maps() {
 }
 
 #[test]
+fn another_fields_color_colors_the_frames_each_pixel_column_draws() {
+    let gpu = gpu();
+    // A wave over 4,096 frames, and a field of ones that colors it white.
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
+    let frames = 4096_u32;
+    let times: Vec<f64> = (0..frames).map(f64::from).collect();
+    let wave: Vec<f64> = (0..frames).map(|f| 0.5 + 0.4 * (f64::from(f) / 20.0).sin()).collect();
+    let ones = vec![1.0; frames as usize];
+    data.apply(Patch::new().append("Signal", times, [("v", wave), ("w", ones)])).expect("frames");
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let plot = latkit::PlotTheme { playhead: Color::TRANSPARENT };
+    let theme = Theme { missing: Color::rgb(1.0, 0.0, 0.0), plot, ..plain_theme() };
+    let color = field("w").colormap(Colormap::GRAYS).domain(0.0..=1.0);
+    let line = Lines::of("signals", "Signal").trace("v").color(color).width(2.0);
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() }).theme(theme).draw(line);
+    let mut view = View::new(&gpu, scene);
+    view.set_sources([&data]).expect("a source");
+    // Whether the line draws white and red anywhere across `x`.
+    let mut drawn = |x: [f64; 2]| {
+        view.set_camera(Camera::Plot { x, y: Some([0.0, 1.0]), follow: None });
+        let pixels = frame(&gpu, &mut view).pixels();
+        let white = pixels.iter().any(|p| p[0] > 200 && p[1] > 200 && p[2] > 200);
+        let red = pixels.iter().any(|p| p[0] > 200 && p[1] < 60 && p[2] < 60);
+        [white, red]
+    };
+    assert_eq!(drawn([0.0, 512.0]), [true, false], "4 frames a column take their colors");
+    assert_eq!(drawn([0.0, 4096.0]), [false, true], "32 a column draw buckets, which take the missing color");
+}
+
+#[test]
 fn the_coordinate_colors_a_row_as_shown_and_a_trace_at_each_sample() {
     let gpu = gpu();
     // A rising trace, each value a tenth of its coordinate.
@@ -1292,6 +1353,34 @@ fn a_line_of_x_and_y_draws_each_sample_at_both_values_up_to_the_coordinate_shown
 }
 
 #[test]
+fn a_vertex_at_both_fields_marks_where_a_line_of_x_and_y_is_at_the_coordinate_shown() {
+    let gpu = gpu();
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
+    let turn = |t: f64| [0.8 * (t * 22.5).to_radians().cos(), 0.8 * (t * 22.5).to_radians().sin()];
+    for t in 0..=16 {
+        let [vr, vi] = turn(f64::from(t));
+        data.apply(Patch::new().append("Bus", [f64::from(t)], [("vr", [vr]), ("vi", [vi])])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).color(Color::WHITE).width(2.0))
+        .draw(Vertices::of("grid", "Bus").position(field("vr"), field("vi")).radius(4.0).color(red));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    for t in [4.0, 10.0] {
+        view.set_at(t);
+        let pixels = frame(&gpu, &mut view).pixels();
+        let [x, y] = turn(t);
+        let [column, row] = view.screen([x, y, 0.0]).expect("on the plot");
+        assert!(close(at(&pixels, column as u32, row as u32), [255, 0, 0, 255]), "the dot at frame {t}");
+    }
+}
+
+#[test]
 fn past_its_budget_a_line_of_x_and_y_draws_each_bucket_across_the_values_it_spans() {
     let gpu = gpu();
     // So small a budget that a thousand rows' traces hold buckets of frames, not each frame.
@@ -1322,6 +1411,49 @@ fn past_its_budget_a_line_of_x_and_y_draws_each_bucket_across_the_values_it_span
     };
     assert_eq!([22.5, 67.5, 135.0, 180.0, 270.0].map(|d| lit(turn(d))), [true; 5], "the whole circle");
     assert!(!lit([0.0, 0.0]) && !lit([0.0, 0.4]), "nothing across its middle");
+}
+
+#[test]
+fn a_line_of_x_and_y_draws_frames_within_a_pixel_as_one_segment() {
+    let gpu = gpu();
+    let (rows, frames) = (16_u32, 4096_u32);
+    let up = |row: u32| -0.75 + 1.5 * f64::from(row) / f64::from(rows - 1);
+    // Each row runs across the plot from -0.6 to 0.6 at its own height, `across` giving the share
+    // of the way it has come by each frame. Rows that draw at their own scale draw every frame.
+    let shown = |across: &dyn Fn(u32) -> f64, by_row: bool| {
+        let data = Data::new("grid");
+        data.apply(Table::new("Bus", Ids::count(rows)).field("one", vec![1.0; rows as usize])).expect("valid");
+        let times: Vec<f64> = (0..frames).map(f64::from).collect();
+        let x = (0..frames).flat_map(|f| (0..rows).map(move |_| -0.6 + 1.2 * across(f)));
+        let y = (0..frames).flat_map(|_| (0..rows).map(up));
+        data.apply(Patch::new().append("Bus", times, [("vr", x.collect::<Vec<_>>()), ("vi", y.collect())])).expect("frames");
+        let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+        let x = if by_row { field("vr") * field("one") } else { field("vr") };
+        let line = Lines::of("grid", "Bus").trace((x, field("vi"))).color(Color::WHITE).width(2.0);
+        let plot = Plot { x: axis.clone(), y: axis, ahead: true };
+        let mut view = View::new(&gpu, Scene::new(plot).theme(plain_theme()).draw(line));
+        view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+        view.set_sources([&data]).expect("a source");
+        let pixels = frame(&gpu, &mut view).pixels();
+        assert_eq!(common::errors(&mut view), []);
+        (pixels, view.stats().instances)
+    };
+    let every = u64::from(rows * (frames - 1));
+    let quarter = f64::from(frames / 4);
+    let paths: [&dyn Fn(u32) -> f64; 2] = [
+        // Moving a fraction of a pixel a frame: buckets of a few frames each lie within a pixel.
+        &|f| f64::from(f) / f64::from(frames - 1),
+        // Halfway, it rests for half its frames, which draw as a point.
+        &|f| (f64::from(f) / quarter).min(1.0) * 0.5 + (f64::from(f) / quarter - 3.0).clamp(0.0, 1.0) * 0.5,
+    ];
+    for (path, fewer) in paths.into_iter().zip([2, 4]) {
+        let (each, segments) = shown(path, true);
+        assert!(segments >= every, "rows at their own scale draw every frame: {segments}");
+        let (quiet, segments) = shown(path, false);
+        assert!(segments * fewer < every, "{segments} segments");
+        let lit = |pixels: &[[u8; 4]]| pixels.iter().map(|p| p[0] > 128).collect::<Vec<_>>();
+        assert!(lit(&quiet) == lit(&each), "the pixels every frame lights");
+    }
 }
 
 #[test]

@@ -950,13 +950,13 @@
                   "description": "The name `\"all\"`."
                 }
               ],
-              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value a field holds."
+              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value the input takes."
             },
             {
               "type": "null"
             }
           ],
-          "description": "The values mapped to the range's ends, or `all` for every value a field holds, in every\nframe of a sampled field. Defaults to the extent of the values shown.",
+          "description": "The values mapped to the range's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -1016,13 +1016,13 @@
                   "description": "The name `\"all\"`."
                 }
               ],
-              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value a field holds."
+              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value the input takes."
             },
             {
               "type": "null"
             }
           ],
-          "description": "The values mapped to the colormap's ends, or `all` for every value a field holds, in\nevery frame of a sampled field. Defaults to the extent of the values shown. A categorical\nmap ignores it.",
+          "description": "The values mapped to the colormap's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown. A categorical map ignores it.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -2370,7 +2370,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows\na ticked bar of the colormap across its domain, a cell for each category, or a swatch beside\neach name in the colormap's `categories`. The mark's `color` must map through a colormap with a\nfixed domain or named categories. In a conditional, `otherwise` is searched before the cases.\n\nOn the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.\n\n```\n# use latkit::{Colormap, Legend, Place, Vertices, field};\nlet voltage = field(\"vm\").colormap(Colormap::BALANCE).domain(0.95..=1.05);\nlet buses = Vertices::of(\"grid\", \"Bus\").color(voltage).legend(Legend::new(\"Voltage\").unit(\" pu\").place(Place::Right));\n```"
+      "description": "A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows\na ticked bar of the colormap across its domain, a cell for each category, or a swatch beside\neach name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar\nspans a fixed domain, every value with `'all'`, or the values the view fits, where they read\nonly the mark's data and not the clock, camera, pointer, or selection. In a conditional,\n`otherwise` is searched before the cases.\n\nOn the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.\n\n```\n# use latkit::{Colormap, Legend, Place, Vertices, field};\nlet voltage = field(\"vm\").colormap(Colormap::BALANCE).domain(0.95..=1.05);\nlet buses = Vertices::of(\"grid\", \"Bus\").color(voltage).legend(Legend::new(\"Voltage\").unit(\" pu\").place(Place::Right));\n```"
     },
     "Theme": {
       "anyOf": [
@@ -3189,7 +3189,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces up the plot, across the data's axis: a sampled field's name, with or\nwithout `$`, or an expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. `[x, y]` draws one such field across the plot and another up it, through\neach row's samples in the order they were recorded, where both have frames at matching\ntimestamps. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives. A continuous colormap can color each sample. A\nseparate color field needs individual frames at matching timestamps, otherwise the line\ntakes the theme's missing color. A fitted domain with a per-row gain or offset colors each\nrow at the playhead.",
+              "description": "What each row traces up the plot, across the data's axis: a sampled field's name, with or\nwithout `$`, or an expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. `[x, y]` draws one such field across the plot and another up it, through\neach row's samples in the order they were recorded, where both have frames at matching\ntimestamps. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives. A continuous colormap can color each sample. A\nseparate color field needs frames at matching timestamps, and the line takes the theme's\nmissing color where they differ or a pixel column draws buckets of frames rather than\nframes. A fitted domain with a per-row gain or offset colors each row at the playhead.",
               "tsType": "string | ExprInput | [string | ExprInput, string | ExprInput]"
             },
             "interpolation": {
@@ -5104,6 +5104,35 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "domains"
+            },
+            "detail": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          },
+          "required": [
+            "type",
+            "detail"
+          ],
+          "description": "The domain a mark's color maps through changed: [`View::domains`](crate::View::domains), one\nper mark."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "waiting"
             },
             "detail": {
@@ -5255,17 +5284,25 @@
       "properties": {
         "frame": {
           "$ref": "#/outputs/Id",
-          "description": "The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1."
+          "description": "The frame nearest the hit, numbered from the first ever recorded, or where the line draws\nbuckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1."
         },
         "at": {
           "type": "number",
           "format": "double",
-          "description": "The axis coordinate."
+          "description": "The axis coordinate at the hit, between those of the samples on either side. Where a line of\n`[x, y]` crosses itself, each branch gives its own."
         },
         "value": {
           "type": "number",
           "format": "double",
-          "description": "The value as the line draws it, at the trace's scale."
+          "description": "The value the line draws up the plot at the hit, at the trace's scale."
+        },
+        "across": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "For a line of `[x, y]`, the value it draws across the plot at the hit."
         }
       },
       "required": [
@@ -5273,7 +5310,7 @@
         "at",
         "value"
       ],
-      "description": "A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value."
+      "description": "Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis\ncoordinate and values the line draws at the hit itself."
     },
     "Trigger": {
       "type": "object",

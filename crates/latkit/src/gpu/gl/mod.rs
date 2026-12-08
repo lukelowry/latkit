@@ -1,6 +1,6 @@
 //! Browser driver for the shared raster renderer, through wgpu's supported custom interface.
 //! Shader linking is asynchronous; resource and command ownership stay in Rust.
-#![allow(
+#![expect(
     unsafe_code,
     reason = "wgpu's custom traits include unsafe signatures and a guaranteed-live browser canvas handle"
 )]

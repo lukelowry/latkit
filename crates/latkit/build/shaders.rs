@@ -915,7 +915,8 @@ fn mirror_consts(module: &naga::Module, rust: &mut String) {
             naga::Expression::Literal(naga::Literal::F32(v)) => format!("f32 = {v:?}"),
             _ => continue,
         };
-        writeln!(rust, "#[allow(dead_code)]\npub(crate) const {name}: {value};").unwrap();
+        let unread = "#[allow(dead_code, reason = \"Rust reads only some of the shaders' constants\")]";
+        writeln!(rust, "{unread}\npub(crate) const {name}: {value};").unwrap();
     }
     rust.push('\n');
 }

@@ -538,21 +538,29 @@ impl View {
     pub(super) fn fit_legends(&mut self) {
         for i in 0..self.marks.len() {
             let shown = &self.marks[i];
-            let fitted =
-                shown.compiled.as_ref().and_then(|c| c.program.legend_fit()).filter(|&d| shown.reads_only_data(d));
-            if let Some(d) = fitted {
+            let legend = shown.mark.style().legend.is_some();
+            let fitted = shown.compiled.as_ref().and_then(|c| c.program.color_fit()).filter(|&d| shown.reads_only_data(d));
+            if let Some(d) = fitted.filter(|_| legend) {
                 self.fit_domain(i, d);
             }
         }
     }
 
-    /// The values at the ends of the domain mark `i`'s legend shows: a fixed domain, a categorical
-    /// map's categories, the domain over the input field's history, or the domain fitted to the
-    /// mark's values. `None` without a legend, or while no value has been fitted.
+    /// The values at the ends of the domain mark `i`'s legend shows (see [`color_domain`]). `None`
+    /// without a legend.
+    ///
+    /// [`color_domain`]: View::color_domain
     fn legend_domain(&self, i: usize) -> Option<[f64; 2]> {
-        let style = self.scene.marks.get(i)?.style();
-        style.legend.as_ref()?;
-        let (colormap, mapping) = style.color.as_ref()?.colormap_of()?;
+        self.scene.marks.get(i)?.style().legend.as_ref()?;
+        self.color_domain(i, true)
+    }
+
+    /// The values at the ends of the domain mark `i`'s color maps through a colormap: a fixed
+    /// domain, a categorical map's categories, the domain over the input's history or over the
+    /// values a line on a plot draws, or with `fits`, the domain fitted to the mark's values.
+    /// `None` while no value has been fitted.
+    pub(super) fn color_domain(&self, i: usize, fits: bool) -> Option<[f64; 2]> {
+        let (colormap, mapping) = self.scene.marks.get(i)?.style().color.as_ref()?.colormap_of()?;
         let curve = mapping.curve;
         match mapping.domain {
             Domain::Fixed(domain) => Some(domain),
@@ -562,14 +570,14 @@ impl View {
             Domain::Fit | Domain::All => {
                 let shown = self.marks.get(i)?;
                 let program = &shown.compiled.as_ref()?.program;
-                let ends = if let Some(d) = program.legend_fit() {
-                    let (_, [least, most]) = shown.fitted[d]?;
+                let ends = if let Some(d) = program.color_fit() {
+                    let (_, [least, most]) = shown.fitted[d].filter(|_| fits)?;
                     if least == 0 && most == 0 {
                         return None;
                     }
                     curve.ends([!least, most].map(|w| f64::from(crate::order::from_number32(w))))
                 } else {
-                    let at = program.legend_domain?;
+                    let at = program.color_domain?;
                     let words = shown.constants.get(at + 1..=at + 2)?;
                     [words[0], words[1]].map(|w| f64::from(f32::from_bits(w)))
                 };

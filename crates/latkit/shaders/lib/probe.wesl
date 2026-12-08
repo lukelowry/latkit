@@ -1,6 +1,6 @@
 // Geometry shared by raster hover and queries.
 import package::lib::types::{
-    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, WordStep,
+    NONE, FADE_OUT, POINTS, STROKES, MARK_EDGES, PROBE_INSIDE, WordStep,
 };
 import package::lib::bind::{frame, eye, mark, word};
 import package::lib::state::row_at;
@@ -17,8 +17,10 @@ import package::lib::drawn::{drawn_row, drawn_instance};
 // A non-filtering float binding reads a depth texture without a comparison sampler. This is
 // supported by wgpu and maps to WebGL2's ordinary sampler2D/texelFetch path.
 @group(2) @binding(6) var depth: texture_2d<f32>;
-// How far the probe lies from an instance, and the instance's nearest point: its depth, and the
-// depth the frame drew it at there, which for a marker is its radius nearer the camera.
+// How far the probe lies from an instance, less than zero within a marker or a stroke, and the
+// instance's nearest point: its depth, and the depth the frame drew it at there, which for a
+// marker is its radius nearer the camera. On a segment, `t` is how far along it the point lies,
+// and `segment` its nearer end.
 struct Reach {
     distance: f32,
     depth: f32,
@@ -26,10 +28,11 @@ struct Reach {
     row: u32,
     segment: u32,
     drawn: f32,
+    t: f32,
 }
 
 fn unreached() -> Reach {
-    return Reach(1e30, 0.0, vec2f(0.0), NONE, 0u, 0.0);
+    return Reach(1e30, 0.0, vec2f(0.0), NONE, 0u, 0.0, 0.0);
 }
 
 // An instance as the frame drew it, on screen, with depth as z: a point's center, a segment's ends,
@@ -62,11 +65,15 @@ fn screen(clip: vec4f) -> vec3f {
     return vec3f(to_screen(clip), clip.z / clip.w);
 }
 
+// How far along segment `a`–`b` its nearest point to `p` lies, from 0 to 1.
+fn along(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+    let ab = b - a;
+    return clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
+}
+
 // The nearest point of segment `a`–`b` to `p`, depth interpolated.
 fn nearest_on(p: vec2f, a: vec3f, b: vec3f) -> vec3f {
-    let ab = b.xy - a.xy;
-    let t = clamp(dot(p - a.xy, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
-    return mix(a, b, t);
+    return mix(a, b, along(p, a.xy, b.xy));
 }
 
 // Whether drawn row `item` (held row `row`) responds to the pointer: it is not an exit, its tile is
@@ -175,16 +182,17 @@ fn reach(s: Seen, p: vec2f) -> Reach {
     switch PRIMITIVE {
         case POINTS: {
             let d = outline_distance((p - s.a.xy) * vec2f(1.0, -1.0), s.half);
-            return Reach(max(d, 0.0), s.a.z, s.a.xy, s.row, 0u, s.drawn);
+            return Reach(d, s.a.z, s.a.xy, s.row, 0u, s.drawn, 0.0);
         }
         case STROKES: {
-            let q = nearest_on(p, s.a, s.b);
-            // The nearer end gives the sample a trace's hit is at. For an edge, it gives which end.
-            var end = select(s.part, s.part + 1u, length(q.xy - s.b.xy) < length(q.xy - s.a.xy));
+            let t = along(p, s.a.xy, s.b.xy);
+            let q = mix(s.a, s.b, t);
+            // The nearer end gives the frame a trace's hit is at. For an edge, it gives which end.
+            var end = s.part + u32(t > 0.5);
             if mark.kind == MARK_EDGES {
                 end = u32(2u * end >= path_count(s.item));
             }
-            return Reach(max(length(p - q.xy) - 0.5 * s.half.x, 0.0), q.z, q.xy, s.row, end, q.z);
+            return Reach(length(p - q.xy) - 0.5 * s.half.x, q.z, q.xy, s.row, end, q.z, t);
         }
         default: {
             let a = s.a;
@@ -196,7 +204,7 @@ fn reach(s: Seen, p: vec2f) -> Reach {
                 let wc = ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / area;
                 if wb >= 0.0 && wc >= 0.0 && wb + wc <= 1.0 {
                     let z = a.z + (b.z - a.z) * wb + (c.z - a.z) * wc;
-                    return Reach(0.0, z, p, s.row, 0u, z);
+                    return Reach(0.0, z, p, s.row, 0u, z, 0.0);
                 }
             }
             var q = nearest_on(p, a, b);
@@ -204,9 +212,14 @@ fn reach(s: Seen, p: vec2f) -> Reach {
             let q3 = nearest_on(p, c, a);
             q = select(q, q2, length(p - q2.xy) < length(p - q.xy));
             q = select(q, q3, length(p - q3.xy) < length(p - q.xy));
-            return Reach(length(p - q.xy), q.z, q.xy, s.row, 0u, q.z);
+            return Reach(length(p - q.xy), q.z, q.xy, s.row, 0u, q.z, 0.0);
         }
     }
+}
+
+// The words a hit records `r`'s distance in: 1/64 CSS pixels from `PROBE_INSIDE` inside the row.
+fn distance_words(r: Reach) -> u32 {
+    return min(u32(max(r.distance + PROBE_INSIDE, 0.0) * 64.0), 0xffffffu);
 }
 
 fn in_box(p: vec2f) -> bool {

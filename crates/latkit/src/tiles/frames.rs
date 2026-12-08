@@ -394,7 +394,7 @@ impl Listed {
 /// middle first, then the finer spans of the frames past that level's whole buckets (see
 /// `covering`). That is what the trace draws, so what is fetched is what is drawn. The window's
 /// position among the frames comes from the samples already held, as precisely as they allow.
-#[allow(clippy::too_many_arguments, reason = "one field: its frames, what is held, and what is read")]
+#[expect(clippy::too_many_arguments, reason = "one field: its frames, what is held, and what is read")]
 fn wanted(
     frames: &Range<u64>,
     samples: Option<&Samples>,

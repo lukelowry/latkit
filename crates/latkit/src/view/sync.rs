@@ -72,9 +72,10 @@ enum Stamp {
     Join(Built),
 }
 
-/// What a trace shows: the frames it draws, the pixel columns it spans, the most entries it may
-/// hold, and how a line steps between frames (`STEP_BEFORE`, `STEP_AFTER`, or 0).
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What a trace shows: the frames it draws, the pixel columns it spans (for a line of `[x, y]`,
+/// whose frames no column holds, `u32::MAX`, so tiles fetch frames), the most entries it may hold,
+/// and how a line steps between frames (`STEP_BEFORE`, `STEP_AFTER`, or 0).
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Window {
     pub(crate) frames: Frames,
     pub(crate) columns: u32,
@@ -83,7 +84,7 @@ pub(crate) struct Window {
 }
 
 /// The frames a trace draws.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Frames {
     /// Those over a plot's x range: from the last at or before its start through the first after
     /// its end, with the window's pixel columns across the range.
@@ -91,13 +92,14 @@ pub(crate) enum Frames {
     /// Every frame, with the window's pixel columns across their span.
     All,
     /// Each frame at or before an axis coordinate. A line of `[x, y]` draws them wherever its
-    /// fields' values lie, so no pixel column holds any.
-    Until(f64),
+    /// fields' values lie, so no pixel column holds any. It draws the runs its rows' spread chose
+    /// (see `view/quiet.rs`), or where it has none, each frame, coarsened only by its budget.
+    Until(f64, Option<Arc<[Run]>>),
 }
 
 /// What of a plot window sets how a trace draws its samples: the frames in view, the level of
 /// detail, the levels that draw as lines (bit per level), a pixel column's width on the axis (0
-/// where no column holds frames), and the frame steps.
+/// where no column holds frames), the frame steps, and for a line of `[x, y]`, the runs it draws.
 #[derive(Clone, PartialEq, Debug)]
 struct TraceWindow {
     frames: Range<u64>,
@@ -105,6 +107,7 @@ struct TraceWindow {
     lines: u32,
     width: f64,
     steps: u32,
+    quiet: Option<Arc<[Run]>>,
 }
 
 impl TraceWindow {
@@ -119,11 +122,11 @@ impl TraceWindow {
     }
 
     /// The window `window` over the frames of `axis`.
-    fn new(axis: &Samples, window: Window) -> Self {
-        let (frames, span) = match window.frames {
-            Frames::Across(across) => (axis.across(across), Some(across)),
-            Frames::All => (axis.start()..axis.end(), axis.span()),
-            Frames::Until(at) => (axis.start()..axis.through(at), None),
+    fn new(axis: &Samples, window: &Window) -> Self {
+        let (frames, span, quiet) = match &window.frames {
+            Frames::Across(across) => (axis.across(*across), Some(*across), None),
+            Frames::All => (axis.start()..axis.end(), axis.span(), None),
+            Frames::Until(at, quiet) => (axis.start()..axis.through(*at), None, quiet.clone()),
         };
         let count = frames.end - frames.start;
         let columns = u64::from(window.columns.max(1));
@@ -141,6 +144,7 @@ impl TraceWindow {
             lines,
             width: width.max(0.),
             steps: window.steps,
+            quiet,
         }
     }
 }
@@ -183,9 +187,10 @@ enum Shape {
     /// column's middle.
     Columns(Log<(u32, u64)>),
     /// Each bucket's least then its greatest, where no pixel column holds entries. A line of
-    /// `[x, y]` draws a bucket from both fields' least to their greatest, the diagonal of the box
-    /// its frames lie in, which is within a pixel of each where the box is thinner than a pixel
-    /// either way.
+    /// `[x, y]` draws a bucket from each field's least to its greatest, its color's too: the
+    /// diagonal of the box its frames lie in. A bucket its rows' spread chose lies within a pixel
+    /// each way, so the diagonal is within a pixel of each of its frames. One the budget calls for
+    /// may span more.
     Boxes,
 }
 
@@ -372,7 +377,7 @@ impl Plan {
 
     /// Where point `point` draws on the axis, `None` where it breaks the line. `at` gives the
     /// coordinate an entry of a level draws at.
-    fn coordinate(&self, point: u32, at: impl Fn(u32, u64) -> Option<f64>) -> Option<f64> {
+    pub(crate) fn coordinate(&self, point: u32, at: impl Fn(u32, u64) -> Option<f64>) -> Option<f64> {
         let p = self.point(point)?;
         match p.at {
             At::Coordinate(bits) => Some(f64::from_bits(bits)),
@@ -1180,7 +1185,7 @@ impl Tables {
     /// frame's passes read them. The replaced table of the drawing's geometry column stays frozen
     /// instead, for the mark to ease from. `source` is the mark's table as the tables read it,
     /// paged as `rows`, among the datasets `all`.
-    #[allow(clippy::too_many_arguments, reason = "one swap, and what it changed for the mark's rows")]
+    #[expect(clippy::too_many_arguments, reason = "one swap, and what it changed for the mark's rows")]
     pub(crate) fn publish(
         &mut self,
         rebuilt: Rebuilt,
@@ -1257,8 +1262,10 @@ impl Tables {
         };
         self.synced = true;
         let color = drawing.sampled.filter(|color| !color.coordinates).map(|color| color.column);
+        // A line of `[x, y]` draws a bucket from each field's least to its greatest, its color's too.
+        let boxes = drawing.trace_x != wgsl::NONE;
         for column in color.into_iter().chain([drawing.trace_x]).filter(|&column| column != wgsl::NONE) {
-            self.align(drawing.trace, column, column == drawing.trace_x);
+            self.align(drawing.trace, column, boxes);
         }
         published
     }
@@ -1344,10 +1351,12 @@ impl Tables {
     }
 
     /// Rechecks how many leading points of traced column `column` have the timestamps of traced
-    /// column `trace`'s, where either was just published. Summary extrema from different fields
-    /// can describe different frames, so only raw points pair, unless `boxes`, for the field a line
-    /// of `[x, y]` draws across the plot: it draws a bucket from both fields' least to their
-    /// greatest (see `Shape::Boxes`). Each column owns its own coordinate log.
+    /// column `trace`'s, where either was just published. Frames pair in any shape: a pixel
+    /// column's point names the frame that gave its value (see `ring_entry`), and the other field's
+    /// point reads that frame. A bucket keeps each field's own extremes, which can come from
+    /// different frames, so buckets pair only for `boxes`, a line of `[x, y]`, which draws a bucket
+    /// from each field's least to its greatest (see `Shape::Boxes`). Each column owns its own
+    /// coordinate log.
     fn align(&mut self, trace: u32, column: u32, boxes: bool) {
         if trace == column {
             return;
@@ -1364,8 +1373,8 @@ impl Tables {
         if a.generation != self.generation && b.generation != self.generation {
             return;
         }
-        let raw = a.plan.as_ref().is_some_and(|p| p.runs.iter().all(|r| r.run.level == 0 && r.shape == Shape::Lines));
-        if !(raw || boxes) || a.plan != b.plan {
+        let frames = a.plan.as_ref().is_some_and(|p| p.runs.iter().all(|r| r.run.level == 0));
+        if !(frames || boxes) || a.plan != b.plan {
             self.aligned[at].1 = 0;
             return;
         }
@@ -1684,7 +1693,7 @@ fn joined<'a>((data, table): &(Name, Name), all: &'a [Snapshot]) -> Option<&'a T
 
 /// The plan of a trace across `window`, built anew (see [`trace_plan`]).
 #[cfg(test)]
-fn plan(axis: &Samples, window: Window, blocks: &[(Samples, usize)]) -> Plan {
+fn plan(axis: &Samples, window: &Window, blocks: &[(Samples, usize)]) -> Plan {
     trace_plan(axis, &TraceWindow::new(axis, window), blocks, None)
 }
 
@@ -1695,7 +1704,8 @@ fn plan(axis: &Samples, window: Window, blocks: &[(Samples, usize)]) -> Plan {
 /// entries narrower than a column draw as columns: two points a column, exact to the pixel. Only
 /// entries wider than a column, which stand in while finer ones load or when the budget allows no
 /// finer, draw as lines through their least and greatest values. Where no column holds entries,
-/// as for a line of `[x, y]`, frames draw as they are, and buckets the budget calls for as boxes.
+/// as for a line of `[x, y]`, frames draw as they are, and buckets as boxes: those its rows'
+/// spread chose (see `view/quiet.rs`), and those the budget calls for.
 ///
 /// A column's entries stop where a value page of any of `blocks` ends, so every row block reads
 /// them from one page. Without blocks, the plan is the same but for those stops. Given `before`,
@@ -1704,7 +1714,8 @@ fn plan(axis: &Samples, window: Window, blocks: &[(Samples, usize)]) -> Plan {
 fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)], before: Option<&Plan>) -> Plan {
     let width = window.width;
     let (mut runs, mut point, mut last) = (Vec::new(), 0, None);
-    let extended = before.and_then(|old| {
+    let quiet = window.quiet.as_deref().map(<[Run]>::to_vec);
+    let extended = before.filter(|_| quiet.is_none()).and_then(|old| {
         let [drawn] = old.runs.as_slice() else {
             return None;
         };
@@ -1719,7 +1730,7 @@ fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)],
         (suffix.entries.is_empty() || axis.contains_run(&suffix))
             .then(|| vec![Run { level: 0, entries: window.frames.clone() }])
     });
-    for run in extended.unwrap_or_else(|| axis.cover(window.frames.clone(), window.level)) {
+    for run in quiet.or(extended).unwrap_or_else(|| axis.cover(window.frames.clone(), window.level)) {
         let spanned = run.frames();
         if last.is_some_and(|end| end != spanned.start) {
             point += 1;
@@ -1818,7 +1829,7 @@ fn stamp(column: &ColumnUse, source: &Source<'_>, inputs: &Inputs<'_>) -> Stamp 
     match table.field_named(&column.name) {
         None => Stamp::Missing,
         Some(Field::Sampled(samples, version)) if column.trace => {
-            Stamp::Trace(*version, TraceWindow::new(samples, inputs.window))
+            Stamp::Trace(*version, TraceWindow::new(samples, &inputs.window))
         }
         Some(Field::Sampled(samples, version)) => {
             let point = samples.point(Some(inputs.at_of(data)), f64::from_bits(column.lag), column.step);
@@ -2070,7 +2081,7 @@ impl<'g> Builder<'g> {
             Some(Field::Sampled(samples, _)) if column.trace => {
                 let blocks: Vec<(Samples, usize)> =
                     (0..table.len().div_ceil(wgsl::PAGE_ROWS as usize)).map(|b| (samples.clone(), b)).collect();
-                self.trace(&mut d, samples, &blocks, inputs.window);
+                self.trace(&mut d, samples, &blocks, &inputs.window);
             }
             Some(Field::Sampled(samples, _)) => {
                 let frame = self.sampled(&mut d, column, samples, inputs.at_of(data));
@@ -2093,7 +2104,7 @@ impl<'g> Builder<'g> {
 
     /// A paged table's column: one page packed in the table's order per slot, cached under
     /// `packing`.
-    #[allow(clippy::too_many_arguments, reason = "one column's pages in its order")]
+    #[expect(clippy::too_many_arguments, reason = "one column's pages in its order")]
     fn held(
         &mut self,
         column: &ColumnUse,
@@ -2144,7 +2155,7 @@ impl<'g> Builder<'g> {
                         }
                     })
                     .collect();
-                self.trace(d, samples, &blocks, inputs.window);
+                self.trace(d, samples, &blocks, &inputs.window);
             }
             Some(Field::Sampled(samples, _)) => {
                 // Held rows read the table's own frames through each one's table row (`low`), so
@@ -2368,7 +2379,7 @@ impl<'g> Builder<'g> {
     /// reads there, and whether it draws their greatest. Missing points have no address. Page
     /// offsets follow the records; packing resolves cursors after the dataset reserves its pages
     /// together.
-    fn trace(&mut self, d: &mut [u32; WORDS], axis: &Samples, blocks: &[(Samples, usize)], window: Window) {
+    fn trace(&mut self, d: &mut [u32; WORDS], axis: &Samples, blocks: &[(Samples, usize)], window: &Window) {
         self.pages = None;
         d[wgsl::COLUMN_FLAGS as usize] |= wgsl::SAMPLED;
         self.layout = stamp_of((axis.layout(), blocks.iter().map(|(s, b)| (s.layout(), *b)).collect::<Vec<_>>()));
@@ -2601,7 +2612,7 @@ mod tests {
         {
             let plan = plan(
                 samples,
-                Window { frames: across.map_or(Frames::All, Frames::Across), columns, most, steps: 0 },
+                &Window { frames: across.map_or(Frames::All, Frames::Across), columns, most, steps: 0 },
                 &[],
             );
             // A hover reaches the segments from the last point at or before its reach along the
@@ -2649,10 +2660,11 @@ mod tests {
     }
 
     #[test]
-    fn only_individual_frames_can_take_another_fields_sample_color() {
+    fn frames_take_another_fields_sample_color_in_pixel_columns_too_and_buckets_never() {
         let gpu = crate::gpu::testing::gpu();
         let mut inner = gpu.0.lock();
-        for (level, columns, raw) in [(0, 1000, true), (0, 2, false), (1, 1000, false)] {
+        // Frames a column apart, frames sharing two columns, and buckets.
+        for (level, columns, frames) in [(0, 1000, true), (0, 2, true), (1, 1000, false)] {
             let mut samples = Samples::default();
             let run = Run { level, entries: 0..64 };
             let (coordinates, values) = run.sizes(1).unwrap();
@@ -2667,14 +2679,14 @@ mod tests {
                     &mut d,
                     &samples,
                     &[(samples.clone(), 0)],
-                    Window { frames: Frames::All, columns, most: u64::MAX, steps: 0 },
+                    &Window { frames: Frames::All, columns, most: u64::MAX, steps: 0 },
                 );
                 assert_eq!(builder.values, if measure { [1.0, 1.0] } else { crate::data::NO_EXTENT });
                 tables.current.push(builder.finish(Stamp::Missing, 0, d));
             }
             tables.align(0, 1, false);
             assert!(tables.aligned_ring(0, 0, 0).is_some(), "the trace can always color its own extrema");
-            assert_eq!(tables.aligned_ring(0, 0, 1).is_some(), raw, "level {level}, {columns} columns");
+            assert_eq!(tables.aligned_ring(0, 0, 1).is_some(), frames, "level {level}, {columns} columns");
         }
     }
 
@@ -2695,8 +2707,8 @@ mod tests {
             _ => panic!("a sampled field"),
         };
         let (x, y) = (samples("x"), samples("y"));
-        let window = Window { frames: Frames::Until(f64::INFINITY), columns: u32::MAX, most: 64, steps: 0 };
-        let drawn = plan(&y, window, &[]);
+        let window = Window { frames: Frames::Until(f64::INFINITY, None), columns: u32::MAX, most: 64, steps: 0 };
+        let drawn = plan(&y, &window, &[]);
         assert!(drawn.runs.iter().all(|d| d.run.level == 2 && d.shape == Shape::Boxes), "{:?}", drawn.runs);
         assert_eq!(drawn.runs.iter().map(|d| d.run.len()).sum::<usize>(), 64, "within the budget");
         let points: Vec<_> = (0..4).filter_map(|p| drawn.point(p)).map(|p| (p.entries, p.side)).collect();
@@ -2707,7 +2719,7 @@ mod tests {
         for samples in [&y, &x] {
             let mut builder = Builder::new(&mut inner, None);
             let mut d = descriptor(0);
-            builder.trace(&mut d, samples, &[(samples.clone(), 0)], window);
+            builder.trace(&mut d, samples, &[(samples.clone(), 0)], &window);
             tables.current.push(builder.finish(Stamp::Missing, 0, d));
         }
         tables.align(0, 1, false);
@@ -2746,7 +2758,7 @@ mod tests {
                     &mut d,
                     &samples,
                     &[(samples.clone(), 0), (samples.clone(), 1)],
-                    Window { frames: Frames::All, columns: 1000, most: u64::MAX, steps },
+                    &Window { frames: Frames::All, columns: 1000, most: u64::MAX, steps },
                 );
                 let mut table = builder.finish(Stamp::Missing, 0, d);
                 let mut values = vec![0; 17];
@@ -2818,7 +2830,7 @@ mod tests {
                     &mut descriptor,
                     &samples,
                     &[(samples.clone(), 0), (samples.clone(), 1)],
-                    Window { frames: Frames::Across(across), columns: 1000, most: u64::MAX, steps },
+                    &Window { frames: Frames::Across(across), columns: 1000, most: u64::MAX, steps },
                 );
                 let mut table = builder.finish(Stamp::Missing, 0, descriptor);
                 if let Some(old) = &before {
