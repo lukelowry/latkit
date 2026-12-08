@@ -451,8 +451,7 @@ impl Op {
                     Some(Field::Sampled(samples, _)) => samples.clone(),
                     Some(_) => return Err(Error::invalid("not a sampled field").at(&field).at(&table)),
                 };
-                samples.truncate(&run);
-                samples.insert(&run, &at, &values, rows, &buckets).map_err(|e| e.at(&field).at(&table))?;
+                samples.write_run(&run, &at, &values, rows, &buckets).map_err(|e| e.at(&field).at(&table))?;
                 target.insert(field, Field::Sampled(samples, Version::next()));
                 Ok(())
             }

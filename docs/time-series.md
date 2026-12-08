@@ -264,7 +264,8 @@ new name: the rows of one never change.
 A field need not be recorded from its first frame. When its history lives elsewhere, such as on a
 results server, set a `chunk` and append the end of that history as `frames`: for each level
 that has entries, its last span, whole or partly full. A view fetches the spans before those from
-the store, as it fetches any span the recording archived:
+the store, including when a timestamp falls before the first seek anchor supplied by the field.
+If the handoff omits part of the history, the manifest leaves the whole-field value domain unknown.
 
 ```ts
 const chunk = 64;

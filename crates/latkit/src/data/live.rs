@@ -757,6 +757,7 @@ impl RecordingHead {
             samples.check_order(level)?;
         }
         let runs = samples.runs();
+        field.index = Arc::new(FieldIndex::handoff(&samples, field.chunk, &runs));
         for (level, archived) in field.archived.iter_mut().enumerate() {
             let entries = end / bucket_frames(level as u32);
             let held = runs.iter().find(|run| run.level as usize == level && run.entries.end == entries);
@@ -769,7 +770,6 @@ impl RecordingHead {
         }
         field.kept = field.archived;
         field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
-        field.index = Arc::new(FieldIndex::build(&samples, field.chunk, &samples.archive_runs()));
         Self::whole(field, &samples, field.last)?;
         data.sampled(&field.table, &field.field, |s| {
             *s = samples;

@@ -158,7 +158,9 @@ directory also holds a `frames.json` of the whole recording.
 The archive manifest requires schema `latkit.frames.1`. The field's `levels[k]` is its ordered list of disjoint half-open entry ranges at level `k`. Readers skip gaps before scheduling requests. Every field includes an index with its
 value domain, last coordinate, stride in raw tiles, and at most 128 `[absoluteFrame, coordinate]`
 anchors. An occupied stride records its earliest available frame. Empty fields have an empty
-directory and a null last coordinate. Checkpoints use the same index.
+directory and a null last coordinate. A recording that joins with only its tail can have
+published frames before its first anchor. Those frames are searchable using the archived tiles.
+Its domain is null when the supplied entries cannot establish whole-history extrema. Checkpoints use the same index.
 
 A field span begins with `LS01`, table and field names as length-prefixed UTF-8, then the
 level, row count and run count as little-endian u32s. Each run starts with its absolute

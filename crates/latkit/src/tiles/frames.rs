@@ -237,18 +237,18 @@ impl Drawing {
             let mut at = At { url: url.as_str(), field: k, listed, rows };
             // Drawn spans may locate the window more precisely, which may need finer spans. Repeat
             // until the wanted spans stop changing, so a placeholder is never mistaken for data.
-            let (mut asked, mut last) = (Vec::new(), None);
+            let (mut asked, mut last) = (None, None);
             for _ in 0..=MAX_REFINEMENTS {
                 let samples = sampled(data, listed);
                 let seeks = Seeks::of(reading, shown, name, listed);
                 let wanted = listed.wanted(name, samples, reads, reading, &seeks.all);
-                if wanted == asked {
+                if asked.as_ref() == Some(&wanted) {
                     break;
                 }
                 let drawn = tiling.update(set, &wanted, 0, &mut at, jobs);
                 updated.changed |= draw(drawn_spans, tiling, &drawn.keys, listed, data);
                 last = Some((drawn, seeks));
-                asked = wanted;
+                asked = Some(wanted);
             }
             if let Some((drawn, seeks)) = &last {
                 updated.add(drawn);
@@ -361,7 +361,8 @@ fn sampled<'a>(data: &'a Snapshot, listed: &Listed) -> Option<&'a Samples> {
 
 fn recorded_bounds(listed: &Listed) -> Option<([f64; 2], Option<[f32; 2]>)> {
     let index = &listed.index;
-    Some(([index.anchors.first()?.1, index.last?], index.domain))
+    let first = index.anchors.first()?;
+    (Some(first.0) == listed.levels.first_frame()).then_some(([first.1, index.last?], index.domain))
 }
 
 impl Listed {
@@ -534,15 +535,17 @@ fn seek(
         wanted.extend(around(frame / chunk));
         return;
     }
-    let (mut lo, mut hi) = (frames.start / chunk, last);
-    if !index.anchors.is_empty() {
-        // Nothing is recorded before the first anchor, so nothing is fetched to show it.
-        if index.anchors.first().is_some_and(|first| at < first.1) {
+    let first_raw = raw[0][0];
+    let (mut lo, mut hi) = (first_raw / chunk, last);
+    let next = index.anchors.partition_point(|a| a.1 <= at);
+    if let Some(upper) = index.anchors.get(next) {
+        if upper.0 <= first_raw {
             return;
         }
-        let anchor = index.anchors.partition_point(|a| a.1 <= at).saturating_sub(1);
-        lo = index.anchors[anchor].0 / chunk;
-        hi = index.anchors.get(anchor + 1).map_or(last, |a| (a.0 - 1) / chunk).min(last);
+        hi = ((upper.0 - 1) / chunk).min(last);
+    }
+    if let Some(anchor) = next.checked_sub(1) {
+        lo = lo.max(index.anchors[anchor].0 / chunk).min(last);
         let ends = Some(index.anchors[anchor].1).zip(index.anchors.get(anchor + 1).map(|a| a.1).or(index.last));
         if let Some((a, b)) = ends.filter(|(a, b)| lo < hi && a < b) {
             let within = ((at - a) / (b - a)).clamp(0.0, 1.0) * (hi - lo + 1) as f64;
@@ -640,6 +643,53 @@ impl Pieces<Span> for At<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tail_handoff_seeks_the_archived_prefix_after_an_append_and_reopen() {
+        let first = 8_u64.pow(7);
+        let grid = crate::Data::new("d");
+        grid.apply(crate::Table::new("t", crate::Ids::count(1))).unwrap();
+        let mut recording = crate::Recording::new(grid.snapshot(), Some(8), 1 << 20).unwrap();
+        let tail = crate::FrameRun::raw(first, [first as f64], [5.]);
+        recording.append(1, Patch::new().frames("t", "v", tail)).unwrap();
+        recording.append(2, Patch::new().append("t", [first as f64 + 1.], [("v", vec![6.])])).unwrap();
+        let manifest = recording.manifest("base.latk", "{field}/{level}/{index}.latk");
+        let manifest = Manifest::from_bytes(manifest.as_bytes()).unwrap().unwrap();
+        let field = &manifest.fields[0];
+        assert_eq!(field.index.anchors[0].0, first);
+        assert_eq!(field.index.domain, None);
+        assert!(recorded_bounds(field).is_none());
+        // Resolve cold probes against an archive whose timestamps equal frame numbers.
+        let mut samples = Samples::over(field.frames.clone());
+        for _ in 0..32 {
+            let mut wanted = Vec::new();
+            seek(&field.frames, Some(&samples), 19.5, 8, &field.levels, &field.index, &mut wanted);
+            for key in wanted {
+                let run = field.run(key);
+                if samples.contains_run(&run) {
+                    continue;
+                }
+                let width = bucket_frames(run.level);
+                let mut times = Vec::new();
+                for entry in run.entries.clone() {
+                    times.push((entry * width) as f64);
+                    if run.level > 0 {
+                        times.push(((entry + 1) * width - 1) as f64);
+                    }
+                }
+                let buckets = if run.level == 0 {
+                    vec![]
+                } else {
+                    vec![crate::BucketInfo { signature: [0; 32], mixed: vec![] }; run.len()]
+                };
+                samples.insert(&run, &times, &vec![1.; times.len()], 1, &buckets).unwrap();
+            }
+            if held_at(&field.frames, &samples, 19.5) == Some(19) {
+                return;
+            }
+        }
+        panic!("the archived raw tile did not land");
+    }
 
     #[test]
     fn a_lagged_read_of_the_latest_seeks_from_the_fields_last_coordinate() {

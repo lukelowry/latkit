@@ -13,7 +13,7 @@ use std::ops::Range;
 use super::name::Name;
 #[cfg(test)]
 use super::patch::Patch;
-use super::samples::{NO_EXTENT, Run, Samples, bucket_frames, widen};
+use super::samples::{NO_EXTENT, Run, Samples, bucket_frames, merged_ranges, widen};
 use super::snapshot::Snapshot;
 use super::table::Field;
 use crate::{Error, Result};
@@ -81,6 +81,11 @@ impl Levels {
                     start < end && start >= frames.start.div_ceil(width) && end <= frames.end / width
                 }) && ranges.windows(2).all(|w| w[0][1] < w[1][0])
             })
+    }
+
+    /// The first frame represented by any published entry, including a coarse-only field.
+    pub(crate) fn first_frame(&self) -> Option<u64> {
+        self.0.iter().enumerate().filter_map(|(k, ranges)| Some(ranges.first()?[0] * bucket_frames(k as u32))).min()
     }
 
     pub(crate) fn within(&self, level: u32, entries: Range<u64>) -> impl ExactSizeIterator<Item = Range<u64>> + '_ {
@@ -165,7 +170,9 @@ impl FieldIndex {
             self.anchors.push(Anchor(frame, samples.at(frame)?));
         }
         self.last = Some(samples.at(end - 1)?);
-        self.include(samples, &Run { level: 0, entries: first..end });
+        if self.anchors.first().is_some_and(|a| a.0 == 0) {
+            self.include(samples, &Run { level: 0, entries: first..end });
+        }
         Some(())
     }
 
@@ -177,7 +184,13 @@ impl FieldIndex {
     }
 
     pub(super) fn build(samples: &Samples, chunk: u32, runs: &[Run]) -> Self {
-        if samples.start() == 0
+        Self::from_runs(samples, chunk, runs, 0)
+    }
+
+    /// Frames before `unindexed_prefix` exist in storage but lack trustworthy index data.
+    fn from_runs(samples: &Samples, chunk: u32, runs: &[Run], unindexed_prefix: u64) -> Self {
+        if unindexed_prefix == 0
+            && samples.start() == 0
             && (samples.end() == 0 || runs.first().is_some_and(|r| r.level == 0 && r.entries == (0..samples.end())))
         {
             let mut index = Self::empty();
@@ -194,6 +207,9 @@ impl FieldIndex {
         for run in runs {
             let span = bucket_frames(run.level);
             let frames = run.frames();
+            if frames.start < unindexed_prefix {
+                continue;
+            }
             for slot in frames.start / step..frames.end.div_ceil(step) {
                 let entry = run.entries.start.max((slot * step).div_ceil(span));
                 if entry >= run.entries.end || entry * span / step != slot {
@@ -207,10 +223,21 @@ impl FieldIndex {
             }
             let last = samples.coordinate(run.level, run.entries.end - 1, 1).expect("held entry");
             index.last = Some(index.last.map_or(last, |prior| prior.max(last)));
-            index.include(samples, run);
+            if unindexed_prefix == 0 {
+                index.include(samples, run);
+            }
         }
         index.anchors.extend(slots.into_iter().flatten());
         index
+    }
+
+    /// A handoff supplies the end of a contiguous recording. Earlier entries may exist
+    /// only in storage. Index the contiguous suffix the supplied levels actually cover.
+    pub(super) fn handoff(samples: &Samples, chunk: u32, runs: &[Run]) -> Self {
+        let covered = merged_ranges(runs.iter().map(Run::frames).collect());
+        let end = samples.end();
+        let start = covered.last().filter(|r| r.end == end).map_or(end, |r| r.start);
+        Self::from_runs(samples, chunk, runs, start)
     }
 
     pub(super) fn valid(&self, frames: &Range<u64>, chunk: u32) -> bool {

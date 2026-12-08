@@ -148,6 +148,19 @@ pub(crate) fn join(runs: &mut Vec<Run>, run: Run) {
     }
 }
 
+/// The union of occupied frame ranges from different levels, in increasing order.
+pub(super) fn merged_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges.dedup_by(|next, prior| {
+        if next.start > prior.end {
+            return false;
+        }
+        prior.end = prior.end.max(next.end);
+        true
+    });
+    ranges
+}
+
 /// A list shared between versions. Indices are absolute: a version reads items `start..end`, so
 /// forgetting the oldest items never renumbers the rest.
 ///
@@ -762,24 +775,22 @@ fn cap<T: Copy>(log: &mut Log<Page<T>>, end: u64) {
     }
 }
 
-/// Removes the pages of `log` whose entries all lie within `entries`.
+/// Removes exactly these entries, sharing the surviving ends of boundary pages.
 fn take_out<T: Copy>(log: &mut Log<Page<T>>, entries: &Range<u64>) {
-    let (from, to) = log.read(|pages| {
-        let from = pages.partition_point(|p| p.begin() < entries.start);
-        (from, from + pages[from..].iter().take_while(|p| p.end() <= entries.end).count())
+    if first_range(log, entries.clone()).is_none() {
+        return;
+    }
+    log.edit(|pages| {
+        let from = pages.partition_point(|p| p.begin() <= entries.start).saturating_sub(1);
+        let end = pages.partition_point(|p| p.begin() < entries.end);
+        let left = &pages[from];
+        let left_end = pages.get(from + 1).map_or(left.end(), |p| left.end().min(p.begin())).min(entries.start);
+        let prefix = (left.begin() < left_end).then(|| left.slice(left.begin()..left_end));
+        let right = &pages[end - 1];
+        let right_end = pages.get(end).map_or(right.end(), |p| right.end().min(p.begin()));
+        let suffix = (entries.end < right_end).then(|| right.slice(entries.end..right_end));
+        pages.splice(from..end, prefix.into_iter().chain(suffix));
     });
-    if to > from {
-        log.edit(|pages| drop(pages.drain(from..to)));
-    }
-}
-
-/// Drops the entries of `log` from entry `at` on.
-fn cut<T: Copy>(log: &mut Log<Page<T>>, at: u64) {
-    let (keep, len) = log.read(|pages| (pages.partition_point(|p| p.begin() < at), pages.len()));
-    if keep < len {
-        log.edit(|pages| pages.truncate(keep));
-    }
-    cap(log, at);
 }
 
 /// Forgets the pages of `log` whose entries all lie before entry `index`.
@@ -1806,7 +1817,7 @@ impl Samples {
         Ok(())
     }
 
-    /// Removes the pages whose entries all lie within `run`, as when a time tile span is no longer
+    /// Removes the entries within `run`, as when a time tile span is no longer
     /// needed. The entries left hold what they held, so the lineage stays: whoever inserts the
     /// entries again with values that may differ takes a new one first (see [`branch`](Samples::branch)).
     pub(crate) fn remove(&mut self, run: &Run) {
@@ -1823,31 +1834,57 @@ impl Samples {
         self.keep(logs);
     }
 
-    /// Drops `run`'s level from its first entry on when `run` covers that level's last entry, so
-    /// the run can write those entries again, as when a level's last bucket fills.
-    pub(crate) fn truncate(&mut self, run: &Run) {
-        let visible = self.visible(run.level);
-        let Some(log) = self.axes.get(run.level as usize) else { return };
-        let held =
-            |entries: Range<u64>| first_held(log, entries.start.max(visible.start)..entries.end.min(visible.end));
-        if held(run.entries.clone()).is_none() || held(run.entries.end..u64::MAX).is_some() {
-            return;
+    /// Writes a patch run. Replacing a suffix changes every intersecting ancestor and
+    /// the partial buckets an append was filling. Rebuild only the affected subtree.
+    pub(super) fn write_run(
+        &mut self,
+        run: &Run,
+        at: &[f64],
+        values: &[f32],
+        rows: usize,
+        buckets: &[BucketInfo],
+    ) -> Result<()> {
+        let level = run.level;
+        if Run::checked(level, run.entries.clone()).is_none() {
+            return Err(Error::invalid("invalid sampled run range or level"));
         }
-        let mut logs = self.logs_at(0, run.level);
-        cut(&mut logs.axes[run.level as usize], run.entries.start);
-        for block in &mut logs.blocks {
-            for side in 0..sides(run.level) {
-                cut(&mut block[slot(run.level, side)], run.entries.start);
+        let visible = self.visible(level);
+        let replaced = self.axes.get(level as usize).is_some_and(|log| {
+            let first = run.entries.start.max(visible.start);
+            first_held(log, first..run.entries.end.min(visible.end)).is_some()
+                && first_held(log, run.entries.end..visible.end).is_none()
+        });
+        let top = self.levels();
+        if replaced {
+            self.remove(&Run { level, entries: run.entries.start..u64::MAX });
+            self.branch();
+            self.filling = Arc::default();
+        }
+        self.insert(run, at, values, rows, buckets)?;
+        if replaced {
+            let frames = run.frames();
+            for parent in level + 1..=top {
+                let width = bucket_frames(parent);
+                let entries = frames.start / width..frames.end.div_ceil(width);
+                self.remove(&Run { level: parent, entries: entries.clone() });
+                self.derive_within(parent, entries)?;
             }
         }
-        self.keep(logs);
-        self.lineage = new_lineage();
+        Ok(())
     }
 
     /// Writes each missing bucket of `level` whose eight entries one level below are all present.
     /// Decoding uses it to rebuild the buckets the binary format omits.
     pub(crate) fn derive(&mut self, level: u32) -> Result<()> {
-        let below: Vec<Run> = self.runs().into_iter().filter(|r| r.level + 1 == level).collect();
+        self.derive_within(level, self.visible(level))
+    }
+
+    fn derive_within(&mut self, level: u32, entries: Range<u64>) -> Result<()> {
+        let children = entries.start.saturating_mul(8)..entries.end.saturating_mul(8);
+        let mut below = Vec::new();
+        for (_, entries) in self.axis_pages(level - 1, children) {
+            join(&mut below, Run { level: level - 1, entries });
+        }
         for run in below {
             let buckets = run.entries.start.div_ceil(8)..run.entries.end / 8;
             for missing in self.missing(level, buckets) {
@@ -2399,18 +2436,7 @@ impl Samples {
                 ranges.push((entries.start * span).max(frames.start)..(entries.end * span).min(frames.end));
             }
         }
-        ranges.sort_unstable_by_key(|r| r.start);
-        let mut out: Vec<Range<u64>> = Vec::new();
-        for r in ranges {
-            if let Some(last) = out.last_mut()
-                && last.end >= r.start
-            {
-                last.end = last.end.max(r.end);
-            } else {
-                out.push(r);
-            }
-        }
-        out
+        merged_ranges(ranges)
     }
 
     /// The coordinate pages of `level` containing any of `entries` that this version reads, each
@@ -2656,6 +2682,50 @@ fn read_bucket(logs: &Logs, level: u32, children: &Range<u64>) -> Vec<Summary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_frames_rebuilds_intersecting_buckets_and_unfinished_appends() {
+        let times: Vec<_> = (0..128).map(f64::from).collect();
+        let mut corrected = Samples::default();
+        let mut values = vec![1_f32; 66];
+        values[63..].fill(9999.);
+        corrected.append(&times[..66], &Values::from(values), 1).unwrap();
+        let original = corrected.clone();
+        let mut at = times[63..66].to_vec();
+        at[0] -= 0.5;
+        corrected.write_run(&Run { level: 0, entries: 63..66 }, &at, &[1., f32::NAN, 1.], 1, &[]).unwrap();
+        corrected.append(&times[66..], &Values::from(vec![1.; 62]), 1).unwrap();
+
+        let mut expected = Samples::default();
+        let mut times = times;
+        times[63] = at[0];
+        let mut values = vec![1.; 128];
+        values[64] = f32::NAN;
+        expected.append(&times, &Values::from(values), 1).unwrap();
+        for run in expected.runs().iter().filter(|r| r.level > 0) {
+            assert_eq!(
+                corrected.span_bytes("t", "v", 1, std::slice::from_ref(run)),
+                expected.span_bytes("t", "v", 1, std::slice::from_ref(run))
+            );
+        }
+        assert_eq!(original.at(63), Some(63.));
+        assert_eq!(original.entry(0, 2, 1, 0), Some(9999.));
+    }
+
+    #[test]
+    fn a_sparse_replacement_invalidates_only_its_ancestor() {
+        let mut samples = Samples::default();
+        let coarse = Run { level: 1, entries: 0..3 };
+        let infos = vec![BucketInfo { signature: [7; 32], mixed: vec![] }; 3];
+        samples.insert(&coarse, &[0., 7., 8., 15., 16., 23.], &[1., 2., 3., 4., 5., 6.], 1, &infos).unwrap();
+        let raw = Run { level: 0, entries: 10..11 };
+        samples.write_run(&raw, &[10.], &[2.], 1, &[]).unwrap();
+        samples.write_run(&raw, &[10.], &[9.], 1, &[]).unwrap();
+        assert_eq!(samples.entry(0, 1, 1, 0), Some(4.));
+        assert_eq!(samples.entry(0, 1, 1, 1), None);
+        assert_eq!(samples.entry(0, 1, 1, 2), Some(6.));
+        assert_eq!(samples.value(0, 10), Some(9.));
+    }
 
     #[cfg(feature = "gpu")]
     #[test]

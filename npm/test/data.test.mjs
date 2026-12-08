@@ -52,6 +52,18 @@ async function framesFrom(writer, patch) {
   }
 }
 
+test('replacing the final frame gives the same envelope before and after serialization', async (t) => {
+  const data = new Data('history').replace('t', [1]);
+  t.after(() => data.destroy());
+  data.append('t', [0, 1, 2, 3, 4, 5, 6, 7], { x: [1, 1, 1, 1, 1, 1, 1, 9999] });
+  data.frames('t', 'x', { kind: 'frames', first: 7, at: [7], values: [1] });
+  const restored = await Data.read(data.toBytes());
+  t.after(() => restored.destroy());
+  const request = { table: 't', field: 'x', range: [0, 7], spans: 1 };
+  assert.deepEqual([...data.envelope(request).greatest], [1]);
+  assert.deepEqual(restored.envelope(request), data.envelope(request));
+});
+
 test('fields join a recording as they are appended, and a listener that adds one takes its head', async (t) => {
   const files = new Map();
   const write = async (path, bytes) => {
