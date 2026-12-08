@@ -60,9 +60,9 @@ impl Drew {
         Some(Row { data: mark.data.clone(), table: mark.table.clone(), id })
     }
 
-    /// Decodes the same eight-word hit record for a pick, hover, or keyboard step.
+    /// Decodes the same hit record for a pick, hover, or keyboard step.
     pub(super) fn hit(&self, i: usize, entry: &[u32; wgsl::HIT_WORDS as usize]) -> Option<Hit> {
-        let [held, distance, part, x, y, depth, value, offset] = *entry;
+        let [held, distance, part, x, y, depth, value, offset, t, across, ..] = *entry;
         let row = self.row(i, held)?;
         let point = [x, y].map(f32::from_bits);
         let depth = f32::from_bits(depth);
@@ -72,8 +72,8 @@ impl Drew {
             index: i,
             point,
             position: self.projected.position(self.projected.unproject(point.map(f64::from), f64::from(depth))),
-            distance: distance as f32 / 64.0,
-            sample: self.sample(i, part, offset, f32::from_bits(value)),
+            distance: (distance as f32 / 64.0 - wgsl::PROBE_INSIDE).max(0.0),
+            sample: self.sample(i, part, offset, f32::from_bits(t), [value, across].map(f32::from_bits)),
         })
     }
 
@@ -82,8 +82,10 @@ impl Drew {
         self.marks.get(i).is_some_and(|m| m.selects)
     }
 
-    /// Resolves the entry the GPU drew to its absolute frame and coordinate.
-    fn sample(&self, i: usize, point: u32, offset: u32, value: f32) -> Option<Sample> {
+    /// Resolves a hit on mark `i`'s trace `t` of the way along a segment whose nearer end is point
+    /// `point`, its value given by its entry `offset`, to the frame there and the axis coordinate
+    /// at the hit. `value` and `across` are what the line draws at the hit, up the plot and across.
+    fn sample(&self, i: usize, point: u32, offset: u32, t: f32, [value, across]: [f32; 2]) -> Option<Sample> {
         if !value.is_finite() {
             return None;
         }
@@ -93,9 +95,17 @@ impl Drew {
         let index = entries.start.checked_add(u64::from(offset)).filter(|i| entries.contains(i))?;
         let table = &mark.holding.as_ref()?.table;
         let crate::data::Field::Sampled(samples, _) = table.field_named(field)? else { return None };
-        // A bucket shows its middle frame.
+        // The segment runs from its first point to the next.
+        let first = point.checked_sub(u32::from(t > 0.5))?;
+        let at = |point| plan.coordinate(point, |level, entry| samples.drawn_at(level, entry));
+        let at = match (at(first), at(first + 1)) {
+            (Some(a), Some(b)) => a + (b - a) * f64::from(t),
+            (a, b) => a.or(b)?,
+        };
+        // A bucket stands for its middle frame.
         let span = crate::data::bucket_frames(level);
-        Some(Sample { frame: index * span + span / 2, at: samples.drawn_at(level, index)?, value: f64::from(value) })
+        let across = across.is_finite().then_some(f64::from(across));
+        Some(Sample { frame: index * span + span / 2, at, value: f64::from(value), across })
     }
 }
 

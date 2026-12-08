@@ -263,6 +263,7 @@ fn comets_and_named_categories_match_builders() {
 #[cfg(feature = "gpu")]
 #[test]
 fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
+    use crate::expr::linear::Terms;
     use crate::{Data, Ids, Patch, Table, when};
     let all = ["home", "joined"].map(|name| {
         let data = Data::new(name);
@@ -285,15 +286,28 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
     };
     let program = draw(color);
     assert_eq!(program.extents.len(), 2);
-    let history = program.extents.iter().find(|h| Some(h.constant as usize) == program.legend_domain).unwrap();
+    let history = program.extents.iter().find(|h| Some(h.constant as usize) == program.color_domain).unwrap();
     assert_eq!(program.columns[history.column as usize].from, Some(("joined".into(), "T".into())));
     let fitted = draw(field("x").colormap(Colormap::VIRIDIS).domain_all().into());
-    assert_eq!(fitted.legend_fit(), Some(0));
+    assert_eq!(fitted.color_fit(), Some(0));
+    let scaled = draw((field("x") * 2.0).colormap(Colormap::VIRIDIS).domain_all().into());
+    assert_eq!(scaled.color_fit(), Some(0), "a field without frames fits the values shown, which are all of them");
+    let own = draw((field("v") * field("x") + 1.0).colormap(Colormap::VIRIDIS).domain_all().into());
+    let terms = Terms::Rows(std::sync::Arc::new([field("x"), 1.0.into()]));
+    assert!(matches!(&own.extents[..], [e] if e.terms == terms), "each row's own scale");
+    let joined = field("v").from_table("joined", "T");
+    for input in [field("v") * joined.clone(), joined.clone() * joined - field("v")] {
+        let scene = Scene::new(Plane::default())
+            .draw(Vertices::of("home", "T").color(input.colormap(Colormap::VIRIDIS).domain_all()));
+        let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+        assert_eq!(compiled.failures.len(), 1, "{:?}", compiled.failures);
+    }
 }
 
 #[cfg(feature = "gpu")]
 #[test]
 fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_or_the_coordinate() {
+    use crate::expr::linear::Terms;
     use crate::{Data, Ids, Patch, Table, coordinate};
     let data = Data::new("d");
     let table = Table::new("T", Ids::count(1)).field("x", vec![2.]);
@@ -316,6 +330,10 @@ fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_
     assert!(sampled.is_some() && failures.is_empty(), "each row's own scale: {failures:?}");
     let (sampled, _, failures) = draw((field("w") * field("x")).colormap(Colormap::VIRIDIS).into());
     assert!(sampled.is_none() && failures.is_empty(), "a fitted row-dependent scale colors whole rows: {failures:?}");
+    let all = (field("w") * field("x")).colormap(Colormap::VIRIDIS).domain_all();
+    let (sampled, extents, failures) = draw(all.into());
+    assert!(sampled.is_some() && failures.is_empty(), "every value at each row's own scale: {failures:?}");
+    assert!(matches!(&extents[0].terms, Terms::Rows(terms) if terms[0] == field("x")));
     let categories = Colormap::new(ColormapKind::Categorical, [Color::WHITE, Color::BLACK]).unwrap();
     let (sampled, _, failures) = draw(field("w").colormap(categories).into());
     assert!(sampled.is_none() && failures.is_empty(), "categories color each row as shown");
@@ -328,7 +346,7 @@ fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_
     let domain = extents.iter().find(|e| e.constant == sampled.domain).expect("a domain the view fills");
     assert!(failures.is_empty(), "{failures:?}");
     assert!(sampled.coordinates && domain.coordinates && domain.drawn, "over the coordinates drawn");
-    assert_eq!(domain.terms, [1.0, -10.0]);
+    assert_eq!(domain.terms, Terms::Same([1.0, -10.0]));
     let (_, extents, _) = draw(coordinate().colormap(Colormap::VIRIDIS).domain_all().into());
     assert!(extents.iter().all(|e| e.coordinates && !e.drawn), "over every coordinate the field holds");
 }

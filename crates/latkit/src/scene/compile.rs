@@ -32,8 +32,8 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
     let Some(data) = all.iter().find(|d| *d.name() == style.data) else { return Ok(None) };
     let Some(table) = data.table(&style.table) else { return Ok(None) };
     let fields = Schema { data: data.name(), table, all };
-    let legend = style.legend.as_ref().and(style.color.as_ref()).and_then(crate::Expr::colormap_of);
-    let mut compiler = Compiler::new(&fields, legend.map(|(_, mapping)| mapping));
+    let color = style.color.as_ref().and_then(crate::Expr::colormap_of);
+    let mut compiler = Compiler::new(&fields, color.map(|(_, mapping)| mapping));
     let mut drawing = mark.compile(&mut compiler, context)?;
     // A row starts at an RGBA texel. Labels and marker inputs keep their
     // existing offsets; only trailing padding changes. Geometry then reads whole

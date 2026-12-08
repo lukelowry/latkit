@@ -11,7 +11,8 @@ use super::mark::{
     Context, Drawing, GEOMETRY, MarkKind, Stroke, StrokeWords, Style, extra_word, mark, stroke_methods, style_methods,
 };
 use crate::expr::compile::{Compiler, Sampled, Store};
-use crate::expr::{Binary, Colormap, ColormapKind, Curve, Domain, Mapping, Node, State, Unary, node};
+use crate::expr::linear::{Linear, Read, Terms, linear, number, read};
+use crate::expr::{Colormap, ColormapKind, Curve, Domain, Mapping, Node};
 use crate::gpu::shaders as wgsl;
 use crate::{Error, Expr, Kind, Name, Result, Space};
 
@@ -42,9 +43,9 @@ Lines("lines") + stroke {
     /// each row's samples in the order they were recorded, where both have frames at matching
     /// timestamps. Required on a plot, and allowed only there. A field with no frames yet draws
     /// nothing until its first frame arrives. A continuous colormap can color each sample. A
-    /// separate color field needs individual frames at matching timestamps, otherwise the line
-    /// takes the theme's missing color. A fitted domain with a per-row gain or offset colors each
-    /// row at the playhead.
+    /// separate color field needs frames at matching timestamps, and the line takes the theme's
+    /// missing color where they differ or a pixel column draws buckets of frames rather than
+    /// frames. A fitted domain with a per-row gain or offset colors each row at the playhead.
     trace: Option<Trace> as "string | ExprInput | [string | ExprInput, string | ExprInput]",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
@@ -162,7 +163,7 @@ impl Lines {
                     Read::Coordinate => (drawing.trace, true),
                 };
                 scaled(c, &mut drawing, "color", [wgsl::VALUE_COLOR_SCALE, wgsl::VALUE_COLOR_OFFSET], &terms)?;
-                let terms = number(&terms[0]).zip(number(&terms[1])).map(<[f64; 2]>::from);
+                let terms = Terms::of(&terms);
                 let compiled = c.sampled("color", mapped, color, Sampled { column, coordinates, terms })?;
                 let curve = mapped.0.curve;
                 drawing.sampled = compiled.map(|[op, domain]| SampledColor { column, coordinates, op, domain, curve });
@@ -265,7 +266,7 @@ fn sampled_color(color: &Expr) -> Option<((&Mapping, &Colormap), Linear)> {
     }
     let linear = linear(&mapping.input)?;
     // A fitted domain with row-dependent terms needs the ordinary reduction across rows.
-    if !matches!(mapping.domain, Domain::Fixed(_)) && linear.1.iter().any(|term| number(term).is_none()) {
+    if mapping.domain == Domain::Fit && linear.1.iter().any(|term| number(term).is_none()) {
         return None;
     }
     Some(((mapping, colormap), linear))
@@ -368,17 +369,6 @@ pub struct Trace {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Traced(Option<(Name, [Expr; 2])>);
 
-/// What a line on a plot reads at each of its samples: a sampled field of its table, or the
-/// sample's axis coordinate.
-#[derive(Clone, PartialEq, Debug)]
-enum Read {
-    Field(Name),
-    Coordinate,
-}
-
-/// What an expression reads at each sample, and the scale and offset it reads it at.
-type Linear = (Read, [Expr; 2]);
-
 impl Trace {
     /// What each row draws on each side of the plot: across it, where that is not the axis
     /// coordinate, then up it.
@@ -447,100 +437,6 @@ impl<X: Into<Expr>, Y: Into<Expr>> From<(X, Y)> for Trace {
     fn from((x, y): (X, Y)) -> Trace {
         let x = x.into();
         Trace { x: (read(&x) != Some(Read::Coordinate)).then(|| Traced::of(&x)), y: Traced::of(&y.into()) }
-    }
-}
-
-/// What `expr` reads at each sample, where it is a field of the mark's own table or the axis
-/// coordinate.
-fn read(expr: &Expr) -> Option<Read> {
-    match &*expr.0 {
-        Node::State(State::Coordinate) => Some(Read::Coordinate),
-        _ => expr.field_name().cloned().map(Read::Field),
-    }
-}
-
-/// `expr` as what it reads at each sample (see [`read`]) times a value plus a value: what it reads,
-/// and the scale and offset, each a number where the expression gives one. Where both sides of an
-/// operation read something, it is the first. `None` for any other expression.
-fn linear(expr: &Expr) -> Option<Linear> {
-    if let Some(base) = read(expr) {
-        return Some((base, [1.0.into(), 0.0.into()]));
-    }
-    match &*expr.0 {
-        Node::Unary(Unary::Neg, a) => linear(a).map(|(base, terms)| (base, terms.map(negated))),
-        Node::Binary(op, a, b) => {
-            // The side that reads, and the other as a value.
-            let ((base, [scale, offset]), value, first) =
-                linear(a).map(|trace| (trace, b, true)).or_else(|| linear(b).map(|trace| (trace, a, false)))?;
-            if value.any(&|e| read(e).as_ref() == Some(&base)) {
-                return None;
-            }
-            let value = constant(value).map_or_else(|| value.clone(), Expr::from);
-            let terms = match (op, first) {
-                (Binary::Add, _) => [scale, fold(Binary::Add, offset, value)],
-                (Binary::Sub, true) => [scale, fold(Binary::Sub, offset, value)],
-                (Binary::Sub, false) => [negated(scale), fold(Binary::Sub, value, offset)],
-                (Binary::Mul | Binary::Div, _) if *op == Binary::Mul || (first && number(&value) != Some(0.0)) => {
-                    // The scale retains a missing multiplier or divisor, even if the scale is
-                    // zero. A zero offset therefore needs no second row expression.
-                    let scale = fold(*op, scale, value.clone());
-                    let offset = if number(&offset) == Some(0.0) { offset } else { fold(*op, offset, value) };
-                    [scale, offset]
-                }
-                _ => return None,
-            };
-            Some((base, terms))
-        }
-        _ => None,
-    }
-}
-
-/// `expr`, when it is a number.
-fn number(expr: &Expr) -> Option<f64> {
-    match &*expr.0 {
-        Node::Number(n) => Some(*n),
-        _ => None,
-    }
-}
-
-/// `expr` as a number, when it is arithmetic on numbers alone.
-fn constant(expr: &Expr) -> Option<f64> {
-    match &*expr.0 {
-        Node::Number(n) => Some(*n),
-        Node::Unary(Unary::Neg, a) => constant(a).map(|n| -n),
-        Node::Binary(op, a, b) => arithmetic(*op, constant(a)?, constant(b)?),
-        _ => None,
-    }
-}
-
-/// `a` `op` `b`, for the arithmetic a trace takes.
-fn arithmetic(op: Binary, a: f64, b: f64) -> Option<f64> {
-    match op {
-        Binary::Add => Some(a + b),
-        Binary::Sub => Some(a - b),
-        Binary::Mul => Some(a * b),
-        Binary::Div => Some(a / b),
-        _ => None,
-    }
-}
-
-/// `a` `op` `b` as a trace's scale or offset: a number where both are, and the other side where
-/// one changes nothing.
-fn fold(op: Binary, a: Expr, b: Expr) -> Expr {
-    match (op, number(&a), number(&b)) {
-        (_, Some(x), Some(y)) if let Some(folded) = arithmetic(op, x, y) => folded.into(),
-        (Binary::Add, Some(0.0), _) | (Binary::Mul, Some(1.0), _) => b,
-        (Binary::Add | Binary::Sub, _, Some(0.0)) | (Binary::Mul | Binary::Div, _, Some(1.0)) => a,
-        (Binary::Sub, Some(0.0), _) => -b,
-        _ => node(Node::Binary(op, a, b)),
-    }
-}
-
-/// `-term`, as a number where `term` is one.
-fn negated(term: Expr) -> Expr {
-    match number(&term) {
-        Some(n) => (-n).into(),
-        None => -term,
     }
 }
 

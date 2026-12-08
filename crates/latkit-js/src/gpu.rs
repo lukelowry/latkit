@@ -151,4 +151,4 @@ fn telling(view: latkit::View, tell: js_sys::Function) -> View {
 
 /// A frame or playhead listener. Freeing it stops it.
 #[wasm_bindgen]
-pub struct Listener(#[allow(dead_code, reason = "kept until freed")] pub(crate) latkit::web::Listener);
+pub struct Listener(#[expect(dead_code, reason = "kept until freed")] pub(crate) latkit::web::Listener);

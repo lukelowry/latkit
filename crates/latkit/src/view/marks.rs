@@ -128,11 +128,11 @@ pub(crate) struct Shown {
     pub(crate) freeze_block: u32,
     pub(crate) ease_block: u32,
     /// The program's code and constants, with colormap layers, text codes, and the domains spanning
-    /// sampled fields' values filled in. `histories` holds the field version each domain over a
-    /// field's history was filled from.
+    /// sampled fields' values filled in. `histories` holds the versions of the fields each domain
+    /// over a field's history was filled from.
     pub(crate) code: Vec<[u32; 4]>,
     pub(crate) constants: Vec<u32>,
-    pub(crate) histories: Vec<(u32, Version)>,
+    pub(crate) histories: Vec<(u32, Vec<Version>)>,
     /// The end table of each endpoint reference: where the vertex rows it references are held.
     pub(crate) ends: Vec<End>,
     /// The mark's region of the program buffer, `[start, capacity]` in words. `offsets` locates its
@@ -197,6 +197,9 @@ pub(crate) struct Shown {
     pub(crate) lit: super::focus::Lit,
     /// The slate a trace on a plot draws its rows on (see `view/slate.rs`).
     pub(crate) slate: Option<Box<super::slate::Slate>>,
+    /// For a line of `[x, y]`, how far its rows spread over each bucket, which chooses the buckets
+    /// it draws whole (see `view/quiet.rs`).
+    pub(crate) quiet: super::quiet::Quiet,
     /// Why its options, or the whole mark when it is not compiled, do not fit the data, kept until
     /// the data fits again. `told` holds those the view last reported.
     pub(crate) failures: Vec<Error>,
@@ -268,6 +271,7 @@ impl Shown {
             shape: super::lists::Shape::default(),
             lit: super::focus::Lit::default(),
             slate: None,
+            quiet: super::quiet::Quiet::default(),
             failures: Vec::new(),
             told: Vec::new(),
             twin: false,

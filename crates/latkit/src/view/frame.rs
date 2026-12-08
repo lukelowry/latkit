@@ -21,6 +21,7 @@ use super::{Camera, Event, Frame, View, uniforms};
 use crate::data::Keyed;
 use crate::derive::order::Order;
 use crate::expr::compile::{Deps, Extent, Reads};
+use crate::expr::linear::{Terms, applied};
 use crate::gpu::Inner;
 use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
@@ -311,6 +312,11 @@ impl View {
         if area != self.told_area {
             self.told_area = area;
             self.events.tell(Event::Area(area));
+        }
+        let domains = self.domains();
+        if domains != self.told_domains {
+            self.events.tell(Event::Domains(domains.clone()));
+            self.told_domains = domains;
         }
         let waiting = self.under_way();
         if waiting != self.waiting {
@@ -667,13 +673,14 @@ impl View {
     /// segments, which join nothing beyond them, then paint nothing on the plot, so a range that
     /// slides shows every segment as it drew when it came into view (see `view/slate.rs`).
     ///
-    /// Lines of `[x, y]` draw each frame there is, up to the coordinate shown on a plot that draws
-    /// nothing ahead. No pixel column holds their frames, so only the budget coarsens them.
+    /// Lines of `[x, y]` draw the frames there are, up to the coordinate shown on a plot that draws
+    /// nothing ahead. No pixel column holds their frames: each line's own runs set how it draws
+    /// them (see [`quiet_runs`]).
     fn trace_window(&self) -> Window {
         let most = self.trace_entries;
         if self.scene.traces_x() {
             let ahead = matches!(&self.scene.space, crate::Space::Plot(plot) if plot.ahead) || !self.at.is_finite();
-            let frames = Frames::Until(if ahead { f64::INFINITY } else { self.at });
+            let frames = Frames::Until(if ahead { f64::INFINITY } else { self.at }, None);
             return Window { frames, columns: u32::MAX, most, steps: 0 };
         }
         let area = self.edges();
@@ -690,6 +697,14 @@ impl View {
         Window { frames, columns, most, steps: 0 }
     }
 
+    /// A device pixel's size in plot units across and up, or nothing off a plot.
+    fn plot_pixel(&self) -> [f64; 2] {
+        let Camera::Plot { x, y: Some(y), .. } = self.drawn_camera() else { return [0.0; 2] };
+        let [left, top, right, bottom] = self.edges();
+        let ratio = f64::from(self.pixel_ratio);
+        [(x[1] - x[0]).abs() / ((right - left) * ratio), (y[1] - y[0]).abs() / ((bottom - top) * ratio)]
+    }
+
     /// What marks read of sampled fields, for time tiles to fetch: the plot window, its pixel
     /// columns, and the most entries a trace holds, the coordinate shown, and each field a mark's
     /// program reads, how its marks use it, and how far behind the coordinate they sample it. A
@@ -700,7 +715,7 @@ impl View {
         // Tiles load the frames over a plot's range, and otherwise every frame.
         let across = match frames {
             Frames::Across(across) => Some(across),
-            Frames::All | Frames::Until(_) => None,
+            Frames::All | Frames::Until(..) => None,
         };
         let (mut fields, mut lags) = (Vec::new(), Vec::new());
         let incoming = self.incoming.iter().flat_map(|incoming| self.incoming_marks(incoming));
@@ -744,6 +759,7 @@ impl View {
     fn sync(&mut self, inner: &mut Inner) {
         let at = self.at;
         let window = self.trace_window();
+        let pixel = self.plot_pixel();
         // Each paged table's order, by dataset.
         let mut orders: Keyed<Name, Vec<(Name, Order)>> = Keyed::default();
         for ((data, table), drawn) in &self.drawings {
@@ -758,7 +774,15 @@ impl View {
             source.paged = self.derived.paged(&style.data, &style.table);
             let drawing = self.drawings.get(&(style.data.clone(), style.table.clone())).and_then(Drawn::latest);
             let rows = drawing.map_or(Rows::Own, |drawing| Rows::Held(drawing));
-            let window = Window { steps: compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER), ..window };
+            let steps = compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER);
+            let frames = match &window.frames {
+                Frames::Until(until, _) => {
+                    let quiet = quiet_runs(&mut shown.quiet, &shown.mark, source.table, *until, pixel, window.most);
+                    Frames::Until(*until, quiet)
+                }
+                frames => frames.clone(),
+            };
+            let window = Window { frames, steps, ..window.clone() };
             let orders = orders.get(&style.data).map_or(&[][..], Vec::as_slice);
             let inputs = Inputs {
                 all: &self.snapshots,
@@ -966,7 +990,8 @@ impl View {
             for domain in &program.extents {
                 let column = &program.columns[domain.column as usize];
                 let table = || source.table_of(column, &self.snapshots).map(|(_, table)| table);
-                if let Some(extent) = spanned(domain, &shown.tables, table, &column.name, &mut shown.histories) {
+                let seen = &mut shown.histories;
+                if let Some(extent) = spanned(domain, &shown.tables, table, &self.snapshots, &column.name, seen) {
                     let at = domain.constant as usize;
                     shown.constants[at + 1..at + 3].copy_from_slice(&domain.ends(extent).map(f32::to_bits));
                 }
@@ -993,42 +1018,72 @@ impl View {
     }
 }
 
-/// The least and greatest value that sampled field `field` of `table` holds, in any row and frame,
-/// for the domain at `constant`, when its field changed since `seen` recorded it. Read from the
-/// coarsest levels of detail, so it costs a few reads per row.
-fn history(
+/// The runs a line of `[x, y]` drawn by `mark` from `table` draws up to coordinate `at`: the
+/// buckets whose rows each lie within a device pixel, `pixel` in plot units across and up, and the
+/// coarsest `most` allows elsewhere (see `view/quiet.rs`). `None`, so it draws each frame, for any
+/// other mark, or a line whose rows draw at their own scales. A pixel is rounded down to a power of
+/// two, so zooming within one keeps the runs.
+fn quiet_runs(
+    quiet: &mut super::quiet::Quiet,
+    mark: &crate::Mark,
     table: &crate::data::Table,
-    field: &str,
-    constant: u32,
-    seen: &mut Vec<(u32, crate::data::Version)>,
-) -> Option<[f32; 2]> {
-    let Some(crate::data::Field::Sampled(samples, version)) = table.field_named(field) else { return None };
-    let version = *version;
-    if seen.contains(&(constant, version)) {
-        return None;
-    }
-    seen.retain(|(c, _)| *c != constant);
-    seen.push((constant, version));
-    table.history_extent(field, samples)
+    at: f64,
+    pixel: [f64; 2],
+    most: u64,
+) -> Option<std::sync::Arc<[crate::data::Run]>> {
+    let crate::Mark::Lines(lines) = mark else { return None };
+    let trace = lines.trace.as_ref()?;
+    let sides = [trace.x.as_ref()?, &trace.y];
+    let sampled = |name: &str| match table.field_named(name)? {
+        crate::data::Field::Sampled(samples, _) => Some(samples),
+        _ => None,
+    };
+    let fields = [sampled(sides[0].field()?)?, sampled(sides[1].field()?)?];
+    let scales = [sides[0].scale()?[0], sides[1].scale()?[0]];
+    let within = std::array::from_fn(|i| {
+        let within = pixel[i] / scales[i].abs();
+        match within {
+            w if w.is_nan() || w <= 0.0 => 0.0,
+            w if w.is_infinite() => f32::INFINITY,
+            w => w.log2().floor().exp2() as f32,
+        }
+    });
+    let frames = fields[1].start()..fields[1].through(at);
+    let floor = crate::data::detail(frames.end.saturating_sub(frames.start), u32::MAX, most);
+    Some(quiet.runs(fields, frames, within, floor).into())
 }
 
-/// The least and greatest of what `domain` spans: the values or axis coordinates its traced column
-/// draws, from `tables`, or all that sampled field `field` of `table` holds (see [`history`]).
+/// The least and greatest of what `domain` spans, at the scale and offset its input reads them: the
+/// values or axis coordinates its traced column draws, from `tables`, or all that sampled field
+/// `field` of `table` holds, when a field it reads changed since `seen` recorded them. Each row
+/// reads its own scale and offset where they are not numbers. A history is read from the coarsest
+/// levels of detail, so it costs a few reads per row.
 fn spanned<'t>(
     domain: &Extent,
     tables: &Tables,
     table: impl FnOnce() -> Option<&'t crate::data::Table>,
+    all: &[crate::data::Snapshot],
     field: &str,
-    seen: &mut Vec<(u32, crate::data::Version)>,
+    seen: &mut Vec<(u32, Vec<crate::data::Version>)>,
 ) -> Option<[f64; 2]> {
-    let widened = |extent: [f32; 2]| extent.map(f64::from);
-    match (domain.drawn, domain.coordinates) {
-        (true, true) => tables.coordinates(domain.column),
-        (true, false) => tables.values(domain.column).filter(|[least, greatest]| least <= greatest).map(widened),
-        (false, true) => match table()?.field_named(field)? {
-            crate::data::Field::Sampled(samples, _) => samples.span(),
-            _ => None,
-        },
-        (false, false) => history(table()?, field, domain.constant, seen).map(widened),
+    if domain.drawn {
+        let Terms::Same(terms) = domain.terms else { return None };
+        let drawn = match domain.coordinates {
+            true => tables.coordinates(domain.column),
+            false => tables.values(domain.column).filter(|[least, greatest]| least <= greatest).map(|e| e.map(f64::from)),
+        };
+        return drawn.map(|extent| applied(extent, terms));
     }
+    let table = table()?;
+    let mut versions = vec![table.field_named(field)?.version()];
+    if let Terms::Rows(terms) = &domain.terms {
+        let mut read = |f: &crate::expr::FieldRef| versions.extend(table.field_named(&f.name).map(|f| f.version()));
+        terms.iter().for_each(|term| term.for_each_field(&mut read));
+    }
+    if seen.iter().any(|(c, v)| *c == domain.constant && *v == versions) {
+        return None;
+    }
+    seen.retain(|(c, _)| *c != domain.constant);
+    seen.push((domain.constant, versions));
+    crate::expr::cpu::Rows::new(table, all).history(field, domain.coordinates, &domain.terms)
 }

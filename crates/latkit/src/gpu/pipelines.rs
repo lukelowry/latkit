@@ -885,7 +885,7 @@ impl Pipelines {
 
     /// Shares pretranslated stages across targets and depth modes.
     #[cfg(target_arch = "wasm32")]
-    #[allow(unsafe_code, reason = "wgpu passes shader modules through unchecked")]
+    #[expect(unsafe_code, reason = "wgpu passes shader modules through unchecked")]
     fn program(&mut self, device: &wgpu::Device, variant: Variant, appended: Option<&Arc<str>>) -> Program {
         let specialized = variant.specialized();
         let mut stage = |entry: &'static str| {

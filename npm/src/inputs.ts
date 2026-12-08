@@ -379,8 +379,9 @@ export interface ColormapNode {
    */
   value: ExprInput;
   /**
-   * The values mapped to the colormap's ends, or `all` for every value a field holds, in every frame
-   * of a sampled field. Defaults to the extent of the values shown. A categorical map ignores it.
+   * The values mapped to the colormap's ends, or `all` for every value the input takes, in every
+   * frame of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+   * extent of the values shown. A categorical map ignores it.
    */
   domain?: [low: number, high: number] | 'all';
   /**
@@ -1012,8 +1013,10 @@ export type Layout =
 /**
  * A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows a
  * ticked bar of the colormap across its domain, a cell for each category, or a swatch beside each
- * name in the colormap's `categories`. The mark's `color` must map through a colormap with a fixed
- * domain or named categories. In a conditional, `otherwise` is searched before the cases.
+ * name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar spans
+ * a fixed domain, every value with `'all'`, or the values the view fits, where they read only the
+ * mark's data and not the clock, camera, pointer, or selection. In a conditional, `otherwise` is
+ * searched before the cases.
  *
  * On the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.
  */
@@ -1081,8 +1084,9 @@ export interface Lines extends MarkOptions, StrokeOptions {
    * row's samples in the order they were recorded, where both have frames at matching timestamps.
    * Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
    * first frame arrives. A continuous colormap can color each sample. A separate color field needs
-   * individual frames at matching timestamps, otherwise the line takes the theme's missing color. A
-   * fitted domain with a per-row gain or offset colors each row at the playhead.
+   * frames at matching timestamps, and the line takes the theme's missing color where they differ or
+   * a pixel column draws buckets of frames rather than frames. A fitted domain with a per-row gain
+   * or offset colors each row at the playhead.
    */
   trace?: string | ExprInput | [string | ExprInput, string | ExprInput];
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
@@ -1445,8 +1449,9 @@ export interface ScaleNode {
   /** The value mapped. */
   value: ExprInput;
   /**
-   * The values mapped to the range's ends, or `all` for every value a field holds, in every frame of
-   * a sampled field. Defaults to the extent of the values shown.
+   * The values mapped to the range's ends, or `all` for every value the input takes, in every frame
+   * of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+   * extent of the values shown.
    */
   domain?: [low: number, high: number] | 'all';
   /**

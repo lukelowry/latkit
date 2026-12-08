@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use super::linear::{Read, Terms, applied, linear, union};
 use super::{Binary, Domain, Expr, FieldRef, Node, Unary};
 use crate::Kind;
 use crate::data::Name;
@@ -215,7 +216,8 @@ impl<'a> Rows<'a> {
     }
 
     /// The extent of `input` over every row, as a fitted domain computes it, or with `history`,
-    /// of a sampled field over every frame too. `[0, 1]` when it has no value.
+    /// of a sampled field, times a value plus a value, over every frame too. `[0, 1]` when it has
+    /// no value.
     fn fit(&self, input: &Expr, history: bool) -> [f64; 2] {
         let key = (Arc::as_ptr(&input.0), history);
         if let Some(&extent) = self.fitted.borrow().get(&key) {
@@ -227,11 +229,39 @@ impl<'a> Rows<'a> {
             && let Some(Field::Sampled(samples, _)) = table.field_named(&f.name)
         {
             table.history_extent(&f.name, samples).unwrap_or([0., 1.]).map(f64::from)
+        } else if history
+            && let Some((Read::Field(name), terms)) = linear(input)
+            && let Some(extent) = self.history(&name, false, &Terms::of(&terms))
+        {
+            extent
         } else {
             self.row_extent(input)
         };
         self.fitted.borrow_mut().insert(key, extent);
         extent
+    }
+
+    /// The least and greatest of each value sampled field `field` holds in any row and frame, or
+    /// with `coordinates`, each axis coordinate it holds, at the scale and offset `terms` gives,
+    /// which each row reads where they are not numbers. `None` where the field holds no value.
+    pub(crate) fn history(&self, field: &str, coordinates: bool, terms: &Terms) -> Option<[f64; 2]> {
+        let Some(Field::Sampled(samples, _)) = self.table.field_named(field) else { return None };
+        let every = || match coordinates {
+            true => samples.span(),
+            false => self.table.history_extent(field, samples).map(|extent| extent.map(f64::from)),
+        };
+        match terms {
+            Terms::Same(terms) => Some(applied(every()?, *terms)),
+            Terms::Rows(terms) => {
+                let row = |row| Some([self.number(&terms[0], row)?, self.number(&terms[1], row)?]);
+                if coordinates {
+                    let span = samples.span()?;
+                    (0..self.table.len()).filter_map(|r| Some(applied(span, row(r)?))).reduce(union)
+                } else {
+                    self.table.row_history(field, samples, row)
+                }
+            }
+        }
     }
 
     /// The extent of `input` over every row. `[0, 1]` when no row has a value.
@@ -315,6 +345,21 @@ mod tests {
         let rows = Rows::new(all[0].table("T").unwrap(), &all).at(Some(0.25)).joined_at(&|_| 0.75);
         let difference = field("w").from_table("other", "T") - field("w");
         assert_eq!(rows.number(&difference, 0), Some(5.));
+    }
+
+    #[test]
+    fn a_domain_over_all_values_spans_each_rows_history_at_its_own_scale() {
+        let data = crate::Data::new("d");
+        let table = Table::new("T", Ids::count(2)).field("k", vec![1.0, -10.0]);
+        // Row 0 runs over 0 to 2, so 5 to 7, and row 1 over 1 to 3, so -25 to -5.
+        let frames = [("v", [0., 1., 2., 3.])];
+        data.apply(crate::Patch::new().set(table).append("T", [0., 1.], frames)).unwrap();
+        let all = [data.snapshot()];
+        let rows = Rows::new(all[0].table("T").unwrap(), &all);
+        assert_eq!(rows.history("v", false, &Terms::of(&[field("k"), 5.0.into()])), Some([-25.0, 7.0]));
+        let scaled: Expr = (field("v") * field("k") + 5.0).scale(0.0..=1.0).domain_all().into();
+        assert_eq!(rows.number(&scaled, 0), Some(1.0), "row 0 shows 2, so 7, the greatest");
+        assert_eq!(rows.history("v", true, &Terms::of(&[field("k"), 0.0.into()])), Some([-10.0, 1.0]));
     }
 
     #[test]

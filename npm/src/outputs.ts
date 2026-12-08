@@ -125,14 +125,25 @@ export type Phase =
      * and `patch` put the row back where the drag started.
      */ 'cancel';
 
-/** A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value. */
+/**
+ * Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+ * coordinate and values the line draws at the hit itself.
+ */
 export interface Sample {
-  /** The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1. */
+  /**
+   * The frame nearest the hit, numbered from the first ever recorded, or where the line draws
+   * buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
+   */
   frame: Id;
-  /** The axis coordinate. */
+  /**
+   * The axis coordinate at the hit, between those of the samples on either side. Where a line of
+   * `[x, y]` crosses itself, each branch gives its own.
+   */
   at: number;
-  /** The value as the line draws it, at the trace's scale. */
+  /** The value the line draws up the plot at the hit, at the trace's scale. */
   value: number;
+  /** For a line of `[x, y]`, the value it draws across the plot at the hit. */
+  across?: number;
 }
 
 /** Counters describing a view's frames. */
@@ -326,6 +337,10 @@ export type ViewEvent =
      * Where marks draw changed: `view.area`, `[x, y, width, height]` in CSS pixels. The view's size,
      * its insets, or its guides changed it.
      */ { type: 'area'; detail: [number, number, number, number] }
+  | /** The domain a mark's color maps through changed: `view.domains`, one per mark. */ {
+      type: 'domains';
+      detail: ([number, number] | null)[];
+    }
   | /** The work the last frame waited on changed: `view.waiting`. Empty once frames are complete. */ {
       type: 'waiting';
       detail: Waiting;

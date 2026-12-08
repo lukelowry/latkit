@@ -7,7 +7,7 @@ use super::{
     raster::{At, Draw, Raster, Render, Scan, Shared},
     reduce::Maximum,
     retired::Retired,
-    shaders::{Shader, WordStep},
+    shaders::{HIT_WORDS, PROBE_LOCATE_X, PROBE_WORDS, Shader, WordStep},
     words::{LAYER_WORDS, Words},
 };
 
@@ -51,9 +51,9 @@ impl Probing {
     pub(crate) fn begin(&mut self, raster: &mut Raster<'_>, marks: u32) {
         let marks = marks.max(1);
         self.winners.ensure(raster.device, u64::from(marks) * 4);
-        self.details.ensure(raster.device, u64::from(marks) * 8);
+        self.details.ensure(raster.device, u64::from(marks * HIT_WORDS));
         raster.fill(&self.first, At::new(&self.winners, 0), marks * 4, 0);
-        raster.fill(&self.first, At::new(&self.details, 0), marks * 8, 0);
+        raster.fill(&self.first, At::new(&self.details, 0), marks * HIT_WORDS, 0);
     }
 
     /// Finds the instance of mark `mark` nearest the probe among its first `count`, or with a
@@ -67,7 +67,7 @@ impl Probing {
         reach: [u32; 2],
     ) {
         self.first.ensure(raster.device, u64::from(count.max(1)) * 4);
-        self.packed.ensure(raster.device, 8);
+        self.packed.ensure(raster.device, u64::from(HIT_WORDS));
         geometry(
             raster,
             input,
@@ -85,9 +85,9 @@ impl Probing {
             [&self.winners, &self.details],
             &self.packed,
             WordStep { source: mark * 4, other: 1, reach, ..WordStep::of(count) },
-            8,
+            HIT_WORDS,
         );
-        self.packed.copy_to(raster.encoder, 0, &self.details, mark * 8, 8);
+        self.packed.copy_to(raster.encoder, 0, &self.details, mark * HIT_WORDS, HIT_WORDS);
     }
 
     pub(crate) fn finish(&mut self, raster: &mut Raster<'_>, input: &ProbeInputs<'_>, marks: u32) {
@@ -99,7 +99,7 @@ impl Probing {
             [&self.winner, &self.details],
             input.output,
             WordStep::of(marks),
-            12,
+            PROBE_WORDS,
         );
     }
 
@@ -110,7 +110,7 @@ impl Probing {
             input.variant.entry("probe"),
             [&self.winner, &self.details],
             input.output,
-            WordStep { destination: 8, other: 4, ..WordStep::of(1) },
+            WordStep { destination: PROBE_LOCATE_X, other: 4, ..WordStep::of(1) },
             4,
         );
     }
@@ -129,7 +129,7 @@ impl Probing {
         self.first.ensure(raster.device, u64::from(count.max(1)) * 4);
         self.counts.ensure(raster.device, u64::from(count.next_multiple_of(4).max(4)));
         self.prefix.ensure(raster.device, u64::from((count + 1).next_multiple_of(4)));
-        self.packed.ensure(raster.device, u64::from(4 + room * 8));
+        self.packed.ensure(raster.device, u64::from(4 + room * HIT_WORDS));
         geometry(
             raster,
             input,
@@ -148,9 +148,9 @@ impl Probing {
             [&self.prefix, &self.details],
             &self.packed,
             WordStep { other: 3, value: room, reach, ..WordStep::of(count) },
-            4 + room * 8,
+            4 + room * HIT_WORDS,
         );
-        self.packed.copy_to(raster.encoder, 0, input.output, destination, 4 + room * 8);
+        self.packed.copy_to(raster.encoder, 0, input.output, destination, 4 + room * HIT_WORDS);
     }
 
     pub(crate) fn boxed(

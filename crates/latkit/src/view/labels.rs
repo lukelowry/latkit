@@ -529,7 +529,7 @@ impl View {
 
 impl View {
     /// Draws every labeled mark's labels. `glyphs` is the pass bind group of the glyph shader.
-    #[allow(clippy::too_many_arguments, reason = "the main pass's draw state")]
+    #[expect(clippy::too_many_arguments, reason = "the main pass's draw state")]
     pub(super) fn draw_labels(
         &self,
         pass: &mut wgpu::RenderPass<'_>,

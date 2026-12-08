@@ -205,7 +205,7 @@ fn lab(l: f32, a: f32, b: f32) -> [f32; 3] {
 }
 
 /// CSS named colors, sorted by name.
-#[allow(clippy::unreadable_literal)]
+#[expect(clippy::unreadable_literal, reason = "colors in the six hex digits CSS writes them in")]
 static NAMED: &[(&str, u32)] = &[
     ("aliceblue", 0xf0f8ff),
     ("antiquewhite", 0xfaebd7),

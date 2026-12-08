@@ -1140,6 +1140,11 @@ impl Samples {
         self.axes.iter().rposition(|log| log.read(|pages| !pages.is_empty())).unwrap_or(0) as u32
     }
 
+    /// The row blocks it stores values for, each of [`PAGE_ROWS`] rows.
+    pub(crate) fn blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
     fn logs_at(&self, blocks: usize, level: u32) -> Logs {
         let levels = (level as usize + 1).max(self.axes.len());
         let slots = 1 + 2 * levels.saturating_sub(1);

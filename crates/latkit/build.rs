@@ -41,5 +41,5 @@ mod glsl;
 mod colormaps;
 
 #[path = "src/expr/ramp.rs"]
-#[allow(dead_code, reason = "the build bakes only the catalog's texels")]
+#[expect(dead_code, reason = "the build bakes only the catalog's texels")]
 mod ramp;

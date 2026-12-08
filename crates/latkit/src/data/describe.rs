@@ -7,6 +7,7 @@ use super::name::Name;
 use super::snapshot::Snapshot;
 use super::table::{Field, Table};
 use super::values::Kind;
+use crate::expr::linear::{applied, union};
 use crate::{Error, Result};
 
 /// The largest envelope allowed, as rows times spans. `least` and `greatest` each hold this many
@@ -151,6 +152,26 @@ impl Table {
         let least = envelope.least.into_iter().filter(|v| v.is_finite()).reduce(f32::min)?;
         let most = envelope.greatest.into_iter().filter(|v| v.is_finite()).reduce(f32::max)?;
         Some([least, most])
+    }
+
+    /// The least and greatest of each value sampled field `field` holds in any row and frame, times
+    /// the row's scale plus its offset, which `terms` gives, or `None` to leave the row out. Read
+    /// from the coarsest levels of detail. A field of time tiles records only its least and
+    /// greatest value over every row, which each row spans.
+    pub(crate) fn row_history(
+        &self,
+        field: &str,
+        samples: &super::Samples,
+        terms: impl Fn(usize) -> Option<[f64; 2]>,
+    ) -> Option<[f64; 2]> {
+        #[cfg(feature = "gpu")]
+        if let Some((_, domain)) = samples.recorded {
+            let every = domain?.map(f64::from);
+            return (0..self.len()).filter_map(|row| Some(applied(every, terms(row)?))).reduce(union);
+        }
+        let envelope = self.envelope(field, samples.span()?, 1, None).ok()?;
+        let own = |row: usize| Some([envelope.least[row], envelope.greatest[row]]).filter(|e| e[0] <= e[1]);
+        (0..self.len()).filter_map(|row| Some(applied(own(row)?.map(f64::from), terms(row)?))).reduce(union)
     }
 
     /// Each row's least and greatest value of sampled field `field` over `spans` equal spans of the
