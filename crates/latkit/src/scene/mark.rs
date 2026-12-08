@@ -603,6 +603,12 @@ impl Mark {
         !matches!(self, Mark::Vertices(vertices) if vertices.marker == super::Marker::None)
     }
 
+    /// Whether it is a line whose color its pipelines map at each sample (see
+    /// [`Lines::maps_samples`]).
+    pub(crate) fn maps_samples(&self) -> bool {
+        matches!(self, Mark::Lines(lines) if lines.maps_samples())
+    }
+
     /// Whether it is a line that traces one field across a plot and another up it, `[x, y]`.
     pub(crate) fn traces_x(&self) -> bool {
         matches!(self, Mark::Lines(lines) if lines.trace.as_ref().is_some_and(|trace| trace.x.is_some()))

@@ -11,4 +11,5 @@ start([
   { id: 'bunny', title: 'Soft body', load: () => import('./pages/bunny/index.js') },
   { id: 'orbits', title: 'Orbits', load: () => import('./pages/orbits.js') },
   { id: 'telemetry', title: 'Telemetry', load: () => import('./pages/telemetry.js') },
+  { id: 'chaos', title: 'Chaos', load: () => import('./pages/chaos.js') },
 ]);
