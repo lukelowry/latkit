@@ -74,7 +74,7 @@ fn probe(@builtin(position) p: vec4f) -> @location(0) vec4u {
         }
         var sample = vec2u(MISSING, 0u);
         if PATH == PATH_TRACE {
-            sample = trace_entry(trace_cursor(r.row), r.segment, mark.trace_head).zw;
+            sample = trace_entry(trace_cursor(r.row), r.segment).zw;
         }
         return vec4u(bitcast<u32>(r.point.y), bitcast<u32>(r.depth), sample);
     }

@@ -22,6 +22,7 @@ impl Deps {
     pub(crate) const FOCUS: Deps = Deps(16);
     pub(crate) const DOMAIN: Deps = Deps(32);
     pub(crate) const CAMERA: Deps = Deps(64);
+    pub(crate) const COORDINATE: Deps = Deps(128);
 
     pub(crate) fn intersects(self, other: Deps) -> bool {
         self.0 & other.0 != 0
@@ -165,28 +166,47 @@ pub(crate) struct Program {
     /// Each row's ends, in order. The end pass writes the GPU row holding end `i` into kind word
     /// `i`.
     pub(crate) ends: Vec<EndUse>,
-    /// Each domain over a sampled field's history. The view fills in its ends.
-    pub(crate) histories: Vec<History>,
+    /// Each domain spanning a sampled field's values or axis coordinates. The view fills in its
+    /// ends.
+    pub(crate) extents: Vec<Extent>,
+    /// The constant that holds the axis coordinate shown, which the view fills in.
+    pub(crate) coordinate: Option<u32>,
     /// Bit mask of the state words stored in position units.
     pub(crate) units: u32,
 }
 
-/// A domain over a sampled field's history: the constant its record starts at, the field's column,
-/// and the curve its ends lie on. The ends are those of the least and greatest values the field
-/// holds.
+/// A domain spanning a sampled field's values, or with `coordinates`, its samples' axis
+/// coordinates: the constant its record starts at, the field's column, the scale and offset its
+/// mapping's input reads them at, and the curve its ends lie on. It spans all the field holds, or
+/// with `drawn`, what the field's trace draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct History {
+pub(crate) struct Extent {
     pub(crate) constant: u32,
     pub(crate) column: u32,
+    pub(crate) coordinates: bool,
+    pub(crate) terms: [f64; 2],
     pub(crate) curve: Curve,
+    pub(crate) drawn: bool,
 }
 
-impl History {
-    /// The record's ends for a field that holds values from `least` to `greatest`.
-    pub(crate) fn ends(&self, [least, greatest]: [f32; 2]) -> [f32; 2] {
-        let curved = [least, greatest].map(|v| self.curve.apply(f64::from(v)));
+impl Extent {
+    /// The record's ends for what the domain spans running from `least` to `greatest`.
+    pub(crate) fn ends(&self, [least, greatest]: [f64; 2]) -> [f32; 2] {
+        let [scale, offset] = self.terms;
+        let [a, b] = [least, greatest].map(|v| v * scale + offset);
+        let curved = [a.min(b), a.max(b)].map(|v| self.curve.apply(v));
         self.curve.ends(curved).map(|v| v as f32)
     }
+}
+
+/// What a line on a plot colors each sample by: the values of the field of traced column `column`,
+/// or with `coordinates`, its samples' axis coordinates, and the scale and offset its mapping reads
+/// them at, where every row reads them at the same ones.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sampled {
+    pub(crate) column: u32,
+    pub(crate) coordinates: bool,
+    pub(crate) terms: Option<[f64; 2]>,
 }
 
 /// The inputs of a channel or a fitted domain: kinds of input, and which of the program's columns.
@@ -438,6 +458,7 @@ impl<'a> Compiler<'a> {
             Node::State(State::Pointer) => Some("the pointer"),
             Node::State(State::Elapsed) => Some("time"),
             Node::State(State::Zoom) => Some("the zoom"),
+            Node::State(State::Coordinate) => Some("the coordinate"),
             Node::Field(f) if self.kind_of(f) == Some(Kind::Sampled) => Some("a sampled field"),
             _ => expr.children().find_map(|child| self.unstructural(child)),
         }
@@ -507,8 +528,36 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
+    /// Compiles `mapping` through `colormap` into channel `name`, stored by `store`, for a line on
+    /// a plot that colors each sample by `sampled`. A fitted domain spans what the field's trace
+    /// draws, and one over all values all the field holds: the view fills in either. The row's
+    /// own color maps a missing value, and reads nothing that moves. Returns the colormap op and
+    /// where the domain record starts, or `None` when the mapping does not fit the data, as
+    /// [`channel`](Compiler::channel) stores it.
+    pub(crate) fn sampled(
+        &mut self,
+        name: &str,
+        (mapping, colormap): (&Mapping, &Colormap),
+        store: Store,
+        sampled: Sampled,
+    ) -> Result<Option<[u32; 2]>> {
+        let compiled = self.option(|c| {
+            let start = c.begin();
+            c.colormap(mapping, colormap, Some(sampled)).map_err(|e| e.at(name))?;
+            let (op, _) = *c.program.colormaps.last().expect("compiled");
+            c.store_op(store)?;
+            c.close(name, start);
+            Ok([op, c.program.code[op as usize][2]])
+        });
+        if compiled.is_none() {
+            self.stored(name, &store.unset(), store)?;
+        }
+        Ok(compiled)
+    }
+
     /// The column of sampled field `name` read at every frame in view: the one a line on a plot
-    /// traces over the axis, or fills to. Errors if `name` is not a sampled field.
+    /// traces over the axis, fills to, or colors each sample by. Errors if `name` is not a sampled
+    /// field.
     pub(crate) fn traced(&mut self, name: &str) -> Result<u32> {
         if self.fields.kind(None, name) != Some(Kind::Sampled) {
             return Err(invalid("not a sampled field").at(name));
@@ -677,6 +726,7 @@ impl<'a> Compiler<'a> {
             Node::State(State::Pointer) => self.state(wgsl::OP_POINTER, Deps::POINTER, Ty::Number),
             Node::State(State::Elapsed) => self.state(wgsl::OP_ELAPSED, Deps::TIME, Ty::Number),
             Node::State(State::Zoom) => self.state(wgsl::OP_ZOOM, Deps::CAMERA, Ty::Number),
+            Node::State(State::Coordinate) => self.shown_coordinate(),
             Node::Unary(op, a) => {
                 let ty = match (op, self.emit(a)?) {
                     (Unary::Not, Ty::Bool) => Ty::Bool,
@@ -742,18 +792,19 @@ impl<'a> Compiler<'a> {
                 Ok(Ty::Bool)
             }
             Node::Scale(mapping, range) => {
-                let d = self.mapped(mapping)?;
+                let d = self.mapped(mapping, None)?;
                 let r = self.program.constants.len() as u32;
                 self.program.constants.extend([(range[0] as f32).to_bits(), (range[1] as f32).to_bits()]);
                 self.op(wgsl::OP_SCALE, d, r, 0, 1, 1)?;
                 Ok(Ty::Number)
             }
-            Node::Colormap(mapping, colormap) => self.colormap(mapping, colormap),
+            Node::Colormap(mapping, colormap) => self.colormap(mapping, colormap, None),
         }
     }
 
-    /// Emits `mapping`'s input mapped through `colormap`.
-    fn colormap(&mut self, mapping: &Mapping, colormap: &Colormap) -> Result<Ty> {
+    /// Emits `mapping`'s input mapped through `colormap`, for a line on a plot that colors each
+    /// sample by `sampled`.
+    fn colormap(&mut self, mapping: &Mapping, colormap: &Colormap, sampled: Option<Sampled>) -> Result<Ty> {
         // A map with values bins rows by which of them each equals.
         let input = mapping.input.binned(colormap.category_values()).unwrap_or_else(|| mapping.input.clone());
         // A categorical map bins values by their integer part, so it has nothing to fit and no
@@ -767,7 +818,7 @@ impl<'a> Compiler<'a> {
         } else {
             Mapping { input, ..*mapping }
         };
-        let domain = self.mapped(&mapped)?;
+        let domain = self.mapped(&mapped, sampled)?;
         if self.legend.is_some_and(|selected| std::ptr::eq(selected, mapping)) {
             self.program.legend_domain = Some(domain as usize);
         }
@@ -886,39 +937,57 @@ impl<'a> Compiler<'a> {
 
     /// Emits `mapping`'s input on its curve, adds its domain record to the constants, and returns
     /// the record's index. The record's ends lie on the curve too, so a mapping with a center or an
-    /// exponent runs the same scale and colormap ops as one without.
-    fn mapped(&mut self, mapping: &Mapping) -> Result<u32> {
+    /// exponent runs the same scale and colormap ops as one without. Where a line on a plot colors
+    /// each sample by `sampled`, each sample gives its own input, and the row's is missing.
+    fn mapped(&mut self, mapping: &Mapping, sampled: Option<Sampled>) -> Result<u32> {
         let exponent = mapping.curve.exponent;
         if !(exponent > 0.0 && exponent.is_finite()) {
             return Err(invalid("an exponent is a number above 0").at("exponent"));
         }
         let curved = mapping.curved();
-        self.expect(&curved, Ty::Number)?;
-        self.domain(mapping, &curved)
+        if sampled.is_some() {
+            self.push(wgsl::OP_MISSING, 0, Ty::Number)?;
+        } else {
+            self.expect(&curved, Ty::Number)?;
+        }
+        self.domain(mapping, &curved, sampled)
     }
 
     /// Adds `mapping`'s domain record to the constants and returns its index. A fitted domain also
     /// compiles a reduction of `curved`, the mapping's input on its curve. A domain over a sampled
     /// field's history leaves its ends to the view, and over any other field fits the values
-    /// shown, which are all of them.
-    fn domain(&mut self, mapping: &Mapping, curved: &Expr) -> Result<u32> {
+    /// shown, which are all of them. Where a line on a plot colors each sample by `sampled`, the
+    /// view fills in a fitted domain too, from what the field's trace draws.
+    fn domain(&mut self, mapping: &Mapping, curved: &Expr, sampled: Option<Sampled>) -> Result<u32> {
         let at = self.program.constants.len() as u32;
-        let history = match (mapping.domain, &*mapping.input.0) {
-            (Domain::All, Node::Field(f)) => (self.kind_of(f) == Some(Kind::Sampled)).then_some(f),
-            (Domain::All, _) => return Err(invalid("a domain over all values needs a field")),
-            _ => None,
+        let spanned = match (mapping.domain, sampled, &*mapping.input.0) {
+            (Domain::Fixed(_), ..) => None,
+            (_, Some(Sampled { terms: None, .. }), _) => {
+                return Err(invalid("a domain over each sample's color needs the same scale and offset in every row"));
+            }
+            (_, Some(Sampled { column, coordinates, terms: Some(terms) }), _) => Some((column, coordinates, terms)),
+            (Domain::All, None, Node::Field(f)) if self.kind_of(f) == Some(Kind::Sampled) => {
+                Some((self.field_column(f, Words::Values, true), false, [1.0, 0.0]))
+            }
+            (Domain::All, None, Node::Field(_)) | (Domain::Fit, None, _) => None,
+            (Domain::All, None, _) => return Err(invalid("a domain over all values needs a field")),
         };
-        match (mapping.domain, history) {
+        match (mapping.domain, spanned) {
             (Domain::Fixed(ends), _) => {
                 let [a, b] = ends.map(|v| (mapping.curve.apply(v) as f32).to_bits());
                 self.program.constants.extend([0, a, b, 0]);
             }
-            (Domain::All, Some(f)) => {
-                let column = self.field_column(f, Words::Values, true);
+            (domain, Some((column, coordinates, terms))) => {
+                // A row's color from the field's history reads its column, so it evaluates again as
+                // the ends change. Each sample's color reads the ends where it draws.
+                if sampled.is_none() {
+                    self.columns_read |= Reads::column(column as usize);
+                }
                 self.program.constants.extend([0, 0, 1.0_f32.to_bits(), 0]);
-                self.program.histories.push(History { constant: at, column, curve: mapping.curve });
+                let (curve, drawn) = (mapping.curve, domain == Domain::Fit);
+                self.program.extents.push(Extent { constant: at, column, coordinates, terms, curve, drawn });
             }
-            (Domain::Fit | Domain::All, _) => {
+            (Domain::Fit | Domain::All, None) => {
                 if self.reducing {
                     return Err(invalid("nested fitted domains are not supported; give the inner one a domain"));
                 }
@@ -946,6 +1015,18 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(at)
+    }
+
+    /// Pushes the axis coordinate shown, from a constant the view fills in, which no other value
+    /// shares.
+    fn shown_coordinate(&mut self) -> Result<Ty> {
+        self.deps |= Deps::COORDINATE;
+        let constants = &mut self.program.constants;
+        let i = *self.program.coordinate.get_or_insert_with(|| {
+            constants.push(wgsl::MISSING);
+            constants.len() as u32 - 1
+        });
+        self.push(wgsl::OP_CONST, i, Ty::Number)
     }
 
     fn state(&mut self, code: u32, deps: Deps, ty: Ty) -> Result<Ty> {

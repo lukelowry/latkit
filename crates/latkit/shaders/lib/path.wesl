@@ -22,7 +22,7 @@ import package::lib::bind::{frame, eye, mark, focused};
 import package::lib::state::{row_at, edge_at, line_at, end_vertex, same_vertex, size_range, Vertex, Edge};
 import package::lib::project::{world, clip_of, plot_clip, shows, to_screen, geographic, PROJECTION};
 import package::lib::read::{missing_bits, bits_value, points_of, point_bits, Points};
-import package::lib::trace::{trace_sample, trace_pair, trace_cursor, trace_read, projected_sample};
+import package::lib::trace::{trace_sample, trace_pair, trace_cursor, trace_entry, projected_sample};
 import package::lib::focus::{faded, growth};
 import package::lib::mark::{px, px_per_length};
 import package::lib::points::vertex_half;
@@ -149,6 +149,8 @@ struct Joints {
 // segment it draws or runs beside, as a segment list measures it (see `screen_length`), and
 // `visible` the drawn part as fractions of that cut segment. A fan (`fan`, see `SegmentPoints`)
 // keeps the ends of the segment it fans from, and stands for one end of it (see `fit_segment`).
+// For a trace, `entries` holds which of the entries each end's point reads gave it its value (see
+// `trace_entry`).
 struct OnScreen {
     ends: PathEnds,
     a: vec2f,
@@ -162,6 +164,7 @@ struct OnScreen {
     joints: Joints,
     fan: u32,
     stops: vec2<bool>,
+    entries: vec2u,
 }
 
 // Segment `instance` as the mark numbers them. Rows have a fixed number of segments, or the mark's
@@ -845,7 +848,8 @@ fn trace_screen(s: Segment) -> OnScreen {
     var after = vec3f(0.0);
     for (var i = 0u; i < n; i++) {
         let k = head + i;
-        let bits = projected_sample(trace_read(base, k));
+        let sample = trace_entry(base, k);
+        let bits = projected_sample(sample.xyz);
         let valid = !missing_bits(bits.w);
         let clip = vec4f(bitcast<vec2f>(bits.xy), eye.clip_from_world[3].zw);
         let at = to_screen(clip);
@@ -854,8 +858,8 @@ fn trace_screen(s: Segment) -> OnScreen {
         p.shown = valid;
         switch skip + i {
             case 0u: { before = nearby; }
-            case 1u: { out.a = at; out.ca = clip; out.ends.a = p; }
-            case 2u: { out.b = at; out.cb = clip; out.ends.b = p; }
+            case 1u: { out.a = at; out.ca = clip; out.ends.a = p; out.entries.x = sample.w; }
+            case 2u: { out.b = at; out.cb = clip; out.ends.b = p; out.entries.y = sample.w; }
             default: { after = nearby; }
         }
     }
@@ -1124,11 +1128,11 @@ fn ends_part(s: Segment) -> bool {
 // the theme's flow unit.
 fn stroke_style(row: u32) -> Style {
     // A fixed path kind also fixes its row type, except geometry paths shared by lines and nets.
-    if PATH == PATH_TRACE { return line_style(row); }
+    if PATH == PATH_TRACE { return line_style(row, false); }
     if has_end_vertices() { return edge_style(row); }
     if PATH == PATH_POLES { return edge_style(row); }
     if mark.kind == MARK_EDGES { return edge_style(row); }
-    return line_style(row);
+    return line_style(row, false);
 }
 
 // The width of edge `e`, row `row`, in CSS pixels, before focus and fading.
@@ -1153,12 +1157,12 @@ fn edge_style(row: u32) -> Style {
     return s;
 }
 
-fn line_style(row: u32) -> Style {
+fn line_style(row: u32, sampled: bool) -> Style {
     let l = line_at(row_at(row));
     var s: Style;
     let range = size_range(row);
     s.width = max(clamp(px(l.width, LINE_WIDTH), range.x, range.y) * growth(l.flags), 0.75);
-    s.color = unpack4x8unorm(l.color);
+    s.color = select(unpack4x8unorm(l.color), vec4f(1.0), sampled);
     s.color.a *= faded(row, l.flags);
     s.flow = l.flow;
     s.travel = l.travel;

@@ -7,7 +7,7 @@ import package::lib::types::{NONE, STROKE_MARKED, STROKE_BLENDED, ALONG_UNITS, F
 import package::lib::state::{row_at, edge_at, end_vertex};
 import package::lib::bind::{frame, eye, mark, comet_color};
 import package::lib::path::{
-    PATH, Style, PathEnds, Segment, OnScreen, stroke_segment, trace_screen, stroke_style, ends_part, path_count, path_length,
+    PATH, Style, PathEnds, Segment, OnScreen, stroke_segment, trace_screen, line_style, ends_part, path_count, path_length,
     path_total, path_position,
 };
 import package::lib::points::Point;
@@ -19,6 +19,7 @@ import package::lib::drawn::drawn_instance;
 import package::lib::daylight::daylight;
 
 import package::lib::atlas::record_word;
+import package::lib::trace::{trace_cursor, segment_values};
 
 // The four texels of a paint record.
 struct ScreenRecord {
@@ -37,9 +38,10 @@ struct ScreenRecord {
 // which place its markers (see `lib/along.wesl`). At each end, tan of half the
 // turn there (`turn`) and the normal of the line splitting its pixels with the next segment's
 // (`split`, see `Joints` in `lib/path.wesl`). Its color at each end of its drawn part, lit by
-// daylight (`color_a`, `color_b`). Whether the rows' draw shares each end with the segment beyond
-// (`shares`), and whether the comets' draw, which reaches its comets' width across, does
-// (`shares_comets`). The held row (`row`).
+// daylight (`color_a`, `color_b`), and for a trace that colors each sample, the values its color
+// maps at each end (`values`, see `sample_color`). Whether the rows' draw shares each end with the
+// segment beyond (`shares`), and whether the comets' draw, which reaches its comets' width across,
+// does (`shares_comets`). The held row (`row`).
 struct ScreenStroke {
     shown: bool,
     a: vec2f,
@@ -55,6 +57,7 @@ struct ScreenStroke {
     split: vec4f,
     color_a: vec4f,
     color_b: vec4f,
+    values: vec2f,
     first: bool,
     last: bool,
     dash: bool,
@@ -101,10 +104,17 @@ const TOTAL_STEPS: f32 = 32766.0;
 // The bit beside a record's length that marks its path's first segment.
 const TOTAL_FIRST: u32 = 0x8000u;
 
+// Whether the mark's trace may color each sample, fixed when the pipeline is created: its color
+// maps a sampled field through a colormap (see `mark.color`). Only the pipelines of such marks hold
+// the code, so other traces draw as if there were none.
+override SAMPLED: bool = false;
+
 // Segment `instance` as its mark's draws stroke it, or for the lit draw (`lit`), whose quads widen
 // for their glow and which paints comets with its rows. A stroke without dashes or flow measures no
 // distances along: in a scene whose dash and flow are constant, its draws are specialized to read
-// none (`PAINTED` in `draw/strokes.wesl`), while this reads its row's.
+// none (`PAINTED` in `draw/strokes.wesl`), while this reads its row's. A trace that colors each
+// sample takes at each end the color of the sample that gave that end its value, faded as its row
+// is, in place of its row's color.
 fn trace_stroke(instance: u32, lit: bool) -> ScreenStroke {
     var out: ScreenStroke;
     if !lit & (mark.per_row == NONE) & (instance >= list_total(mark.list)) {
@@ -114,7 +124,15 @@ fn trace_stroke(instance: u32, lit: bool) -> ScreenStroke {
     if lit & ((s.item >= mark.rows) | (s.index >= path_count(s.item))) {
         return out;
     }
-    return paint_stroke(s, trace_screen(s), stroke_style(s.row), ends_part(s), lit);
+    let on = trace_screen(s);
+    let style = line_style(s.row, SAMPLED && mark.color != NONE);
+    out = paint_stroke(s, on, style, ends_part(s), lit);
+    if SAMPLED {
+        if mark.color != NONE {
+            out.values = segment_values(trace_cursor(s.row), s.row, vec2u(s.index, s.index + 1u), on.entries);
+        }
+    }
+    return out;
 }
 
 fn paint_stroke(s: Segment, on: OnScreen, row_style: Style, last: bool, lit: bool) -> ScreenStroke {

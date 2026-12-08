@@ -619,7 +619,7 @@ impl super::marks::Shown {
         let Some(compiled) = &self.compiled else { return false };
         let program = &compiled.program;
         let Some(reads) = program.domains.get(d) else { return false };
-        let viewed = Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::CAMERA | Deps::DOMAIN;
+        let viewed = Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::CAMERA | Deps::DOMAIN | Deps::COORDINATE;
         let derived = program
             .columns
             .iter()

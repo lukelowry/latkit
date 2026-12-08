@@ -328,6 +328,11 @@ export const pointer = (): Expr => state('pointer');
 export const elapsed = (): Expr => state('elapsed');
 /** The camera's zoom: the web mercator level on the earth, log₂ CSS pixels per unit elsewhere. */
 export const zoom = (): Expr => state('zoom');
+/**
+ * The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
+ * mapped through a colormap, each sample's own.
+ */
+export const coordinate = (): Expr => state('coordinate');
 
 /**
  * A size in position units (degrees on the earth) in any space, so it scales as the view zooms.

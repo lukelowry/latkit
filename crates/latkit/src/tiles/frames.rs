@@ -22,8 +22,8 @@ use super::retry::Retry;
 use super::sets::{FieldReads, Reading, Updated};
 use super::tiling::{Decoding, Kept, Pieces, Requested, Tiling};
 use crate::data::{
-    Field, FieldIndex, Listed, MAX_LEVEL, Manifest, Name, Op, Patch, Run, Samples, Snapshot, bucket_frames, detail,
-    sides,
+    Field, FieldIndex, Listed, MAX_LEVEL, Manifest, Name, Patch, Run, Samples, Snapshot, SpanCoverage, bucket_frames,
+    detail,
 };
 use crate::derive::Jobs;
 use crate::host::Request;
@@ -136,9 +136,8 @@ impl Fetched {
     }
 }
 
-/// What a set draws of one field: each span drawn, with the tick it landed at and the runs it
-/// added.
-type FieldSpans = FxHashMap<Span, (u64, Vec<Run>)>;
+/// What a set draws of one field: each span drawn, with the tick it landed at.
+type FieldSpans = FxHashMap<Span, u64>;
 
 /// The spans a set draws of a live recording's field, in order, with the entries drawn of each.
 type Selection = Vec<(Span, Range<u64>)>;
@@ -206,12 +205,11 @@ impl Drawing {
                 Base::Landed(base) => {
                     *data = base.renamed(name.clone());
                     for listed in &fetched.manifest.fields {
-                        if let Some(bounds) = recorded_bounds(listed) {
-                            data.sampled(&listed.table, &listed.field, |samples| {
-                                samples.recorded = Some(bounds);
-                                true
-                            });
-                        }
+                        data.sampled(&listed.table, &listed.field, |samples| {
+                            samples.reads(listed.frames.clone());
+                            samples.recorded = recorded_bounds(listed);
+                            true
+                        });
                     }
                     self.based = true;
                     updated.changed = true;
@@ -231,6 +229,8 @@ impl Drawing {
                 continue;
             }
             let drawn_spans = self.fields.entry(field).or_default();
+            let rows = data.table(&listed.table).map_or(0, crate::data::Table::len);
+            let mut at = At { url: url.as_str(), field: k, listed, rows, coverage: SpanCoverage::Sparse };
             // Drawn spans may locate the window more precisely, which may need finer spans. Repeat
             // until the wanted spans stop changing, so a placeholder is never mistaken for data.
             let (mut asked, mut last) = (Vec::new(), None);
@@ -241,8 +241,7 @@ impl Drawing {
                 if wanted == asked {
                     break;
                 }
-                let drawn =
-                    tiling.update(set, &wanted, 0, &mut At { url: url.as_str(), field: k, archive: None }, jobs);
+                let drawn = tiling.update(set, &wanted, 0, &mut at, jobs);
                 updated.changed |= draw(drawn_spans, tiling, &drawn.keys, listed, data);
                 last = Some((drawn, seeks));
                 asked = wanted;
@@ -319,62 +318,43 @@ fn settled(frames: &Range<u64>, samples: Option<&Samples>, at: f64) -> bool {
     })
 }
 
-/// Makes field `field` of `table` in `data` hold exactly the entries of spans `drawn`, from those
-/// `tiling` decoded. `spans` records when each span landed and the runs it added. A span fetched
-/// again leaves and arrives in one change, so it never blinks. A manifest's spans never change, so
-/// the samples keep their lineage (see `Samples::lineage`) through every change, and a plot draws
-/// again only the columns a span's entries reach (see `view/slate.rs`). Returns whether it
-/// changed.
+/// Makes field `listed` in `data` hold exactly the entries of spans `drawn`, sharing the pages
+/// `tiling` decoded each into, so every set draws a span from the same pages. `spans` records when
+/// each span landed. A span fetched again leaves and arrives in one change, so it never blinks. A
+/// manifest's spans never change, so the samples keep their lineage (see `Samples::lineage`)
+/// through every change, and a plot draws again only the columns a span's entries reach (see
+/// `view/slate.rs`). Returns whether it changed.
 fn draw(spans: &mut FieldSpans, tiling: &Tiling<Span>, drawn: &[Span], listed: &Listed, data: &mut Snapshot) -> bool {
-    let (table, field) = (&listed.table, &listed.field);
     let current = |span: &Span, landed: u64| drawn.contains(span) && tiling.landed(span) == landed;
-    let gone: Vec<Span> = spans.iter().filter(|(s, (landed, _))| !current(s, *landed)).map(|(s, _)| *s).collect();
-    let arrived: Vec<(Span, u64, &Patch)> = (drawn.iter())
-        .filter(|s| spans.get(s).is_none_or(|(landed, _)| *landed != tiling.landed(s)))
-        .filter_map(|s| Some((*s, tiling.landed(s), tiling.decoded(s, 0)?)))
-        .collect();
+    let gone: Vec<Span> = spans.iter().filter(|(s, landed)| !current(s, **landed)).map(|(s, _)| *s).collect();
+    let arrived: Vec<Span> =
+        drawn.iter().filter(|s| spans.get(s).is_none_or(|landed| *landed != tiling.landed(s))).copied().collect();
     if gone.is_empty() && arrived.is_empty() {
         return false;
     }
-    let mut put: Vec<(Span, (u64, Vec<Run>))> = Vec::new();
-    let changed = data.sampled(table, field, |samples| {
+    let changed = data.sampled(&listed.table, &listed.field, |samples| {
+        let before = samples.clone();
         for span in &gone {
-            for run in spans.remove(span).map(|(_, runs)| runs).unwrap_or_default() {
-                samples.remove(&run);
+            samples.remove(&listed.run(*span));
+        }
+        for span in &arrived {
+            if let Some(source) = tiling.samples(span) {
+                samples.borrow_run(source, &listed.run(*span));
             }
         }
-        for (span, landed, tile) in &arrived {
-            put.push((*span, (*landed, held(tile, table, field, samples))));
+        if !before.is_empty() {
+            samples.same_lineage(&before);
         }
         samples.recorded = recorded_bounds(listed);
         true
     });
     if changed {
-        spans.extend(put);
+        for span in &gone {
+            spans.remove(span);
+        }
+        spans.extend(arrived.iter().map(|s| (*s, tiling.landed(s))));
     }
     changed
-}
-
-/// The runs of field `field` of `table` that `tile` holds, each with its coordinates, its values,
-/// and the rows they are for.
-fn runs<'a>(
-    tile: &'a Patch,
-    table: &'a Name,
-    field: &'a Name,
-) -> impl Iterator<Item = (&'a Run, &'a [f64], &'a [f32], usize)> + 'a {
-    tile.ops.iter().filter_map(move |op| {
-        let Op::Frames { table: t, field: f, run, at, values } = op else { return None };
-        let per_row = run.len() * sides(run.level);
-        (t == table && f == field).then(|| (run, &at[..], &values[..], values.len().checked_div(per_row).unwrap_or(0)))
-    })
-}
-
-/// Inserts the runs of field `field` of `table` from `tile` into `samples`, returning the runs
-/// inserted.
-fn held(tile: &Patch, table: &Name, field: &Name, samples: &mut Samples) -> Vec<Run> {
-    let inserted =
-        runs(tile, table, field).filter(|(run, at, values, rows)| samples.insert(run, at, values, *rows).is_ok());
-    inserted.map(|(run, ..)| run.clone()).collect()
 }
 
 /// The samples `data` holds for the field `listed` names.
@@ -394,6 +374,15 @@ impl Listed {
     /// The spans a view needs of the field, sampled at each of `seeks` (see [`wanted`]).
     fn wanted(&self, samples: Option<&Samples>, reads: FieldReads, reading: &Reading, seeks: &[f64]) -> Vec<Span> {
         wanted(&self.frames, samples, reads, reading, seeks, self.chunk, self.levels, self.index.as_deref())
+    }
+
+    /// The entries span `key` covers of the field: `chunk` of its level, up to the last whole
+    /// bucket of the field's frames.
+    fn run(&self, key: Span) -> Run {
+        let level = u32::from(key.level);
+        let start = key.index * u64::from(self.chunk);
+        let end = start.saturating_add(u64::from(self.chunk)).min(self.frames.end / bucket_frames(level));
+        Run { level, entries: start..end }
     }
 }
 
@@ -587,34 +576,37 @@ fn covering(frames: &Range<u64>, window: Range<u64>, level: u32, runs: &mut Vec<
     covering(frames, entries.end * span..window.end, level - 1, runs);
 }
 
-/// Locates a field's spans: the spans' URL template and the field's place among the files. A live
-/// recording's spans are decoded as the entries of `archive`, a field and its rows.
+/// Locates a field's spans: the spans' URL template and the field's place among the files. Each
+/// span is decoded as the entries of `listed`, with `rows` rows. An archived span of a live
+/// recording holds every entry it covers.
 struct At<'a> {
-    archive: Option<(&'a Listed, usize)>,
     url: &'a str,
     field: usize,
+    listed: &'a Listed,
+    rows: usize,
+    coverage: SpanCoverage,
 }
 
 impl Pieces<Span> for At<'_> {
-    fn required(&self) -> bool {
-        self.archive.is_some()
+    fn span_coverage(&self) -> Option<SpanCoverage> {
+        Some(self.coverage)
     }
+
     fn request(&mut self, span: Span, _: &Jobs<'_>) -> Requested {
         Requested::Fetch(Request::new(Manifest::span(self.url, self.field, u32::from(span.level), span.index)))
     }
 
     fn decode(&self, key: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
-        if let Some((listed, rows)) = self.archive {
-            let run = live::archive_run(key, listed.chunk, listed.frames.end);
-            return Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
-                &listed.table,
-                &listed.field,
-                &run,
-                rows,
-                bytes,
-            )));
-        }
-        Decoding::Now(Patch::from_bytes(bytes).unwrap_or_default())
+        let Listed { table, field, .. } = self.listed;
+        let span = self.listed.run(key);
+        Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
+            table,
+            field,
+            &span,
+            self.coverage,
+            self.rows,
+            bytes,
+        )))
     }
 }
 
@@ -644,6 +636,95 @@ mod tests {
             Some(Arc::new(FieldIndex { domain: None, stride: 1, anchors: vec![0., 8., 16.], last: Some(23.) }));
         let indexed = Seeks::of(&reading, None, &name, &listed, None);
         assert_eq!(indexed.all, [3.]);
+    }
+
+    #[test]
+    fn a_table_only_base_draws_high_level_manifest_spans_and_releases_empty_ones() {
+        let end = bucket_frames(12);
+        let base = Patch::new().set(crate::Table::new("t", crate::Ids::count(1))).to_bytes();
+        let bucket = Patch::new().frames("t", "v", 12, 0, [10., 20.], [1., 7.]).to_bytes();
+        let listed = Listed { table: "t".into(), field: "v".into(), chunk: 8, levels: 12, frames: 0..end, index: None };
+        for bytes in [bucket, Vec::new()] {
+            let empty = bytes.is_empty();
+            let fetch: crate::tiles::Fetch = Arc::new({
+                let base = base.clone();
+                move |request: &Request| {
+                    Pending::ready(match request.url.as_ref() {
+                        "base.latk" => Ok(base.clone()),
+                        "12/0.latk" => Ok(bytes.clone()),
+                        path => Err(Error::Io(format!("unexpected file {path}").into())),
+                    })
+                }
+            });
+            let counters = crate::gpu::work::Counters::default();
+            let errors = Arc::default();
+            let jobs = Jobs::new(None, std::task::Waker::noop(), &counters, &errors).fetching(Some(&fetch));
+            let manifest =
+                Manifest { data: "base.latk".into(), url: "{level}/{index}.latk".into(), fields: vec![listed.clone()] };
+            let mut fetched = Fetched::open("frames.json", manifest, &jobs);
+            let mut drawing = Drawing::new(&fetched);
+            let mut data = Snapshot::new("d");
+            let reading = Reading { columns: 1, most: 1, ..Reading::default() };
+            for _ in 0..3 {
+                let updated = drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
+                assert!(updated.failure.is_none());
+            }
+            let samples = sampled(&data, &listed).unwrap();
+            assert_eq!(samples.end(), end);
+            assert_eq!(samples.coordinate(12, 0, 1), (!empty).then_some(20.));
+            let spans = drawing.fields.get_mut(&(listed.table.clone(), listed.field.clone())).unwrap();
+            assert_eq!(spans.len(), 1);
+            assert!(draw(spans, &fetched.fields[0], &[], &listed, &mut data));
+            assert!(sampled(&data, &listed).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_set_draws_a_span_from_the_pages_it_was_decoded_into_once() {
+        let data = crate::Data::new("d");
+        data.apply(crate::Table::new("t", crate::Ids::count(2))).unwrap();
+        let at: Vec<f64> = (0..64).map(f64::from).collect();
+        let values: Vec<f64> = at.iter().flat_map(|&t| [t, -t]).collect();
+        data.apply(Patch::new().append("t", &at, [("v", values)])).unwrap();
+        let mut files = FxHashMap::default();
+        let written = data.snapshot().to_tiles(8, |path, bytes| {
+            files.insert(path.to_owned(), bytes.to_vec());
+            Ok(())
+        });
+        written.unwrap();
+        let manifest: Manifest = serde_json::from_slice(&files["frames.json"]).unwrap();
+        let fetch: crate::tiles::Fetch = Arc::new(move |request: &Request| {
+            Pending::ready(files.get(&*request.url).cloned().ok_or_else(|| Error::Io("no such file".into())))
+        });
+        let (counters, errors) = (crate::gpu::work::Counters::default(), Arc::default());
+        let jobs = Jobs::new(None, std::task::Waker::noop(), &counters, &errors).fetching(Some(&fetch));
+        let mut fetched = Fetched::open("frames.json", manifest, &jobs);
+        let reading = Reading {
+            across: Some([0., 63.]),
+            columns: 1000,
+            most: 1000,
+            fields: vec![("d".into(), "t".into(), "v".into(), FieldReads::TRACE)],
+            ..Reading::default()
+        };
+        // The pages each of two sets draws the frames from.
+        let pages: Vec<Vec<crate::data::PageId>> = [1, 2]
+            .into_iter()
+            .map(|set| {
+                let (mut drawing, mut drawn) = (Drawing::new(&fetched), Snapshot::new(Name::from("d")));
+                for _ in 0..16 {
+                    let updated = drawing.update(set, &"d".into(), &mut drawn, (&reading, None), &mut fetched, &jobs);
+                    if !updated.standing_in && fetched.under_way() == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(drawn.get("t", 1_u64, "v", 37.0), Some(crate::Value::Number(-37.0)), "set {set} draws");
+                let samples = sampled(&drawn, &fetched.manifest.fields[0]).unwrap();
+                let ids = samples.axis_pages(0, 0..64).into_iter().map(|(page, _)| page.id);
+                ids.chain(samples.pages(0, 0, 0, 0..64).into_iter().map(|(page, _)| page.id)).collect()
+            })
+            .collect();
+        assert_eq!(pages[0].len(), 16, "eight spans of frames, each a page of coordinates and one of values");
+        assert_eq!(pages[0], pages[1], "the sets share the span's pages");
     }
 
     #[test]

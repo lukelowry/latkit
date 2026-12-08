@@ -264,9 +264,16 @@ impl Scene {
         self
     }
 
-    /// What the scene's marks compile against: its theme, space, and layout.
+    /// What the scene's marks compile against: its theme, space, and layout, and whether its plot
+    /// traces fields across it.
     pub(crate) fn mark_context(&self) -> mark::Context<'_> {
-        mark::Context { theme: &self.theme, space: &self.space, layout: &self.layout }
+        mark::Context { theme: &self.theme, space: &self.space, layout: &self.layout, traces_x: self.traces_x() }
+    }
+
+    /// Whether the scene is a plot whose lines trace a field across it, `[x, y]`, so its x axis
+    /// shows that field's values and not the axis coordinate.
+    pub(crate) fn traces_x(&self) -> bool {
+        matches!(self.space, Space::Plot(_)) && self.marks.iter().any(Mark::traces_x)
     }
 
     /// Sets the theme.

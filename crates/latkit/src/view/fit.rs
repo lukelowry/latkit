@@ -185,7 +185,7 @@ impl View {
                 self.frame_box(min, max, 0.0, false);
                 self.applied();
             }
-            Some(Fit::All) if matches!(self.scene.space, Space::Plot(_)) => {
+            Some(Fit::All) if self.fits_trace_span() => {
                 if let Some(span) = self.traced_span() {
                     self.fitting.wanted = None;
                     // The traces are measured again, wherever the camera was, and the plot shows
@@ -328,8 +328,13 @@ impl View {
         None
     }
 
+    /// Whether the fit wanted fits a plot's x range to the axis span its traces cover, which it
+    /// knows without measuring. Lines of `[x, y]` measure the values they draw across it instead.
     fn fits_trace_span(&self) -> bool {
-        matches!(self.scene.space, Space::Plot(_)) && matches!(self.fitting.wanted, Some(Fit::All)) && self.traces()
+        matches!(self.scene.space, Space::Plot(_))
+            && matches!(self.fitting.wanted, Some(Fit::All))
+            && self.traces()
+            && !self.scene.traces_x()
     }
 
     /// Whether a fit will measure rows on the GPU: one asked for that is not a box, or a plot's value
@@ -354,7 +359,10 @@ impl View {
             let extent = match mark.plot_fit() {
                 PlotFit::Gpu => return PlotExtent::NeedsGpu,
                 PlotFit::Uniform([gain, offset]) => {
-                    let Some(raw) = mark.tables.traced_values() else { return PlotExtent::Pending };
+                    let Some(drawing) = mark.compiled.as_ref().map(|c| &c.drawing) else { return PlotExtent::Pending };
+                    // The values its trace draws, and those of the field it fills to.
+                    let Some(raw) = mark.tables.values(drawing.trace) else { return PlotExtent::Pending };
+                    let raw = mark.tables.values(drawing.fill).map_or(raw, |fill| crate::data::widen(raw, fill));
                     super::trace_fit::transformed(raw, [gain, offset]).map_or(PlotExtent::NeedsGpu, PlotExtent::Ready)
                 }
                 PlotFit::Rows => {
@@ -498,6 +506,14 @@ impl View {
         }
         match fit {
             None => self.fit_values(lo[1], hi[1]),
+            // Lines of `[x, y]` fit the values they draw across the plot as they fit those up it,
+            // which go on fitting the values in view.
+            Some(Fit::All) if self.scene.traces_x() => {
+                let x = headroom(lo[0], hi[0], self.min_span(|plot| &plot.x));
+                self.move_camera(Camera::Plot { x, y: None, follow: None });
+                self.fitting.plot_fresh = true;
+                self.fit_values(lo[1], hi[1]);
+            }
             Some(Fit::Reveal(_)) => {
                 let middle = [lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1]), lo[2].midpoint(hi[2])];
                 let view = self.projected();
@@ -550,12 +566,7 @@ impl View {
                 lo >= a && hi <= b && ((hi - lo) * 3.0 >= b - a || b - a <= least * (1.0 + 1e-9))
             });
         if !holds {
-            let pad = match hi - lo {
-                spread if spread > 0.0 => spread * 0.12,
-                _ if least > 0.0 => 0.0,
-                _ => lo.abs().max(1.0) * 0.1,
-            };
-            self.plot_y = Some(at_least([lo - pad, hi + pad], least));
+            self.plot_y = Some(headroom(lo, hi, least));
             self.wake();
         }
     }
@@ -590,6 +601,16 @@ impl View {
             .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
             .map(|[a, b]| at_least(if b > a { [a, b] } else { [a - 0.5, a + 0.5] }, least))
     }
+}
+
+/// The range a fit shows values `lo..hi` in: 12% headroom on each side, and at least `least`.
+fn headroom(lo: f64, hi: f64, least: f64) -> [f64; 2] {
+    let pad = match hi - lo {
+        spread if spread > 0.0 => spread * 0.12,
+        _ if least > 0.0 => 0.0,
+        _ => lo.abs().max(1.0) * 0.1,
+    };
+    at_least([lo - pad, hi + pad], least)
 }
 
 /// `[lo, hi]` widened about its middle to span at least `least`.
@@ -630,7 +651,7 @@ impl Shown {
         if let crate::Mark::Lines(lines) = &self.mark
             && lines.fill.is_none()
             && matches!(*self.mark.style().visible.0, crate::expr::Node::Bool(true))
-            && let Some(scale) = lines.trace.as_ref().and_then(crate::Trace::scale)
+            && let Some(scale) = lines.trace.as_ref().and_then(|trace| trace.y.scale())
         {
             return PlotFit::Uniform(scale.map(|v| v as f32));
         }

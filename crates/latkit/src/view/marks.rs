@@ -127,9 +127,9 @@ pub(crate) struct Shown {
     pub(crate) settles: bool,
     pub(crate) freeze_block: u32,
     pub(crate) ease_block: u32,
-    /// The program's code and constants, with colormap layers, text codes, and the domains over
-    /// sampled fields' histories filled in. `histories` holds the field version each such domain was
-    /// filled from.
+    /// The program's code and constants, with colormap layers, text codes, and the domains spanning
+    /// sampled fields' values filled in. `histories` holds the field version each domain over a
+    /// field's history was filled from.
     pub(crate) code: Vec<[u32; 4]>,
     pub(crate) constants: Vec<u32>,
     pub(crate) histories: Vec<(u32, Version)>,

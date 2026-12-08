@@ -111,7 +111,8 @@ impl MarkVariants {
                     Mark::Lines(_) => mark.theme_or(&scene.theme).line.halo.value() > 0.0,
                     Mark::Vertices(_) | Mark::Areas(_) => false,
                 })
-                | Options::ALONG.when(mark.marked() || mark.blended()),
+                | Options::ALONG.when(mark.marked() || mark.blended())
+                | Options::SAMPLED.when(matches!(mark, Mark::Lines(lines) if lines.maps_samples())),
         }
     }
 
@@ -638,11 +639,11 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, samples)));
         stages.add(Stage::Lit, Asked::Shader(variants.draw(Draw::Lit, format, samples)));
     }
-    if variants.path == PATH_TRACE {
+    if super::slate::slated(mark, &scene.space) {
         // A trace draws its rows on a slate, one sample a pixel, and frames show the slate.
         stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
         stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
-        if samples > 1 && mark.draws_rows() {
+        if samples > 1 {
             stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, 1)));
         }
         // A line that fills draws the area under its strokes, on the same slate.

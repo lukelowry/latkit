@@ -289,7 +289,8 @@ impl View {
                 sprites.extend(writer.text(title, [left - gutters.room[3], over], [0.0, 1.0]));
             }
         }
-        if self.at.is_finite() && (x[0]..=x[1]).contains(&self.at) {
+        // The playhead marks the coordinate shown, where the x axis is the axis coordinate.
+        if self.at.is_finite() && (x[0]..=x[1]).contains(&self.at) && !self.scene.traces_x() {
             let at = across(self.at);
             sprites.push(line([at, top], [at, bottom], 1.5, theme.plot.playhead));
         }

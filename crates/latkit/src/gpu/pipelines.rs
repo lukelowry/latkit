@@ -111,10 +111,11 @@ pub(crate) struct Variant {
 
 /// What a mark's shaders hold only when the mark uses it, each a constant its shaders read: edges
 /// that end where their paths meet their vertices' markers (`MEET`), markers turned by a bearing
-/// (`TURNED`), labels with a place or an offset (`LABEL_PLACED`), strokes with a halo (`HALO`), and
+/// (`TURNED`), labels with a place or an offset (`LABEL_PLACED`), strokes with a halo (`HALO`),
 /// places along a stroke (`ALONG`): in a stroke's draw, parting under its markers and changing
-/// color where its row says, and in a marker's, drawing it there. A pipeline without one compiles
-/// none of its code, so a mark that uses none draws with the shaders it would without them.
+/// color where its row says, and in a marker's, drawing it there, and a trace's color at each
+/// sample (`SAMPLED`). A pipeline without one compiles none of its code, so a mark that uses none
+/// draws with the shaders it would without them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub(crate) struct Options(u8);
 
@@ -125,11 +126,11 @@ impl Options {
     pub(crate) const PLACED: Options = Options(4);
     pub(crate) const HALO: Options = Options(8);
     pub(crate) const ALONG: Options = Options(16);
-
     pub(crate) const GLOW: Options = Options(32);
+    pub(crate) const SAMPLED: Options = Options(64);
 
     /// Each option's constant, in the order of its bit.
-    const NAMES: [&'static str; 6] = ["MEET", "TURNED", "LABEL_PLACED", "HALO", "ALONG", "GLOW"];
+    const NAMES: [&'static str; 7] = ["MEET", "TURNED", "LABEL_PLACED", "HALO", "ALONG", "GLOW", "SAMPLED"];
 
     /// These options, or none unless `on`.
     #[must_use]
@@ -318,7 +319,7 @@ impl Variant {
         let recorded = self.path != super::shaders::PATH_TRACE;
         let held = Options::NAMES.iter().enumerate().filter(|(_, name)| self.reads_constant(name));
         let held = held.fold(0, |bits, (bit, _)| bits | 1 << bit);
-        let refused = Options::MEET.when(!placing) | Options::ALONG.when(!recorded);
+        let refused = Options::MEET.when(!placing) | Options::ALONG.when(!recorded) | Options::SAMPLED.when(recorded);
         self.options = Options(options.0 & held & !refused.0);
         self
     }
