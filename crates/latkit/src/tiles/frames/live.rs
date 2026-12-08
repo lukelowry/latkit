@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
 use super::{At, Drawing, Fetched, MAX_REFINEMENTS, Seeks, Selection, recorded_bounds, sampled};
-use crate::data::{Listed, Name, Run, Samples, Snapshot, SpanCoverage, bucket_frames, detail};
+use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames, detail};
 use crate::derive::Jobs;
 use crate::tiles::Span;
 use crate::tiles::sets::{FieldReads, Reading, Updated};
@@ -89,7 +89,7 @@ impl Drawing {
                 let span_run = |key| listed.run(key);
                 let (mut pages, requests) = locate(&keys, &span_run, [&before, current], recording.archived_at(i));
                 last_wanted = Some(keys);
-                let mut at = At { url: &fetched.url, field: file, listed, rows, coverage: SpanCoverage::Complete };
+                let mut at = At { url: &fetched.url, field: file, listed, rows };
                 let mut drawn = tiling.update(set, &requests, 0, &mut at, jobs);
                 for &key in &drawn.keys {
                     let run = span_run(key);

@@ -22,8 +22,7 @@ use super::retry::Retry;
 use super::sets::{FieldReads, Reading, Updated};
 use super::tiling::{Decoding, Kept, Pieces, Requested, Tiling};
 use crate::data::{
-    Field, FieldIndex, Levels, Listed, MAX_LEVEL, Manifest, Name, Patch, Run, Samples, Snapshot, SpanCoverage,
-    bucket_frames, detail,
+    Field, FieldIndex, Levels, Listed, MAX_LEVEL, Manifest, Name, Patch, Run, Samples, Snapshot, bucket_frames, detail,
 };
 use crate::derive::Jobs;
 use crate::host::Request;
@@ -235,7 +234,7 @@ impl Drawing {
             }
             let drawn_spans = self.fields.entry(field).or_default();
             let rows = data.table(&listed.table).map_or(0, crate::data::Table::len);
-            let mut at = At { url: url.as_str(), field: k, listed, rows, coverage: SpanCoverage::Sparse };
+            let mut at = At { url: url.as_str(), field: k, listed, rows };
             // Drawn spans may locate the window more precisely, which may need finer spans. Repeat
             // until the wanted spans stop changing, so a placeholder is never mistaken for data.
             let (mut asked, mut last) = (Vec::new(), None);
@@ -613,12 +612,11 @@ struct At<'a> {
     field: usize,
     listed: &'a Listed,
     rows: usize,
-    coverage: SpanCoverage,
 }
 
 impl Pieces<Span> for At<'_> {
-    fn span_coverage(&self) -> Option<SpanCoverage> {
-        Some(self.coverage)
+    fn is_time_span(&self) -> bool {
+        true
     }
 
     fn request(&mut self, span: Span, _: &Jobs<'_>) -> Requested {
@@ -631,8 +629,8 @@ impl Pieces<Span> for At<'_> {
         Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
             table,
             field,
-            &span,
-            self.coverage,
+            span.level,
+            self.listed.levels.within(span.level, span.entries),
             self.rows,
             bytes,
         )))
@@ -670,30 +668,40 @@ mod tests {
     }
 
     #[test]
-    fn a_table_only_base_draws_high_level_manifest_spans_and_releases_empty_ones() {
-        let end = bucket_frames(12);
+    fn a_table_only_base_draws_only_spans_matching_its_advertised_ranges() {
+        let end = 3 * bucket_frames(12);
         let base = Patch::new().set(crate::Table::new("t", crate::Ids::count(1))).to_bytes();
         let mut samples = Samples::default();
         let run = Run { level: 12, entries: 0..1 };
         samples
             .insert(&run, &[10., 20.], &[1., 7.], 1, &[crate::BucketInfo { signature: [1; 32], mixed: vec![] }])
             .unwrap();
-        let bucket = samples.span_bytes("t", "v", 1, &[run]);
+        let partial = samples.span_bytes("t", "v", 1, &[run]);
+        samples
+            .insert(
+                &Run { level: 12, entries: 2..3 },
+                &[30., 40.],
+                &[2., 6.],
+                1,
+                &[crate::BucketInfo { signature: [2; 32], mixed: vec![] }],
+            )
+            .unwrap();
+        let runs = samples.runs();
+        let bucket = samples.span_bytes("t", "v", 1, &runs);
         let listed = Listed {
             table: "t".into(),
             field: "v".into(),
             chunk: 8,
-            levels: Levels::full(&(0..end), 12),
+            levels: Levels::of(&runs, 12),
             frames: 0..end,
             index: Arc::new(FieldIndex {
                 domain: Some([1., 7.]),
                 stride: 1,
                 anchors: vec![crate::data::Anchor(0, 10.)],
-                last: Some(20.),
+                last: Some(40.),
             }),
         };
-        for bytes in [bucket, Vec::new()] {
-            let empty = bytes.is_empty();
+        for (bytes, valid) in [(bucket, true), (partial, false), (Vec::new(), false)] {
             let fetch: crate::tiles::Fetch = Arc::new({
                 let base = base.clone();
                 move |request: &Request| {
@@ -722,16 +730,20 @@ mod tests {
                 fields: vec![("d".into(), listed.table.clone(), listed.field.clone(), FieldReads::TRACE)],
                 ..Reading::default()
             };
+            let mut updated = Updated::default();
             for _ in 0..3 {
-                let updated = drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
-                assert!(updated.failure.is_none());
+                updated = drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
             }
+            assert_eq!(updated.failure.is_none(), valid);
+            assert_eq!(updated.standing_in, !valid);
             let samples = sampled(&data, &listed).unwrap();
             assert_eq!(samples.end(), end);
-            assert_eq!(samples.coordinate(12, 0, 1), (!empty).then_some(20.));
+            assert_eq!(samples.coordinate(12, 0, 1), valid.then_some(20.));
+            assert_eq!(samples.coordinate(12, 1, 1), None);
+            assert_eq!(samples.coordinate(12, 2, 1), valid.then_some(40.));
             let spans = drawing.fields.get_mut(&(listed.table.clone(), listed.field.clone())).unwrap();
-            assert_eq!(spans.len(), 1);
-            assert!(draw(spans, &fetched.fields[0], &[], &listed, &mut data));
+            assert_eq!(spans.len(), usize::from(valid));
+            assert_eq!(draw(spans, &fetched.fields[0], &[], &listed, &mut data), valid);
             assert!(sampled(&data, &listed).unwrap().is_empty());
         }
     }

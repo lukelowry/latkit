@@ -730,7 +730,7 @@ impl RecordingHead {
             field: field.clone(),
             file: file as u32,
             chunk,
-            index: Arc::new(FieldIndex::build(samples, chunk)),
+            index: Arc::new(FieldIndex::build(samples, chunk, &samples.archive_runs())),
             last: samples.end().checked_sub(1).and_then(|f| samples.at(f)),
             archived: [0; STORED],
             kept: [0; STORED],
@@ -769,7 +769,7 @@ impl RecordingHead {
         }
         field.kept = field.archived;
         field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
-        field.index = Arc::new(FieldIndex::build(&samples, field.chunk));
+        field.index = Arc::new(FieldIndex::build(&samples, field.chunk, &samples.archive_runs()));
         Self::whole(field, &samples, field.last)?;
         data.sampled(&field.table, &field.field, |s| {
             *s = samples;

@@ -163,7 +163,7 @@ directory and a null last coordinate. Checkpoints use the same index.
 A field span begins with `LS01`, table and field names as length-prefixed UTF-8, then the
 level, row count and run count as little-endian u32s. Each run starts with its absolute
 half-open entry range as two u64s and padding to the next eight-byte file offset. It carries
-the same level payload as a live update. Runs are ordered and may contain gaps.
+the same level payload as a live update. Runs are ordered. Together they must cover exactly the entries the manifest lists for that span. A missing or incomplete advertised span is a load error.
 
 ### Live frame updates
 

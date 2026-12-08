@@ -83,13 +83,12 @@ impl Levels {
             })
     }
 
-    pub(crate) fn within(&self, level: u32, entries: Range<u64>) -> impl Iterator<Item = Range<u64>> + '_ {
+    pub(crate) fn within(&self, level: u32, entries: Range<u64>) -> impl ExactSizeIterator<Item = Range<u64>> + '_ {
         let ranges = self.at(level);
         let first = ranges.partition_point(|r| r[1] <= entries.start);
-        ranges[first..]
-            .iter()
-            .take_while(move |r| r[0] < entries.end)
-            .map(move |r| r[0].max(entries.start)..r[1].min(entries.end))
+        let remaining = &ranges[first..];
+        let count = if entries.is_empty() { 0 } else { remaining.partition_point(|r| r[0] < entries.end) };
+        remaining[..count].iter().map(move |r| r[0].max(entries.start)..r[1].min(entries.end))
     }
 }
 
@@ -177,9 +176,9 @@ impl FieldIndex {
         }
     }
 
-    pub(super) fn build(samples: &Samples, chunk: u32) -> Self {
+    pub(super) fn build(samples: &Samples, chunk: u32, runs: &[Run]) -> Self {
         if samples.start() == 0
-            && (samples.end() == 0 || samples.contains_run(&Run { level: 0, entries: 0..samples.end() }))
+            && (samples.end() == 0 || runs.first().is_some_and(|r| r.level == 0 && r.entries == (0..samples.end())))
         {
             let mut index = Self::empty();
             if index.extend(samples, 0, chunk).is_some() {
@@ -192,11 +191,11 @@ impl FieldIndex {
         let mut index = Self { stride, ..Self::empty() };
         let mut slots = vec![None::<Anchor>; tiles.div_ceil(stride) as usize];
         let step = stride.saturating_mul(u64::from(chunk));
-        for run in samples.runs() {
+        for run in runs {
             let span = bucket_frames(run.level);
             let frames = run.frames();
             for slot in frames.start / step..frames.end.div_ceil(step) {
-                let entry = run.entries.start.max((slot * step).max(samples.start()).div_ceil(span));
+                let entry = run.entries.start.max((slot * step).div_ceil(span));
                 if entry >= run.entries.end || entry * span / step != slot {
                     continue;
                 }
@@ -206,12 +205,11 @@ impl FieldIndex {
                     *held = Some(a);
                 }
             }
-            index.include(samples, &run);
+            let last = samples.coordinate(run.level, run.entries.end - 1, 1).expect("held entry");
+            index.last = Some(index.last.map_or(last, |prior| prior.max(last)));
+            index.include(samples, run);
         }
         index.anchors.extend(slots.into_iter().flatten());
-        if !index.anchors.is_empty() {
-            index.last = samples.span().map(|s| s[1]);
-        }
         index
     }
 
@@ -346,21 +344,14 @@ impl Snapshot {
             for (name, field) in &table.fields {
                 let Field::Sampled(samples, _) = field else { continue };
                 let place = fields.len();
-                let runs: Vec<_> = samples
-                    .runs()
-                    .into_iter()
-                    .filter_map(|mut run| {
-                        run.entries.start = run.entries.start.max(samples.start().div_ceil(bucket_frames(run.level)));
-                        (!run.entries.is_empty()).then_some(run)
-                    })
-                    .collect();
+                let runs = samples.archive_runs();
                 fields.push(Listed {
                     table: table.name.clone(),
                     field: name.clone(),
                     chunk,
                     levels: Levels::of(&runs, samples.levels()),
                     frames: samples.start()..samples.end(),
-                    index: FieldIndex::build(samples, chunk).into(),
+                    index: FieldIndex::build(samples, chunk, &runs).into(),
                 });
                 // Runs come level by level in entry order, so a span is complete once the next one
                 // begins.
@@ -413,7 +404,33 @@ mod tests {
         samples
             .append(&[0., 1., 2., 3.], &super::super::Values::from(vec![f32::INFINITY, -2., 9., f32::NEG_INFINITY]), 1)
             .unwrap();
-        assert_eq!(FieldIndex::build(&samples, 8).domain, Some([-2., 9.]));
+        assert_eq!(FieldIndex::build(&samples, 8, &samples.archive_runs()).domain, Some([-2., 9.]));
+    }
+
+    #[test]
+    fn a_forgotten_outlier_is_absent_from_the_exported_tiles_and_index() {
+        let data = Data::new("grid");
+        let mut values = vec![1.; 16];
+        values[0] = 9999.;
+        let at: Vec<_> = (0..16).map(f64::from).collect();
+        data.apply(Patch::new().replace(Table::new("t", Ids::count(1))).append("t", &at, [("x", values)]).forget(1.))
+            .unwrap();
+        let mut files = BTreeMap::new();
+        data.snapshot()
+            .to_tiles(8, |path, bytes| {
+                files.insert(path.to_owned(), bytes.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        let manifest = Manifest::from_bytes(&files[MANIFEST]).unwrap().unwrap();
+        let field = &manifest.fields[0];
+        assert_eq!(field.frames, 1..16);
+        assert_eq!(field.index.domain, Some([1., 1.]));
+        assert_eq!(field.index.anchors, [Anchor(1, 1.), Anchor(8, 8.)]);
+        assert_eq!(field.index.last, Some(15.));
+        assert_eq!(field.levels.at(0), [[1, 16]]);
+        assert_eq!(field.levels.at(1), [[1, 2]]);
+        Samples::check_span("t", "x", 1, field.levels.within(1, 0..8), 1, &files["0/1/0.latk"]).unwrap();
     }
 
     #[test]

@@ -11,11 +11,10 @@
 //! Layout, tile, and GeoJSON jobs return a [`Patch`] of rows by id. Other jobs return their own
 //! format: lane words, shape columns, each table's pyramid (order and tiles), or an image file.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::data::{
-    GeometryBuilder, Id, Name, Patch, Reference, Run, SpanCoverage, Table, UNWIRED, Value, Values, read_values,
-    values_bytes,
+    GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
 };
 use crate::derive::pyramid::{Leveling, Places, Placing};
 use crate::derive::sight::Domain;
@@ -50,7 +49,6 @@ enum Kind {
 }
 
 codes!(Kind { Layered = 1, Stress = 2, Shapes = 3, Tile = 4, GeoJson = 5, Lanes = 6, Pyramid = 7, Image = 8, TimeSpan = 9 });
-codes!(SpanCoverage { Sparse = 0, Complete = 1 });
 
 /// The shapes computed from each row's geometry, for the space they draw in. On the earth they
 /// follow its projection, so a scene that changes projection shapes its rows again.
@@ -184,11 +182,14 @@ impl Job {
                 let field = input.str().ok_or_else(unread)?;
                 let level = input.u32().ok_or_else(unread)?;
                 let rows = input.u32().ok_or_else(unread)? as usize;
-                let entries = input.u64().ok_or_else(unread)?..input.u64().ok_or_else(unread)?;
-                let span = Run::checked(level, entries).ok_or_else(unread)?;
-                let coverage = input.u32().and_then(SpanCoverage::from_code).ok_or_else(unread)?;
+                let count = input.u32().ok_or_else(unread)? as usize;
+                let ranges = input.bytes(count.checked_mul(16).ok_or_else(unread)?).ok_or_else(unread)?;
+                let expected = ranges.as_chunks::<16>().0.iter().map(|pair| {
+                    let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(pair);
+                    start..end
+                });
                 let payload = input.rest();
-                crate::data::Samples::check_span(table, field, &span, coverage, rows, payload)?;
+                crate::data::Samples::check_span(table, field, level, expected, rows, payload)?;
                 let len = payload.len();
                 let mut bytes = self.0;
                 let start = bytes.len() - len;
@@ -277,25 +278,25 @@ impl Job {
         Job(out.0)
     }
 
-    /// A job reading the entries of field `field` of `table` that time span `span` holds, with
-    /// `rows` rows, from the patch in `bytes`, as
-    /// [`Samples::check_span`](crate::data::Samples::check_span) does.
+    /// Checks that an archived field span contains exactly its manifest's occupied ranges.
     pub(crate) fn time_span(
         table: &str,
         field: &str,
-        span: &Run,
-        coverage: SpanCoverage,
+        level: u32,
+        expected: impl ExactSizeIterator<Item = Range<u64>>,
         rows: usize,
         bytes: &[u8],
     ) -> Job {
-        let mut out = job(Kind::TimeSpan, 64 + bytes.len());
+        let mut out = job(Kind::TimeSpan, 64 + bytes.len() + expected.len() * 16);
         out.str(table);
         out.str(field);
-        out.u32(span.level);
+        out.u32(level);
         out.len(rows);
-        out.u64(span.entries.start);
-        out.u64(span.entries.end);
-        out.u32(coverage.code());
+        out.len(expected.len());
+        for range in expected {
+            out.u64(range.start);
+            out.u64(range.end);
+        }
         out.bytes(bytes);
         Job(out.0)
     }

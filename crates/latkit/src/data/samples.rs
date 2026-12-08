@@ -33,13 +33,6 @@ pub(crate) const LEVELS: u32 = 6;
 /// The highest level the format allows: a bucket of `8^21 = 2^63` frames still fits a `u64`.
 pub(crate) const MAX_LEVEL: u32 = 21;
 
-/// Whether a fetched span may have gaps in the entries it covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SpanCoverage {
-    Sparse,
-    Complete,
-}
-
 /// Each prepared run starts with f64 coordinates, even after an odd number of f32 values.
 fn coordinate_padding(offset: usize) -> usize {
     (8 - offset % 8) % 8
@@ -1245,27 +1238,34 @@ impl Samples {
     pub(crate) fn check_span(
         table: &str,
         field: &str,
-        span: &Run,
-        coverage: SpanCoverage,
+        level: u32,
+        expected: impl Iterator<Item = Range<u64>>,
         rows: usize,
         bytes: &[u8],
     ) -> Result<()> {
         let parsed = SpanFile::parse(bytes).ok_or_else(|| Error::invalid("invalid field span"))?;
-        let mut next = span.entries.start;
-        if parsed.table != table
-            || parsed.field != field
-            || parsed.rows != rows
-            || parsed.level != span.level
-            || parsed.runs.iter().any(|(run, _)| {
-                let bad = run.entries.start < next
-                    || run.entries.end > span.entries.end
-                    || (coverage == SpanCoverage::Complete && run.entries.start != next);
+        if parsed.table != table || parsed.field != field || parsed.rows != rows || parsed.level != level {
+            return Err(Error::invalid("field span does not match the requested field"));
+        }
+        // A file may split one occupied range into adjacent runs. Consume the advertised
+        // entries in order so a missing entry or an entry inside a gap fails the whole tile.
+        let mismatch = || Error::invalid("field span does not cover the advertised entries");
+        if parsed.runs.is_empty() {
+            return Err(mismatch());
+        }
+        let mut runs = parsed.runs.into_iter();
+        for range in expected {
+            let mut next = range.start;
+            while next < range.end {
+                let (run, _) = runs.next().ok_or_else(mismatch)?;
+                if run.entries.start != next || run.entries.end > range.end {
+                    return Err(mismatch());
+                }
                 next = run.entries.end;
-                bad
-            })
-            || (coverage == SpanCoverage::Complete && next != span.entries.end)
-        {
-            return Err(Error::invalid("field span does not cover the requested entries"));
+            }
+        }
+        if runs.next().is_some() {
+            return Err(mismatch());
         }
         Ok(())
     }
@@ -1541,6 +1541,17 @@ impl Samples {
                 join(&mut runs, Run { level, entries });
             }
         }
+        runs
+    }
+
+    /// Entries a time archive can publish. A bucket crossing the retention boundary may
+    /// still serve an in-memory view, but its extrema include frames the archive has dropped.
+    pub(super) fn archive_runs(&self) -> Vec<Run> {
+        let mut runs = self.runs();
+        runs.retain_mut(|run| {
+            run.entries.start = run.entries.start.max(self.start.div_ceil(bucket_frames(run.level)));
+            !run.entries.is_empty()
+        });
         runs
     }
 
@@ -2696,13 +2707,12 @@ mod tests {
 
     #[test]
     fn sparse_span_payloads_align_each_coordinate_run() {
-        let span = Run { level: 0, entries: 0..8 };
         let mut samples = Samples::default();
         for (entry, t, v) in [(1, 1.25, 2.5), (6, 6.75, 7.5)] {
             samples.insert(&Run { level: 0, entries: entry..entry + 1 }, &[t], &[v], 1, &[]).unwrap();
         }
         let archive = samples.span_bytes("t", "v", 1, &samples.runs());
-        Samples::check_span("t", "v", &span, SpanCoverage::Sparse, 1, &archive).unwrap();
+        Samples::check_span("t", "v", 0, [1..2, 6..7].into_iter(), 1, &archive).unwrap();
         let bytes = &archive;
         let mut unaligned = vec![0];
         unaligned.extend_from_slice(bytes);
@@ -2713,7 +2723,11 @@ mod tests {
             assert_eq!(decoded.value(0, 6), Some(7.5));
         }
         assert!(Samples::prepared_span(&bytes[..bytes.len() - 1]).is_none());
-        assert!(Samples::check_span("t", "v", &span, SpanCoverage::Complete, 1, &archive).is_err());
+        // Reject missing, extra, or shifted entries, including a file that ends early.
+        for expected in [vec![1..2, 5..7], vec![1..2, 6..7, 7..8], vec![1..2, 5..6]] {
+            assert!(Samples::check_span("t", "v", 0, expected.into_iter(), 1, &archive).is_err());
+        }
+        assert!(Samples::check_span("t", "v", 0, std::iter::once(1..2), 1, &archive).is_err());
     }
 
     #[test]

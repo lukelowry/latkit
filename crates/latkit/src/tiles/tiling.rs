@@ -23,7 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::retry::Retry;
 use super::{Key, ancestry};
-use crate::data::{Patch, SpanCoverage};
+use crate::data::Patch;
 use crate::derive::Jobs;
 use crate::host::Request;
 use crate::{Error, Pending};
@@ -56,9 +56,9 @@ pub(crate) enum Decoding {
 
 /// Fetches and decodes a tiling's pieces.
 pub(crate) trait Pieces<K: Key> {
-    /// The coverage a time span must decode with. Vector tiles have no span.
-    fn span_coverage(&self) -> Option<SpanCoverage> {
-        None
+    /// Time spans are requested only for occupied entries. Each must arrive and validate.
+    fn is_time_span(&self) -> bool {
+        false
     }
     /// How to fetch `key`.
     fn request(&mut self, key: K, jobs: &Jobs<'_>) -> Requested;
@@ -200,7 +200,7 @@ impl<K: Key> Tiling<K> {
         jobs: &Jobs<'_>,
     ) -> Drawn<K> {
         self.tick = UPDATES.fetch_add(1, Ordering::Relaxed) + 1;
-        self.land(pieces.span_coverage(), jobs.waker());
+        self.land(pieces.is_time_span(), jobs.waker());
         self.land_decodes(jobs.waker());
         // Decode wanted keys once fetched, and the fetched ancestors of keys still loading as
         // placeholders. Fetch the rest. A piece whose decode finishes at once draws at once.
@@ -315,8 +315,8 @@ impl<K: Key> Tiling<K> {
     }
 
     /// Collects finished fetches. A time span keeps its last failure until its replacement decodes
-    /// successfully or arrives empty where gaps are allowed.
-    fn land(&mut self, coverage: Option<SpanCoverage>, waker: &Waker) {
+    /// successfully.
+    fn land(&mut self, time_span: bool, waker: &Waker) {
         let fetched: Vec<_> = self.fetching.iter().filter_map(|(key, p)| p.take().map(|r| (*key, r))).collect();
         for (key, result) in fetched {
             self.fetching.remove(&key);
@@ -337,12 +337,13 @@ impl<K: Key> Tiling<K> {
                     }
                     let prior = self.held.get_mut(&key).and_then(|h| h.failure.take());
                     let held = self.hold(key, bytes);
-                    if coverage.is_some() && !held.bytes.is_empty() {
+                    if time_span {
                         held.failure = prior;
-                        held.checking = held.failure.is_some();
-                    } else if coverage == Some(SpanCoverage::Complete) {
-                        held.failure = prior;
-                        held.fail(Error::Io("an archived span is missing".into()), waker);
+                        if held.bytes.is_empty() {
+                            held.fail(Error::Io("an archived span is missing".into()), waker);
+                        } else {
+                            held.checking = held.failure.is_some();
+                        }
                     }
                     if stale {
                         self.renewing.insert(key);
@@ -437,7 +438,7 @@ impl<K: Key> Tiling<K> {
             return;
         }
         let Some(held) = self.held.get(&key) else { return };
-        if pieces.span_coverage() == Some(SpanCoverage::Complete) && held.failure.is_some() && !held.checking {
+        if pieces.is_time_span() && held.failure.is_some() && !held.checking {
             return;
         }
         if !held.bytes.is_empty() && self.decoding.len() >= REQUESTS {
@@ -543,54 +544,53 @@ mod tests {
 
     #[test]
     fn failed_spans_keep_their_backoff_until_a_valid_replacement_lands() {
-        struct Spans(SpanCoverage);
+        struct Spans;
         impl Pieces<Span> for Spans {
-            fn span_coverage(&self) -> Option<SpanCoverage> {
-                Some(self.0)
+            fn is_time_span(&self) -> bool {
+                true
             }
             fn request(&mut self, _: Span, _: &Jobs<'_>) -> Requested {
                 Requested::Wait
             }
             fn decode(&self, _: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
-                let run = crate::data::Run { level: 0, entries: 0..1 };
-                Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span("t", "v", &run, self.0, 1, bytes)))
+                Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
+                    "t",
+                    "v",
+                    0,
+                    std::iter::once(0..1),
+                    1,
+                    bytes,
+                )))
             }
         }
         let (counters, errors) = (Counters::default(), Arc::new(Mutex::new(Vec::new())));
         let jobs = Jobs::new(None, Waker::noop(), &counters, &errors);
         let a = Span { level: 0, index: 0 };
         let b = Span { level: 0, index: 1 };
-        for coverage in [SpanCoverage::Sparse, SpanCoverage::Complete] {
-            let mut pieces = Spans(coverage);
-            let mut tiling = Tiling::default();
-            for failures in 1..=2 {
-                tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
-                tiling.land(Some(coverage), jobs.waker());
-                assert_eq!(tiling.held[&a].checking, failures > 1);
-                assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_some());
-                assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), failures);
-                assert!(tiling.update(2, &[b], 0, &mut pieces, &jobs).failure.is_none());
-            }
-            let mut samples = crate::data::Samples::default();
-            samples.append(&[0.], &crate::Values::from(vec![7.]), 1).unwrap();
-            let valid = samples.span_bytes("t", "v", 1, &samples.runs());
-            tiling.fetching.insert(a, Pending::ready(Ok(valid)));
-            assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_none());
-            assert_eq!(tiling.samples(&a).unwrap().value(0, 0), Some(7.));
-
-            // An empty replacement settles a sparse span and fails a complete one.
+        let mut pieces = Spans;
+        let mut tiling = Tiling::default();
+        for failures in 1..=2 {
             tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
+            tiling.land(true, jobs.waker());
+            assert_eq!(tiling.held[&a].checking, failures > 1);
             assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_some());
-            tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
-            let empty = tiling.update(1, &[a], 0, &mut pieces, &jobs);
-            match coverage {
-                SpanCoverage::Sparse => assert!(empty.failure.is_none() && !empty.standing_in),
-                SpanCoverage::Complete => {
-                    assert!(empty.failure.is_some() && empty.standing_in);
-                    assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), 2);
-                }
-            }
+            assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), failures);
+            assert!(tiling.update(2, &[b], 0, &mut pieces, &jobs).failure.is_none());
         }
+        let mut samples = crate::data::Samples::default();
+        samples.append(&[0.], &crate::Values::from(vec![7.]), 1).unwrap();
+        let valid = samples.span_bytes("t", "v", 1, &samples.runs());
+        tiling.fetching.insert(a, Pending::ready(Ok(valid)));
+        assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_none());
+        assert_eq!(tiling.samples(&a).unwrap().value(0, 0), Some(7.));
+
+        // An empty response to an occupied tile keeps the failure and retry history.
+        tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
+        assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_some());
+        tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
+        let empty = tiling.update(1, &[a], 0, &mut pieces, &jobs);
+        assert!(empty.failure.is_some() && empty.standing_in);
+        assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), 2);
     }
 
     #[test]
