@@ -439,19 +439,12 @@ impl Op {
             Op::Frames { table, field, run, at, values, buckets } => {
                 let i = data.position(&table).map_err(|_| Error::invalid("no such table").at(&table))?;
                 let target = &mut data.tables[i];
-                let per_row = run.len() * super::samples::sides(run.level);
-                let rows = values.len().checked_div(per_row).unwrap_or(0);
-                if rows > target.len() {
-                    return Err(Error::invalid(format!("values for {rows} rows, but the table has {}", target.len()))
-                        .at(&field)
-                        .at(&table));
-                }
                 let mut samples = match target.field_named(&field) {
                     None => Samples::default(),
                     Some(Field::Sampled(samples, _)) => samples.clone(),
                     Some(_) => return Err(Error::invalid("not a sampled field").at(&field).at(&table)),
                 };
-                samples.write_run(&run, &at, &values, rows, &buckets).map_err(|e| e.at(&field).at(&table))?;
+                samples.write_run(&run, &at, &values, target.len(), &buckets).map_err(|e| e.at(&field).at(&table))?;
                 target.insert(field, Field::Sampled(samples, Version::next()));
                 Ok(())
             }

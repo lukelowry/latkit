@@ -56,6 +56,16 @@ test('replacing the final frame gives the same envelope before and after seriali
   const data = new Data('history').replace('t', [1]);
   t.after(() => data.destroy());
   data.append('t', [0, 1, 2, 3, 4, 5, 6, 7], { x: [1, 1, 1, 1, 1, 1, 1, 9999] });
+  const before = data.toBytes();
+  for (const [first, time] of [
+    [7, 4.5],
+    [10, 6],
+  ]) {
+    assert.throws(() => data.frames('t', 'x', { kind: 'frames', first, at: [time], values: [1] }), {
+      code: 'invalid',
+    });
+    assert.deepEqual(data.toBytes(), before);
+  }
   data.frames('t', 'x', { kind: 'frames', first: 7, at: [7], values: [1] });
   const restored = await Data.read(data.toBytes());
   t.after(() => restored.destroy());
@@ -808,6 +818,10 @@ test('sampled patches preserve raw frames and complete buckets across gaps', asy
   assert.deepEqual(data.describe().span, [0, 101]);
   assert.equal(data.get('Bus', 2, 'v', { at: 101 }), 4);
   assert.equal(data.get('Bus', 1, 'v', { at: 50 }), null, 'a gap has no frame');
+  assert.throws(
+    () => data.frames('Bus', 'v', { kind: 'frames', first: 90, at: [101], values: [1, 2] }),
+    { code: 'invalid' },
+  );
   const again = new Patch().frames('Bus', 'v', {
     kind: 'frames',
     first: 100,

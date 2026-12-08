@@ -750,11 +750,8 @@ impl RecordingHead {
         let mut samples = Self::sample(data, &field.table, &field.field).expect("given frames").clone();
         let end = samples.end();
         samples.reads(0..end);
-        for level in 0..=LEVELS {
-            if level > 0 {
-                samples.derive(level)?;
-            }
-            samples.check_order(level)?;
+        for level in 1..=LEVELS {
+            samples.derive(level)?;
         }
         let runs = samples.runs();
         field.index = Arc::new(FieldIndex::handoff(&samples, field.chunk, &runs));

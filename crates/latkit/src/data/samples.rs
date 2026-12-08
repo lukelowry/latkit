@@ -755,6 +755,28 @@ fn first_range<T: Copy>(log: &Log<Page<T>>, entries: Range<u64>) -> Option<Range
     })
 }
 
+/// The last coordinate held in the range, including across gaps and clipped pages.
+fn last_coordinate_in(log: &Log<AxisPage>, entries: Range<u64>) -> Option<f64> {
+    if entries.is_empty() {
+        return None;
+    }
+    log.read(|pages| {
+        let stop = pages.partition_point(|p| p.begin() < entries.end);
+        let mut end = entries.end;
+        for page in pages[..stop].iter().rev() {
+            let past = page.end().min(end);
+            if page.begin().max(entries.start) < past {
+                return page.coordinate(past - 1, 1);
+            }
+            end = page.begin();
+            if end <= entries.start {
+                break;
+            }
+        }
+        None
+    })
+}
+
 /// Inserts `page` into `log` in entry order. No page of `log` may contain its entries.
 fn place<T: Copy>(log: &mut Log<Page<T>>, page: Page<T>) {
     let (at, tip) = log.read(|pages| {
@@ -1775,8 +1797,18 @@ impl Samples {
         }
         let visible = self.visible(level);
         let within = run.entries.start.max(visible.start)..run.entries.end.min(visible.end);
-        if self.axes.get(level as usize).is_some_and(|log| first_held(log, within).is_some()) {
-            return Err(Error::invalid(format!("entries {:?} of level {level} are already present", run.entries)));
+        if let Some(log) = self.axes.get(level as usize) {
+            if first_held(log, within).is_some() {
+                return Err(Error::invalid(format!("entries {:?} of level {level} are already present", run.entries)));
+            }
+            let before = last_coordinate_in(log, visible.start..run.entries.start.min(visible.end));
+            let after = first_held(log, run.entries.end.max(visible.start)..visible.end)
+                .and_then(|i| self.coordinate(level, i, 0));
+            if before.is_some_and(|t| t > coordinates[0])
+                || after.is_some_and(|t| t < coordinates[coordinates.len() - 1])
+            {
+                return Err(Error::invalid("a field's coordinates must not decrease between runs"));
+            }
         }
         if self.lineage == UNWRITTEN {
             self.lineage = new_lineage();
@@ -1841,12 +1873,17 @@ impl Samples {
         run: &Run,
         at: &[f64],
         values: &[f32],
-        rows: usize,
+        table_rows: usize,
         buckets: &[BucketInfo],
     ) -> Result<()> {
         let level = run.level;
         if Run::checked(level, run.entries.clone()).is_none() {
             return Err(Error::invalid("invalid sampled run range or level"));
+        }
+        let per_row = run.sizes(1).ok_or_else(|| Error::invalid("too many entries"))?.1;
+        let rows = values.len() / per_row;
+        if rows > table_rows {
+            return Err(Error::invalid(format!("values for {rows} rows, but the table has {table_rows}")));
         }
         let visible = self.visible(level);
         let replaced = self.axes.get(level as usize).is_some_and(|log| {
@@ -1861,25 +1898,25 @@ impl Samples {
             self.filling = Arc::default();
         }
         self.insert(run, at, values, rows, buckets)?;
-        if replaced {
-            let frames = run.frames();
-            for parent in level + 1..=top {
-                let width = bucket_frames(parent);
-                let entries = frames.start / width..frames.end.div_ceil(width);
+        let frames = run.frames();
+        for parent in level.min(top + 1).max(1)..=top.max(level) {
+            let width = bucket_frames(parent);
+            let entries =
+                if parent > top { self.visible(parent) } else { frames.start / width..frames.end.div_ceil(width) };
+            if replaced && parent > level {
                 self.remove(&Run { level: parent, entries: entries.clone() });
-                self.derive_within(parent, entries)?;
             }
+            self.derive_within(parent, entries, parent == level || !replaced)?;
         }
         Ok(())
     }
 
-    /// Writes each missing bucket of `level` whose eight entries one level below are all present.
-    /// Decoding uses it to rebuild the buckets the binary format omits.
+    /// Writes each missing bucket whose eight children are present.
     pub(crate) fn derive(&mut self, level: u32) -> Result<()> {
-        self.derive_within(level, self.visible(level))
+        self.derive_within(level, self.visible(level), false)
     }
 
-    fn derive_within(&mut self, level: u32, entries: Range<u64>) -> Result<()> {
+    fn derive_within(&mut self, level: u32, entries: Range<u64>, check_held: bool) -> Result<()> {
         let children = entries.start.saturating_mul(8)..entries.end.saturating_mul(8);
         let mut below = Vec::new();
         for (_, entries) in self.axis_pages(level - 1, children) {
@@ -1887,50 +1924,63 @@ impl Samples {
         }
         for run in below {
             let buckets = run.entries.start.div_ceil(8)..run.entries.end / 8;
-            for missing in self.missing(level, buckets) {
-                let rows = self.rows();
-                let run = Run { level, entries: missing };
-                let logs = self.logs_at(self.blocks.len(), level);
-                let n = run.len();
-                let mut coordinates = Vec::with_capacity(n * 2);
-                let mut values = vec![f32::NAN; n * 2 * rows];
-                let mut infos = Vec::with_capacity(n);
-                for (i, entry) in run.entries.clone().enumerate() {
-                    let children = entry * 8..entry * 8 + 8;
-                    coordinates.extend([
-                        self.coordinate(level - 1, children.start, 0).expect("held child"),
-                        self.coordinate(level - 1, children.end - 1, 1).expect("held child"),
-                    ]);
-                    let summaries = read_bucket(&logs, level, &children);
-                    for (block, summary) in summaries.iter().enumerate() {
-                        for (side, v) in summary.sides.iter().enumerate() {
-                            let start = (side * n + i) * rows + block * PAGE_ROWS;
-                            values[start..start + v.len()].copy_from_slice(v);
-                        }
-                    }
-                    let pages = held(&logs.axes[level as usize - 1], children);
-                    infos.push(bucket_info(time_signature(level, &pages), &summaries));
+            if check_held {
+                for (_, entries) in self.axis_pages(level, buckets.clone()) {
+                    self.derive_run(&Run { level, entries }, true)?;
                 }
-                self.insert(&run, &coordinates, &values, rows, &infos)?;
+            }
+            for entries in self.missing(level, buckets) {
+                self.derive_run(&Run { level, entries }, false)?;
             }
         }
         Ok(())
     }
 
-    /// Each inserted run is ordered internally. Check the seams between its pages and the other
-    /// pages of this level, including across gaps whose entries live in the archive.
-    pub(super) fn check_order(&self, level: u32) -> Result<()> {
-        if let Some(log) = self.axes.get(level as usize) {
-            let pages = held(log, self.visible(level));
-            for pair in pages.windows(2) {
-                let (a, left) = &pair[0];
-                let (b, right) = &pair[1];
-                if a.coordinate(left.end - 1, 1) > b.coordinate(right.start, 0) {
-                    return Err(Error::invalid("a field's coordinates must not decrease between runs"));
+    fn derive_run(&mut self, run: &Run, present: bool) -> Result<()> {
+        let level = run.level;
+        let children = run.entries.start * 8..run.entries.end * 8;
+        let rows = (0..self.blocks.len())
+            .rev()
+            .find_map(|block| {
+                let width = |k, entries| self.pages(block, k, 0, entries).iter().map(|(p, _)| p.per as usize).max();
+                let below = width(level - 1, children.clone());
+                let here = present.then(|| width(level, run.entries.clone())).flatten();
+                below.max(here).map(|width| block * PAGE_ROWS + width)
+            })
+            .unwrap_or(0);
+        let logs = self.logs_at(self.blocks.len(), level);
+        let n = run.len();
+        let mut coordinates = Vec::with_capacity(n * 2);
+        let mut values = vec![f32::NAN; n * 2 * rows];
+        let mut infos = Vec::with_capacity(n);
+        for (i, entry) in run.entries.clone().enumerate() {
+            let children = entry * 8..entry * 8 + 8;
+            let pages = held(&logs.axes[level as usize - 1], children.clone());
+            coordinates.extend([
+                pages[0].0.coordinate(children.start, 0).expect("held child"),
+                pages.last().expect("held children").0.coordinate(children.end - 1, 1).expect("held child"),
+            ]);
+            let summaries = read_bucket(&logs, level, &children);
+            for (block, summary) in summaries.iter().enumerate() {
+                for (side, v) in summary.sides.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                    let start = (side * n + i) * rows + block * PAGE_ROWS;
+                    values[start..start + v.len()].copy_from_slice(v);
                 }
             }
+            infos.push(bucket_info(time_signature(level, &pages), &summaries));
         }
-        Ok(())
+        if present {
+            let (at, stored) = self.read_all(run, rows);
+            if !at.iter().zip(coordinates).all(|(a, b)| a.to_bits() == b.to_bits())
+                || !stored.iter().zip(values).all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+                || self.bucket_infos(run) != infos
+            {
+                return Err(Error::invalid(format!("level {level} bucket conflicts with its children")));
+            }
+            Ok(())
+        } else {
+            self.insert(run, &coordinates, &values, rows, &infos)
+        }
     }
 
     /// The ranges of `entries` of `level` that are not present.
@@ -1952,15 +2002,6 @@ impl Samples {
             out.push(at..entries.end);
         }
         out
-    }
-
-    /// The number of rows the row blocks' pages store values for.
-    fn rows(&self) -> usize {
-        let block_rows = |b: usize| self.blocks[b].iter().filter_map(|log| log.last().map(|p| p.per as usize)).max();
-        (0..self.blocks.len())
-            .rev()
-            .find_map(|b| block_rows(b).filter(|&r| r > 0).map(|r| b * PAGE_ROWS + r))
-            .unwrap_or(0)
     }
 
     /// `run`'s coordinates, and its values for rows `rows` in that order, in

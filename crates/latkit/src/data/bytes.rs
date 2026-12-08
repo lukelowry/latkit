@@ -711,6 +711,42 @@ mod tests {
     }
 
     #[test]
+    fn explicit_buckets_agree_with_their_children_in_either_write_order() {
+        let at: Vec<_> = (0..64).map(f64::from).collect();
+        let values: Vec<_> = (0..64).map(|i| i as f32).collect();
+        let bucket = |at: &[f64], values: &[f32]| {
+            let mut samples = Samples::default();
+            samples.append(at, &Values::from(values.to_vec()), 1).unwrap();
+            Patch::from_span(&samples.span_bytes("T", "v", 1, &[Run { level: 2, entries: 0..1 }])).unwrap()
+        };
+        let raw = Patch::new().frames("T", "v", crate::FrameRun::raw(0, at.clone(), values.clone()));
+        let appended = Patch::new().append("T", at.clone(), [("v", values.clone())]);
+        let good = bucket(&at, &values);
+        let mut shifted = at.clone();
+        shifted[1] = 1.5;
+        let mut peak = values.clone();
+        peak[1] = 100.;
+        let mut gap = values.clone();
+        gap[1] = f32::NAN;
+        for conflict in [bucket(&shifted, &values), bucket(&at, &peak), bucket(&at, &gap)] {
+            for (first, second, repair) in [
+                (&raw, &conflict, good.clone()),
+                (&appended, &conflict, good.clone()),
+                (&conflict, &raw, good.clone().extend(raw.clone())),
+            ] {
+                let data = Data::new("test");
+                data.apply(Patch::new().replace(Table::new("T", Ids::count(1))).extend(first.clone())).unwrap();
+                let before = data.snapshot().to_bytes();
+                assert!(data.apply(second.clone()).is_err());
+                assert_eq!(data.snapshot().to_bytes(), before);
+                data.apply(repair).unwrap();
+                let bytes = data.snapshot().to_bytes();
+                assert_eq!(Snapshot::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+            }
+        }
+    }
+
+    #[test]
     fn frame_overflow_is_atomic_and_high_levels_round_trip() {
         let data = Data::new("test");
         data.apply(Patch::new().replace(Table::new("T", Ids::count(1))).frames(
