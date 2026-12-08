@@ -252,8 +252,11 @@ export class Expr {
 export class Mapped extends Expr {
   /**
    * Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-   * the input field holds, in every frame of a sampled field, so colors stay put as `at` moves.
-   * Without it, the domain fits the values shown.
+   * the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
+   * is a field, times a value plus a value, which may each read fields without frames, of the row
+   * or joined to it:
+   * `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
+   * fits the values shown.
    */
   domain(low: number, high: number): Mapped;
   domain(all: 'all'): Mapped;
@@ -328,6 +331,11 @@ export const pointer = (): Expr => state('pointer');
 export const elapsed = (): Expr => state('elapsed');
 /** The camera's zoom: the web mercator level on the earth, log₂ CSS pixels per unit elsewhere. */
 export const zoom = (): Expr => state('zoom');
+/**
+ * The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
+ * mapped through a colormap, each sample's own.
+ */
+export const coordinate = (): Expr => state('coordinate');
 
 /**
  * A size in position units (degrees on the earth) in any space, so it scales as the view zooms.

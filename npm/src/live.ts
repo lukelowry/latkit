@@ -116,12 +116,12 @@ interface Frontier {
   archived: Ends;
   last: (number | null)[];
   /** Per-field indexes produced and read by the recording module. */
-  indexes: ({
+  indexes: {
     domain: [number, number] | null;
     stride: number;
-    anchors: number[];
+    anchors: [number, number][];
     last: number | null;
-  } | null)[];
+  }[];
   final: boolean;
 }
 interface Checkpoint extends Frontier {

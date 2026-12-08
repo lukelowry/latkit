@@ -52,6 +52,99 @@ async function framesFrom(writer, patch) {
   }
 }
 
+test('replacing the final frame gives the same envelope before and after serialization', async (t) => {
+  const data = new Data('history').replace('t', [1]);
+  t.after(() => data.destroy());
+  data.append('t', [0, 1, 2, 3, 4, 5, 6, 7], { x: [1, 1, 1, 1, 1, 1, 1, 9999] });
+  const before = data.toBytes();
+  for (const [first, time] of [
+    [7, 4.5],
+    [10, 6],
+  ]) {
+    assert.throws(() => data.frames('t', 'x', { kind: 'frames', first, at: [time], values: [1] }), {
+      code: 'invalid',
+    });
+    assert.deepEqual(data.toBytes(), before);
+  }
+  data.frames('t', 'x', { kind: 'frames', first: 7, at: [7], values: [1] });
+  const restored = await Data.read(data.toBytes());
+  t.after(() => restored.destroy());
+  const request = { table: 't', field: 'x', range: [0, 7], spans: 1 };
+  assert.deepEqual([...data.envelope(request).greatest], [1]);
+  assert.deepEqual(restored.envelope(request), data.envelope(request));
+});
+
+test('sparse frame retries preserve history and every level respects the same timestamps', async (t) => {
+  const make = () => {
+    const data = new Data('sparse').replace('t', [1]);
+    t.after(() => data.destroy());
+    return data;
+  };
+  const bucket = {
+    kind: 'buckets',
+    level: 1,
+    first: 1,
+    at: [100, 107],
+    values: [0, 7],
+    buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+  };
+  const raw = (first, at) => ({ kind: 'frames', first, at: [at], values: [7] });
+  const tail = raw(15, 107);
+  const data = make().frames('t', 'x', bucket).frames('t', 'x', tail);
+  const before = data.toBytes();
+  data.frames('t', 'x', tail);
+  assert.deepEqual(data.toBytes(), before);
+  assert.deepEqual(data.describe().span, [100, 107]);
+  const copy = await Data.read(data.toBytes());
+  t.after(() => copy.destroy());
+  assert.deepEqual(copy.describe().span, [100, 107]);
+
+  for (const invalid of [raw(7, 101), raw(8, 101), raw(11, 108), raw(16, 8)]) {
+    assert.throws(() => data.frames('t', 'x', invalid), { code: 'invalid' });
+    assert.deepEqual(data.toBytes(), before);
+    const reverse = make().frames('t', 'x', invalid);
+    assert.throws(() => reverse.frames('t', 'x', bucket), { code: 'invalid' });
+  }
+  data.frames('t', 'x', { kind: 'frames', first: 15, at: [107, 107], values: [7, 8] });
+  data.append('t', [108], { x: [9] });
+  assert.deepEqual(data.describe().span, [100, 108]);
+});
+
+test('a sparse write on a snapshot keeps other versions out of its gap', async (t) => {
+  const times = Array.from({ length: 8 }, (_, i) => i);
+  for (const appendFirst of [true, false]) {
+    const data = new Data('fork').replace('t', [1]).append('t', times, { x: times });
+    const base = data.snapshot();
+    t.after(() => {
+      base.destroy();
+      data.destroy();
+    });
+    const append = () =>
+      data.append(
+        't',
+        times.map((i) => i + 8),
+        { x: times.map(() => 5000) },
+      );
+    if (appendFirst) append().restore(base);
+    data.frames('t', 'x', { kind: 'frames', first: 16, at: [16], values: [16] });
+    const sparse = data.snapshot();
+    t.after(() => sparse.destroy());
+    if (!appendFirst) {
+      data.restore(base);
+      append();
+    }
+    const copy = await Data.read(sparse.toBytes());
+    t.after(() => copy.destroy());
+    for (const view of [sparse, copy]) {
+      assert.equal(view.get('t', 1, 'x', { at: 10 }), null);
+      assert.deepEqual(
+        [...view.envelope({ table: 't', field: 'x', range: [0, 16], spans: 1 }).greatest],
+        [16],
+      );
+    }
+  }
+});
+
 test('fields join a recording as they are appended, and a listener that adds one takes its head', async (t) => {
   const files = new Map();
   const write = async (path, bytes) => {
@@ -110,7 +203,8 @@ test('fields join a recording as they are appended, and a listener that adds one
     'entries of a field the reader does not hold',
   );
   // Frames end a field's history: `q` joins with its two frames, and more move it on.
-  const ending = (first, at, values) => new Patch().frames('Bus', 'q', { first, at, values });
+  const ending = (first, at, values) =>
+    new Patch().frames('Bus', 'q', { kind: 'frames', first, at, values });
   await writer.append(ending(0, [0, 1], [1, 2, 3, 4]));
   await writer.append(ending(1, [1, 2], [3, 4, 5, 6]));
   await assert.rejects(
@@ -271,7 +365,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   reused.set(original);
   const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR04');
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR05');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -404,19 +498,19 @@ test('live readers recover at a bad publication', async () => {
     store,
     recording: 'run',
     chunk: 8,
-    maxPendingBytes: 42_432,
+    maxPendingBytes: 46_000,
   });
   // The index as created: readers below open before any publication the writer makes.
   const created = files.get('live.json');
   const at = Array.from({ length: 70 }, (_, i) => i);
   const patch = new Patch('grid').append('Bus', at, { v: new Float64Array(7000) });
-  assert(patch.byteLength > 42_432);
-  const tooLong = Uint8Array.from([0x4c, 0x41, 0x54, 0x4b, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert(patch.byteLength > 46_000);
+  const tooLong = Uint8Array.from([0x4c, 0x54, 0x50, 0x31, 0, 0, 0, 0, 0, 0, 0, 0]);
   new DataView(tooLong.buffer).setBigUint64(4, 1n << 29n, true);
   await assert.rejects(
     writer.append(tooLong),
     { code: 'limit' },
-    'an oversized LATK frame fails from the header',
+    'an oversized LTP1 frame fails from the header',
   );
   const batch = await framesFrom(writer, patch);
   const zero = [0n, 0n, 0n, 0n, 0n, 0n, 0n];
@@ -773,24 +867,49 @@ test('appended frames retain their values', () => {
   data.destroy();
 });
 
-test('time tiles store runs of a sampled field with gaps between them', async () => {
+test('sampled patches preserve raw frames and complete buckets across gaps', async () => {
   const data = new Data('grid').apply(new Patch().replace('Bus', [1, 2], { x: [1, 2] }));
   data.apply(
     new Patch()
       .frames('Bus', 'v', {
+        kind: 'frames',
         first: 100,
         at: Float64Array.of(0, 100, 101, 999).subarray(1, 3),
         values: Float32Array.of(1, 2, 3, 4),
       })
-      .frames('Bus', 'v', { level: 1, first: 0, at: [0, 7], values: [0.5, 0.25, 1.5, 1.25] }),
+      .frames('Bus', 'v', {
+        kind: 'buckets',
+        buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+        level: 1,
+        first: 0,
+        at: [0, 7],
+        values: [0.5, 0.25, 1.5, 1.25],
+      }),
   );
   assert.deepEqual(data.describe().span, [0, 101]);
   assert.equal(data.get('Bus', 2, 'v', { at: 101 }), 4);
   assert.equal(data.get('Bus', 1, 'v', { at: 50 }), null, 'a gap has no frame');
-  const again = new Patch().frames('Bus', 'v', { first: 100, at: [100], values: [1, 2] });
+  assert.throws(
+    () => data.frames('Bus', 'v', { kind: 'frames', first: 90, at: [101], values: [1, 2] }),
+    { code: 'invalid' },
+  );
+  const again = new Patch().frames('Bus', 'v', {
+    kind: 'frames',
+    first: 100,
+    at: [100],
+    values: [1, 2],
+  });
   assert.throws(() => data.apply(again), { code: 'invalid' }, 'frames already stored');
   assert.throws(
-    () => new Patch().frames('Bus', 'v', { level: 1, first: 0, at: [0, 7, 9], values: [1] }),
+    () =>
+      new Patch().frames('Bus', 'v', {
+        kind: 'buckets',
+        buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+        level: 1,
+        first: 0,
+        at: [0, 7, 9],
+        values: [1],
+      }),
     { code: 'invalid' },
   );
   const back = new Data('grid').apply(await Patch.read(data.toBytes()));
@@ -1019,7 +1138,12 @@ test('the patch fixture and frame indexes past 2^32 agree with Rust', () => {
       .trim(),
     'hex',
   );
-  const patch = new Patch().frames('T', 'v', { first: 2 ** 32 + 3, at: [0, 1], values: [1, 2] });
+  const patch = new Patch().frames('T', 'v', {
+    kind: 'frames',
+    first: 2 ** 32 + 3,
+    at: [0, 1],
+    values: [1, 2],
+  });
   assert.deepEqual(Buffer.from(patch.toBytes()), fixture);
   const data = new Data('test').apply(new Patch().replace('T', { count: 1 }).extend(patch));
   data.apply(new Patch().append('T', 2, { v: [3] }));
@@ -1027,7 +1151,13 @@ test('the patch fixture and frame indexes past 2^32 agree with Rust', () => {
   assert.deepEqual(data.describe().span, [0, 2]);
   data.destroy();
   assert.throws(
-    () => new Patch().frames('T', 'v', { first: Number.MAX_SAFE_INTEGER, at: [0], values: [1] }),
+    () =>
+      new Patch().frames('T', 'v', {
+        kind: 'frames',
+        first: Number.MAX_SAFE_INTEGER,
+        at: [0],
+        values: [1],
+      }),
     /safe/,
   );
 });

@@ -8,7 +8,7 @@
 //!
 //! | Part         | Layout                                                                       |
 //! | ------------ | ---------------------------------------------------------------------------- |
-//! | frame        | `b"LATK"`, `u64` length of the whole frame, name, `u32` op count, ops        |
+//! | frame        | `b"LTP1"`, `u64` length of the whole frame, name, `u32` op count, ops        |
 //! | op           | `u8` tag (0 axis, 1 replace, 2 set, 3 remove, 4 append, 5 forget, 6 frames), |
 //! |              | then its payload                                                             |
 //! | axis         | name, unit                                                                   |
@@ -48,7 +48,7 @@ use super::values::{Array, Values};
 use crate::wire::{In, Out};
 use crate::{Error, Result};
 
-const MAGIC: &[u8; 4] = b"LATK";
+const MAGIC: &[u8; 4] = b"LTP1";
 /// Header size in bytes: the magic and the frame's total length.
 const HEADER: usize = 12;
 
@@ -142,13 +142,13 @@ pub(crate) fn encode(patch: &Patch) -> Vec<u8> {
                 w.0.u8(OP_FORGET);
                 w.0.f64(*before);
             }
-            Op::Frames { table, field, run, at, values } => {
+            Op::Frames { table, field, run, at, values, buckets } => {
                 w.0.u8(OP_FRAMES);
                 w.0.str(table);
                 w.0.str(field);
                 let per_row = run.len() * samples::sides(run.level);
                 w.0.len(values.len().checked_div(per_row).unwrap_or(0));
-                w.run(run, at, values);
+                w.run(run, at, values, buckets);
             }
         }
     }
@@ -307,8 +307,8 @@ impl Reader<'_> {
                 OP_FRAMES => {
                     let (table, field) = (r.name()?, r.name()?);
                     let rows = r.u32()? as usize;
-                    let (run, at, values) = r.run(rows)?;
-                    Op::Frames { table, field, run, at, values }
+                    let (run, at, values, buckets) = r.run(rows)?;
+                    Op::Frames { table, field, run, at, values, buckets }
                 }
                 tag => return Err(malformed(format!("unknown operation {tag}"))),
             };
@@ -365,7 +365,7 @@ impl Writer {
                     self.0.len(runs.len());
                     for run in &runs {
                         let (at, values) = samples.read_all(run, table.len());
-                        self.run(run, &at, &values);
+                        self.run(run, &at, &values, &samples.bucket_infos(run));
                     }
                 }
             }
@@ -374,12 +374,15 @@ impl Writer {
 
     /// Writes `run`: its level, first entry, and entry count, then its coordinates `at` and its
     /// `values`.
-    fn run(&mut self, run: &Run, at: &[f64], values: &[f32]) {
+    fn run(&mut self, run: &Run, at: &[f64], values: &[f32], buckets: &[super::BucketInfo]) {
         self.0.u8(run.level as u8);
         self.0.u64(run.entries.start);
         self.0.len(run.len());
         self.0.pod(at);
         self.0.pod(values);
+        for bucket in buckets {
+            bucket.write(&mut self.0);
+        }
     }
 
     fn ids(&mut self, ids: &Ids) {
@@ -447,6 +450,8 @@ impl Writer {
         self.0.pod(values);
     }
 }
+
+type DecodedRun = (Run, Vec<f64>, Vec<f32>, Vec<super::BucketInfo>);
 
 /// Decodes one frame whose bytes are all present. `remaining` is the decoded-storage budget left.
 struct Reader<'a> {
@@ -582,7 +587,7 @@ impl Reader<'_> {
             return Err(malformed("unsupported sample level"));
         }
         let count = self.len(13)?;
-        self.charge(count, size_of::<(Run, Vec<f64>, Vec<f32>)>())?;
+        self.charge(count, size_of::<DecodedRun>())?;
         let runs = (0..count).map(|_| self.run(rows)).collect::<Result<Vec<_>>>()?;
         let mut samples = Samples::from_frame(first);
         if runs.iter().any(|(run, ..)| run.level > levels) {
@@ -592,8 +597,8 @@ impl Reader<'_> {
             if level > 0 {
                 samples.derive(level)?;
             }
-            for (run, at, values) in runs.iter().filter(|(run, ..)| run.level == level) {
-                samples.insert(run, at, values, rows)?;
+            for (run, at, values, buckets) in runs.iter().filter(|(run, ..)| run.level == level) {
+                samples.insert(run, at, values, rows, buckets)?;
             }
         }
         samples.reads(first..end);
@@ -601,7 +606,7 @@ impl Reader<'_> {
     }
 
     /// Reads a run of entries for `rows` rows: the run, its coordinates, and its values.
-    fn run(&mut self, rows: usize) -> Result<(Run, Vec<f64>, Vec<f32>)> {
+    fn run(&mut self, rows: usize) -> Result<DecodedRun> {
         let level = u32::from(self.u8()?);
         if level > MAX_LEVEL {
             return Err(malformed(format!("no level {level}")));
@@ -618,7 +623,16 @@ impl Reader<'_> {
         let (Some(coordinates), Some(values)) = (coordinates, values) else { return Err(malformed("too large")) };
         let at = self.vec(coordinates)?;
         let values = self.vec(values)?;
-        Ok((run, at, values))
+        let mut buckets = Vec::new();
+        if level > 0 {
+            self.charge(n, size_of::<super::BucketInfo>())?;
+            for _ in 0..n {
+                let (signature, words) = super::BucketInfo::encoded(&mut self.input, rows).ok_or_else(truncated)?;
+                self.charge(1, words.len())?;
+                buckets.push(super::BucketInfo::decode(signature, words));
+            }
+        }
+        Ok((run, at, values, buckets))
     }
 
     fn values(&mut self) -> Result<Values> {
@@ -676,7 +690,7 @@ mod tests {
         let hex = include_str!("../../tests/fixtures/patch.hex").trim();
         let bytes: Vec<u8> =
             (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
-        let patch = Patch::new().frames("T", "v", 0, (1_u64 << 32) + 3, [0.0, 1.0], [1.0, 2.0]);
+        let patch = Patch::new().frames("T", "v", crate::FrameRun::raw((1_u64 << 32) + 3, [0.0, 1.0], [1.0, 2.0]));
         assert_eq!(patch.to_bytes(), bytes);
         assert_eq!(Patch::from_bytes(&bytes).unwrap().to_bytes(), bytes);
         let data = Data::new("test");
@@ -697,15 +711,48 @@ mod tests {
     }
 
     #[test]
+    fn explicit_buckets_agree_with_their_children_in_either_write_order() {
+        let at: Vec<_> = (0..64).map(f64::from).collect();
+        let values: Vec<_> = (0..64).map(|i| i as f32).collect();
+        let bucket = |at: &[f64], values: &[f32]| {
+            let mut samples = Samples::default();
+            samples.append(at, &Values::from(values.to_vec()), 1).unwrap();
+            Patch::from_span(&samples.span_bytes("T", "v", 1, &[Run { level: 2, entries: 0..1 }])).unwrap()
+        };
+        let raw = Patch::new().frames("T", "v", crate::FrameRun::raw(0, at.clone(), values.clone()));
+        let appended = Patch::new().append("T", at.clone(), [("v", values.clone())]);
+        let good = bucket(&at, &values);
+        let mut shifted = at.clone();
+        shifted[1] = 1.5;
+        let mut peak = values.clone();
+        peak[1] = 100.;
+        let mut gap = values.clone();
+        gap[1] = f32::NAN;
+        for conflict in [bucket(&shifted, &values), bucket(&at, &peak), bucket(&at, &gap)] {
+            for (first, second, repair) in [
+                (&raw, &conflict, good.clone()),
+                (&appended, &conflict, good.clone()),
+                (&conflict, &raw, good.clone().extend(raw.clone())),
+            ] {
+                let data = Data::new("test");
+                data.apply(Patch::new().replace(Table::new("T", Ids::count(1))).extend(first.clone())).unwrap();
+                let before = data.snapshot().to_bytes();
+                assert!(data.apply(second.clone()).is_err());
+                assert_eq!(data.snapshot().to_bytes(), before);
+                data.apply(repair).unwrap();
+                let bytes = data.snapshot().to_bytes();
+                assert_eq!(Snapshot::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+            }
+        }
+    }
+
+    #[test]
     fn frame_overflow_is_atomic_and_high_levels_round_trip() {
         let data = Data::new("test");
         data.apply(Patch::new().replace(Table::new("T", Ids::count(1))).frames(
             "T",
             "v",
-            0,
-            u64::MAX - 1,
-            [0.0],
-            [1.0],
+            crate::FrameRun::raw(u64::MAX - 1, [0.0], [1.0]),
         ))
         .unwrap();
         let before = data.snapshot().to_bytes();
@@ -715,10 +762,13 @@ mod tests {
         data.apply(Patch::new().replace(Table::new("T", Ids::count(1))).frames(
             "T",
             "v",
-            12,
-            0,
-            [0.0, 1.0],
-            [1.0, 2.0],
+            crate::FrameRun::Buckets {
+                level: 12u32.try_into().unwrap(),
+                first: 0,
+                at: vec![0.0, 1.0],
+                values: vec![1.0, 2.0],
+                buckets: vec![crate::BucketInfo { signature: [12; 32], mixed: vec![] }],
+            },
         ))
         .unwrap();
         let data = data.snapshot();
@@ -826,12 +876,23 @@ mod tests {
     fn time_tiles_round_trip_with_gaps() {
         let data = grid();
         // The level-1 bucket of frames 64..72, then frames 200 and 201 after a gap.
-        let bucket = Patch::new().frames("Bus", "vm", 1, 8, [64.0, 71.0], [0.9, 0.95, 0.97, 1.1, 1.05, 1.0]);
-        let tile = bucket.frames("Bus", "vm", 0, 200, [200.0, 201.0], [1.0, 1.0, 1.0, 0.5, 0.5, 0.5]);
+        let bucket = Patch::new().frames(
+            "Bus",
+            "vm",
+            crate::FrameRun::Buckets {
+                level: 1u32.try_into().unwrap(),
+                first: 8,
+                at: vec![64.0, 71.0],
+                values: vec![0.9, 0.95, 0.97, 1.1, 1.05, 1.0],
+                buckets: vec![crate::BucketInfo { signature: [1; 32], mixed: vec![] }],
+            },
+        );
+        let tile =
+            bucket.frames("Bus", "vm", crate::FrameRun::raw(200, [200.0, 201.0], [1.0, 1.0, 1.0, 0.5, 0.5, 0.5]));
         let bytes = tile.to_bytes();
         assert_eq!(Patch::from_bytes(&bytes).expect("decodes").to_bytes(), bytes);
         data.apply(tile.clone()).expect("tiles");
-        let middle = Patch::new().frames("Bus", "vm", 0, 200, [200.0], [1.0, 1.0, 1.0]);
+        let middle = Patch::new().frames("Bus", "vm", crate::FrameRun::raw(200, [200.0], [1.0, 1.0, 1.0]));
         assert!(data.apply(middle).is_err(), "entries before a level's last are refused");
         data.apply(tile).expect("a level's last entries are written again");
         let data = data.snapshot();

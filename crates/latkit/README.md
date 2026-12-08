@@ -29,6 +29,6 @@ fn main() -> Result<(), latkit::Error> {
 | `wgsl`                     | Accept WGSL modules on the low-level WebGL2 device. Adds about 1 MB to the WebAssembly build.    |
 
 Use `cargo add latkit --no-default-features` for data processing alone.
-For the binary layout, see the [LATK format specification](https://latkit.readthedocs.io/en/latest/formats.html#bytes).
+For the binary layout, see the [binary format specification](https://latkit.readthedocs.io/en/latest/formats.html#bytes).
 
 License and third-party notices are included in `LICENSE`, `THIRD_PARTY.md`, and `colormaps/NOTICES.md`.

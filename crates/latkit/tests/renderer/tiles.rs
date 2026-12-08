@@ -132,7 +132,7 @@ fn check_frames_end_a_history(
 ) {
     // The entries `state` has yet to archive, as frames.
     let ending = |state: &latkit::Recording| {
-        state.archive(true).map(|(_, bytes)| Patch::from_bytes(&bytes).unwrap()).fold(Patch::new(), Patch::extend)
+        state.archive(true).map(|(_, bytes)| Patch::from_span(&bytes).unwrap()).fold(Patch::new(), Patch::extend)
     };
     let mut joined = latkit::Recording::new(base, Some(8), 1 << 20).unwrap();
     let late = live(&joined);
@@ -437,6 +437,84 @@ impl Host for ServingFiles {
         self.0.asked.lock().expect("unpoisoned").push(request.url.to_string());
         Pending::ready(self.0.files.get(&*request.url).cloned().ok_or_else(|| latkit::Error::Io("no such file".into())))
     }
+}
+
+#[test]
+fn tiled_parametric_lines_stay_visible_at_a_coarse_budget() {
+    let gpu = gpu();
+    gpu.set_budget(latkit::Budget { bytes: Some(8 << 20), ..gpu.budget() });
+    let data = Data::new("grid");
+    let (rows, frames) = (1024, 2048);
+    data.apply(Patch::new().axis("time", "s").replace(Table::new("Bus", Ids::count(rows)))).unwrap();
+    let times: Vec<_> = (0..frames).map(f64::from).collect();
+    let channel = |coordinate: fn(f64) -> f64| {
+        times
+            .iter()
+            .flat_map(|t| {
+                let angle = t * std::f64::consts::TAU / f64::from(frames);
+                std::iter::repeat_n(0.8 * coordinate(angle), rows as usize)
+            })
+            .collect::<Vec<_>>()
+    };
+    data.apply(Patch::new().append("Bus", &times, [("x", channel(f64::cos)), ("y", channel(f64::sin))])).unwrap();
+    let mut files = BTreeMap::new();
+    data.snapshot()
+        .to_tiles(64, |path, bytes| {
+            files.insert(path.to_owned(), bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    let files = Arc::new(Files { files, asked: Mutex::default() });
+    let served = ServingFiles(files.clone());
+    let tiles = Tiles::new("grid", "frames.json").fetch(move |request| served.fetch(request));
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ahead: true })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((latkit::field("x"), latkit::field("y"))).color(Color::WHITE).width(4.0));
+    let mut reference = None;
+    for source in [Source::from(&data), tiles.clone().into()] {
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_camera(Camera::Plot { x: [-1., 1.], y: Some([-1., 1.]), follow: None });
+        view.set_sources([source]).unwrap();
+        let pixels = common::settle(&gpu, &mut view).pixels();
+        // Each quadrant keeps its arc, allowing small differences in tessellation.
+        let mut quadrants = [0_i32; 4];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if at(&pixels, x, y)[0] > 128 {
+                    quadrants[usize::from(x >= C) + 2 * usize::from(y >= C)] += 1;
+                }
+            }
+        }
+        assert!(quadrants.iter().all(|&lit| lit > 100), "missing arc: {quadrants:?}");
+        assert!(at(&pixels, C, C)[0] < 128, "unexpected line through the center");
+        if let Some(expected) = reference {
+            for (lit, original) in quadrants.into_iter().zip::<[i32; 4]>(expected) {
+                assert!(
+                    (lit - original).abs() < original / 4,
+                    "tiled arc covers {lit} pixels, expected about {original}"
+                );
+            }
+        }
+        let point = view.screen([0.0, 0.8, 0.0]).unwrap();
+        let pick = view.pick(point, 5.0);
+        let hits = common::answer(&gpu, &mut view, pick);
+        assert!(hits.iter().any(|hit| hit.sample.is_some()), "the visible arc can be picked");
+        if reference.is_some() {
+            let before = files.asked.lock().unwrap().len();
+            let mut peer = View::new(&gpu, scene.clone());
+            peer.set_camera(Camera::Plot { x: [-1., 1.], y: Some([-1., 1.]), follow: None });
+            peer.set_sources([tiles.clone()]).unwrap();
+            let peer_pixels = common::settle(&gpu, &mut peer).pixels();
+            assert!(peer_pixels.iter().any(|pixel| pixel[0] > 128));
+            assert_eq!(files.asked.lock().unwrap().len(), before, "a warm view reuses the same tiles");
+        }
+        reference = Some(quadrants);
+        let reported = errors(&mut view);
+        assert!(reported.is_empty(), "{reported:?}");
+    }
+    let asked = files.asked.lock().unwrap();
+    assert!(!asked.iter().any(|path| path.split('/').nth(1) == Some("0")), "raw spans requested: {asked:?}");
 }
 
 #[test]
@@ -761,6 +839,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
     // Both views draw at once, so they would share one source if tiles were told apart by URL alone.
     let mut long = open(written("signals", 200, None));
     let short = open(written("signals", 40, None));
+    assert_eq!(long.snapshot("signals").unwrap().get("Signal", 0_u64, "v", 37.0), Some(latkit::Value::Number(0.5)));
     let [long_last, short_last] = [&long, &short].map(|view| last(view, "signals"));
     assert!((190.0..200.0).contains(&long_last), "the long history, up to {long_last}");
     assert!((30.0..40.0).contains(&short_last), "the short history, up to {short_last}");

@@ -44,7 +44,7 @@ fn stroke_span(g: Segment, params: WordStep) -> StrokeSpan {
         out.shown = ((record_word(i, 3u, 4u).x >> 24u) & STROKE_SHOWN) != 0u;
         // Picking uses the row's width before its tile grows and before half-float packing.
         if mark.kind == MARK_EDGES { out.width = edge_style(g.row).width; }
-        else { out.width = line_style(g.row).width; }
+        else { out.width = line_style(g.row, false).width; }
     } else {
         out.width = bitcast<f32>(info.z);
         out.shown = info.w != 0u;

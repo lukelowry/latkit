@@ -141,7 +141,8 @@ pub enum Action {
     /// Zooms to frame the box dragged, whatever lies under the press.
     ZoomBox,
     /// On a plot, moves the axis coordinate shown with the pointer, reported as
-    /// [`Event::At`](crate::Event), and a click there moves it too. Elsewhere it pans.
+    /// [`Event::At`](crate::Event), and a click there moves it too. Elsewhere, and on a plot whose
+    /// lines trace `[x, y]`, it pans.
     Scrub,
     /// Draws a connection from the vertex pressed, or drags an edge's end off its vertex, reported
     /// as [`Event::Connect`](crate::Event). Once any input connects, a drag from an edge's end

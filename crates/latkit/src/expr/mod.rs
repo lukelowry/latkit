@@ -8,6 +8,7 @@ pub(crate) mod compile;
 pub(crate) mod cpu;
 pub(crate) mod form;
 mod length;
+pub(crate) mod linear;
 mod ramp;
 
 use std::ops::{Add, BitAnd, BitOr, Div, Mul, Neg, Not, RangeInclusive, Rem, Sub};
@@ -134,7 +135,8 @@ pub(crate) struct FieldRef {
 
 /// View state of each row: `selected`, `hovered`, `related` (one reference from a selected or
 /// hovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the
-/// view was created), or `zoom` (the camera's zoom).
+/// view was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or
+/// each sample's).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum State {
@@ -144,6 +146,7 @@ pub(crate) enum State {
     Pointer,
     Elapsed,
     Zoom,
+    Coordinate,
 }
 
 /// An operation on one value. `sin` and `cos` take radians. `not` treats values above 0.5 as
@@ -191,7 +194,7 @@ pub(crate) enum Domain {
     /// Fitted to the extent of the values shown, computed by a reduction on the GPU.
     Fit,
     Fixed([f64; 2]),
-    /// The extent of every value the input field holds, in every frame of a sampled field.
+    /// The extent of every value the input takes, in every frame of a sampled field.
     All,
 }
 
@@ -252,6 +255,13 @@ pub fn elapsed() -> Expr {
 /// elsewhere. Options that read it update as the camera zooms, like levels of detail.
 pub fn zoom() -> Expr {
     node(Node::State(State::Zoom))
+}
+
+/// The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
+/// mapped through a colormap, each sample's own: `coordinate().colormap(Colormap::VIRIDIS)`
+/// colors a trace from its earliest sample to its latest.
+pub fn coordinate() -> Expr {
+    node(Node::State(State::Coordinate))
 }
 
 /// A size in position units (degrees on the earth). It scales with the zoom. [`Size::at_least`]
@@ -602,8 +612,10 @@ impl Mapped {
         self.with(|mapping| mapping.domain = Domain::Fixed([*domain.start(), *domain.end()]))
     }
 
-    /// Sets the domain to the extent of every value the input field holds, in every frame of a
-    /// sampled field, so colors stay put as the shown coordinate moves. The input must be a field.
+    /// Sets the domain to the extent of every value the input takes, in every frame of a sampled
+    /// field, so colors stay put as the shown coordinate moves. The input must be a field, times a
+    /// value plus a value, which may each read fields without frames, of the row or joined to it:
+    /// `field("v") * field("base")` spans each row's values at its own base.
     #[must_use]
     pub fn domain_all(self) -> Mapped {
         self.with(|mapping| mapping.domain = Domain::All)

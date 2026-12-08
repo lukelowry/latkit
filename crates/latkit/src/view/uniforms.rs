@@ -119,13 +119,9 @@ pub(super) fn px(length: Length, scene: &Scene, projected: &Projected) -> f32 {
     }
 }
 
-/// Sets the grid `frame` draws on `scene`'s ground: its kind, the two steps its lines lie at, how
-/// far the finer has faded in, and the camera's center as a fraction of each step.
-///
-/// The camera's zoom alone picks the steps, so turning or tilting the view changes no line. The
-/// finer is the finest step whose lines are the theme's `grid.spacing` apart at the camera's
-/// center, and the coarser is the next. The finer fades in as zooming in spreads its lines from
-/// that spacing to twice it, so a new step never pops in.
+/// Sets the grid `frame` draws on `scene`'s ground: its kind, the two steps its lines lie at (see
+/// [`grid_steps`]), how far the finer has faded in, and the camera's center as a fraction of each
+/// step. Its lines are to be the theme's `grid.spacing` apart at the camera's center.
 fn grid(frame: &mut wgsl::Frame, scene: &Scene, projected: &Projected) {
     let (grid, earth) = match &scene.space {
         Space::Plane(plane) => (plane.grid, false),
@@ -142,35 +138,35 @@ fn grid(frame: &mut wgsl::Frame, scene: &Scene, projected: &Projected) {
     // On the earth `px_per_unit` counts radians.
     let px = projected.px_per_unit[0] * if earth { std::f64::consts::PI / 180.0 } else { 1.0 };
     let spacing = f64::from(scene.theme.grid.spacing).max(1.0);
-    let fine = grid_step(spacing / px, finest, earth);
-    let coarse = grid_step(fine * 1.5, finest, earth);
+    let (fine, coarse, fade) = grid_steps(spacing / px, finest, earth);
     let phase = |step: f64| [0, 1].map(|k| (projected.center[k] / step).rem_euclid(1.0) as f32);
     frame.grid_kind = kind;
     frame.grid_step = [fine as f32, coarse as f32];
-    frame.grid_fade = ((fine * px / spacing - 1.0).clamp(0.0, 1.0)) as f32;
+    frame.grid_fade = fade as f32;
     frame.grid_phase = [phase(fine)[0], phase(fine)[1], phase(coarse)[0], phase(coarse)[1]];
 }
 
-/// The least step of a grid at least `least` position units: `finest` times 1, 2, or 5 and a power
-/// of ten. On the earth the steps are those of degrees, with 30° and 90° past 10°, and none finer
-/// than `finest`.
+/// The two steps a grid's lines lie at where they are to be at least `least` position units apart,
+/// the finer then the coarser, and how far the finer has faded in, from 0 to 1.
+///
+/// The camera's zoom alone picks the steps, so turning or tilting the view changes no line. The
+/// finer is the least step at least `least`, and the coarser is the next. Each step is twice the
+/// one before, so every coarser line is also a finer one, and the two draw one even grid whose
+/// lines lie `least` to twice that apart. The finer fades in as zooming in spreads its lines from
+/// `least` apart to twice that, where it becomes the coarser, so no step pops in or out.
+fn grid_steps(least: f64, finest: f64, earth: bool) -> (f64, f64, f64) {
+    let fine = grid_step(least, finest, earth);
+    let doubled = 2.0 * fine;
+    let coarse = if earth { doubled.min(90.0_f64.max(finest)) } else { doubled };
+    (fine, coarse, (fine / least - 1.0).clamp(0.0, 1.0))
+}
+
+/// The least step of a grid at least `least` position units, and none finer than `finest`:
+/// `finest` doubled, or on the earth 90° halved. A `finest` past 90° is the earth's one step.
 fn grid_step(least: f64, finest: f64, earth: bool) -> f64 {
-    let round = |x: f64| {
-        let decade = 10_f64.powf(x.log10().floor());
-        let leading = x / decade;
-        decade * [1.0, 2.0, 5.0].into_iter().find(|step| leading <= step * (1.0 + 1e-9)).unwrap_or(10.0)
-    };
-    if !earth {
-        return finest * round((least / finest).max(1.0));
-    }
-    let degrees = if least <= 10.0 {
-        round(least.max(1e-9))
-    } else if least <= 30.0 {
-        30.0
-    } else {
-        90.0
-    };
-    degrees.max(finest)
+    // The least of `base` doubled or halved at least `least`.
+    let doubled = |base: f64, least: f64| base * ((least / base).log2() - 1e-9).ceil().exp2();
+    if earth { doubled(90.0, least.max(finest)).min(90.0).max(finest) } else { doubled(finest, least.max(finest)) }
 }
 
 /// The eye uniform: `projected` into a target of `size` CSS pixels at `pixel_ratio`.
@@ -261,13 +257,45 @@ fn ease(mark: &mut wgsl::Mark, shown: &Shown, clock: &super::clock::Clock) {
 /// Sets what `mark`, a line on a plot, fills to: the records of the field `drawing` names, where
 /// they are laid out as its trace's, or its value. Each row draws either at its trace's scale.
 fn fill(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
-    let field = shown.tables.fill_layout(shown.offsets.columns).filter(|_| drawing.fill != wgsl::NONE);
-    if let Some([records, head]) = field {
+    if let Some([records, head]) = shown.tables.ring(shown.offsets.columns, drawing.trace, drawing.fill) {
         (mark.fill, mark.fill_head) = (records, head);
     }
     if let Some(value) = drawing.fill_value {
         mark.fill_value = value as f32;
     }
+}
+
+/// Sets what `mark`, a line of `[x, y]`, draws across the plot: the records of the field `drawing`
+/// names there, where each of its points has the timestamp of the trace's. Elsewhere the line
+/// draws no point, as it pairs no values.
+fn across(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
+    if drawing.trace_x == wgsl::NONE {
+        return;
+    }
+    match shown.tables.aligned_ring(shown.offsets.columns, drawing.trace, drawing.trace_x) {
+        Some([records, head]) => (mark.trace_x, mark.trace_x_head) = (records, head),
+        None => mark.trace_points = 0,
+    }
+}
+
+/// Sets how `mark`, a line on a plot, colors each sample, where `drawing` maps a sampled field's
+/// values through a colormap and the field's records are laid out as its trace's, or maps the
+/// samples' coordinates: those records, the colormap's layer, and its domain's ends and curve.
+/// Otherwise each row takes its own color.
+fn sampled(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
+    let Some(sampled) = &drawing.sampled else { return };
+    let Some([records, head]) = shown.tables.aligned_ring(shown.offsets.columns, drawing.trace, sampled.column) else {
+        return;
+    };
+    (mark.color, mark.color_head) = (records, head);
+    if sampled.coordinates {
+        mark.flags |= wgsl::COLOR_COORDINATES;
+    }
+    mark.colormap = shown.code[sampled.op as usize][1];
+    let at = sampled.domain as usize;
+    [mark.color_low, mark.color_high] = [shown.constants[at + 1], shown.constants[at + 2]].map(f32::from_bits);
+    mark.color_center = sampled.curve.center.unwrap_or(0.0) as f32;
+    mark.color_exponent = sampled.curve.exponent as f32;
 }
 
 /// The uniform of mark `index`, with its label slots from `labels`, its easing progress from
@@ -310,8 +338,9 @@ pub(crate) fn mark(
     mark.remap = shown.remap;
     mark.focused = shown.lit.at;
     mark.pieces = shown.lit.pieces;
-    mark.trace = wgsl::NONE;
+    (mark.trace, mark.trace_x) = (wgsl::NONE, wgsl::NONE);
     (mark.fill, mark.fill_value) = (wgsl::NONE, f32::NAN);
+    mark.color = wgsl::NONE;
     mark.per_row = 1;
     mark.list = shown.segments.list.map_or(wgsl::NONE, |list| list.header);
     mark.height_order = shown.height_order.list.map_or(wgsl::NONE, |list| list.header);
@@ -341,7 +370,9 @@ pub(crate) fn mark(
         if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns) {
             [mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head] = layout;
         }
+        across(&mut mark, shown, drawing);
         fill(&mut mark, shown, drawing);
+        sampled(&mut mark, shown, drawing);
         mark.markers = described(&drawing.stroke_markers);
         drawing.values.write(&mut mark);
         drawn_as(&mut mark, &drawing.markers, scene, projected);
@@ -370,4 +401,44 @@ pub(crate) fn mark(
         }
     }
     mark
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_stays_even_and_dense_and_no_step_pops_in_at_any_zoom() {
+        // A plane's default finest step and two others, and the earth's default, one of its own
+        // steps, one between them, and one past its coarsest.
+        let grids =
+            [(10.0, false), (0.25, false), (3.0, false), (0.01, true), (5.625, true), (0.3, true), (100.0, true)];
+        for (finest, earth) in grids {
+            let on = if earth { "the earth" } else { "a plane" };
+            let mut last: Option<(f64, f64, f64)> = None;
+            // Zoom in, from lines at least 10⁴ position units apart to 10⁻⁴.
+            for i in 0..=8000 {
+                let least = 10_f64.powf(4.0 - f64::from(i) / 1000.0);
+                let (fine, coarse, fade) = grid_steps(least, finest, earth);
+                let whole = (coarse / fine).round();
+                assert!(
+                    whole >= 1.0 && (coarse / fine - whole).abs() < 1e-9 * whole,
+                    "on {on} from {finest}, lines {coarse} apart are not some of those {fine} apart",
+                );
+                // Between the finest step and the coarsest, lines are at most twice as far apart
+                // as they need to be.
+                if least >= finest && (!earth || least <= 90.0) {
+                    assert!(fine / least <= 2.0 + 1e-9, "on {on} from {finest}, lines {fine} apart for {least}");
+                }
+                if let Some((was, _, faded)) = last
+                    && was != fine
+                {
+                    assert!((coarse / was - 1.0).abs() < 1e-9, "on {on} from {finest}, {was} gave way to {coarse}");
+                    assert!(faded > 0.99, "on {on} from {finest}, {was} became the coarser at {faded}");
+                    assert!(fade < 0.01, "on {on} from {finest}, {fine} popped in at {fade}");
+                }
+                last = Some((fine, coarse, fade));
+            }
+        }
+    }
 }

@@ -380,6 +380,9 @@ const TURNS: u32 = 4096u;
 const STROKE_BLENDED: u32 = 262144u;
 // The mark's own comet width is in position units, not CSS pixels.
 const FLOW_WIDTH_UNITS: u32 = 524288u;
+// A line on a plot colors each sample by its coordinate, not by a field's value there (see
+// `trace_color` in `lib/trace.wesl`).
+const COLOR_COORDINATES: u32 = 1048576u;
 // A mark's glow has a tint of its own.
 const GLOW_TINT: u32 = 4194304u;
 // A label word holds each row's place. Otherwise the four bits from `LABEL_PLACE_SHIFT` hold the
@@ -393,7 +396,9 @@ const LABEL_PLACE_SHIFT: u32 = 14u;
 // `pack_range`). FLOW_WIDTH, FLOW_LENGTH: a comet's head width and tail length. BLEND_FROM,
 // BLEND_TO: the fractions of a path where its color starts and ends changing. GLOW_OPACITY: the
 // glow's opacity. TRACE_SCALE, TRACE_OFFSET: what a line on a plot draws its field's values at,
-// each times the scale plus the offset.
+// each times the scale plus the offset. COLOR_SCALE, COLOR_OFFSET: the same for the field a line
+// on a plot colors each sample by. TRACE_X_SCALE, TRACE_X_OFFSET: the same for the field a line of
+// `[x, y]` draws across the plot.
 const VALUE_SIZE_RANGE: u32 = 0u;
 const VALUE_FLOW_WIDTH: u32 = 1u;
 const VALUE_FLOW_LENGTH: u32 = 2u;
@@ -402,7 +407,11 @@ const VALUE_BLEND_TO: u32 = 4u;
 const VALUE_GLOW_OPACITY: u32 = 5u;
 const VALUE_TRACE_SCALE: u32 = 6u;
 const VALUE_TRACE_OFFSET: u32 = 7u;
-const VALUES: u32 = 8u;
+const VALUE_COLOR_SCALE: u32 = 8u;
+const VALUE_COLOR_OFFSET: u32 = 9u;
+const VALUE_TRACE_X_SCALE: u32 = 10u;
+const VALUE_TRACE_X_OFFSET: u32 = 11u;
+const VALUES: u32 = 12u;
 
 // The draws that bind a copy of a mark's uniform. ROWS: its rows, and every pass but the draws.
 // OPAQUE: only the pixels its rows cover fully, which draw first where depth varies. COMETS: only
@@ -438,15 +447,21 @@ const EXTENT_WORDS: u32 = 8u;
 // A hover returns the same hit record as a pick, then four words that end with the mark (NONE
 // for no hit). A locate query writes the three before it: where a located row lies on screen, and
 // whether it shows. Query results follow the probe's `PROBE_WORDS` words.
-const PROBE_LOCATE_X: u32 = 8u;
-const PROBE_LOCATE_Y: u32 = 9u;
-const PROBE_LOCATED: u32 = 10u;
-const PROBE_MARK: u32 = 11u;
-const PROBE_WORDS: u32 = 12u;
+const PROBE_LOCATE_X: u32 = 12u;
+const PROBE_LOCATE_Y: u32 = 13u;
+const PROBE_LOCATED: u32 = 14u;
+const PROBE_MARK: u32 = 15u;
+const PROBE_WORDS: u32 = 16u;
 
-// Words per hit: held row, distance in 1/64 CSS pixel, part, screen x and y, depth,
-// transformed trace value, and the contributing entry's offset within its planned point.
-const HIT_WORDS: u32 = 8u;
+// How far inside a row a hit records its distance from, in CSS pixels. Among the rows and
+// segments a probe lies within, the one whose middle it lies nearest comes first.
+const PROBE_INSIDE: f32 = 1024.0;
+
+// Words per hit, as three quads: held row, distance in 1/64 CSS pixel from `PROBE_INSIDE` inside
+// the row, part, and screen x; screen y, depth, and on a trace, the value drawn up the plot at the
+// hit and which entry of the nearer point gave its value; then how far along its segment the hit
+// lies, the value drawn across the plot there for a line of `[x, y]`, and two unused words.
+const HIT_WORDS: u32 = 12u;
 
 // Overlay sprites.
 const SPRITE_LINE: u32 = 0u;
@@ -746,6 +761,24 @@ struct Mark {
     fill: u32,
     fill_head: u32,
     fill_value: f32,
+    // What a line of `[x, y]` draws across the plot (see `trace_entry` in `lib/trace.wesl`): the
+    // records of that field, laid out as the trace's, and where their ring starts, or NONE for a
+    // line across the axis coordinate.
+    trace_x: u32,
+    trace_x_head: u32,
+    // How a line on a plot colors each sample, where its color maps a sampled field or the
+    // coordinate through a colormap (see `sample_color` in `lib/trace.wesl`): the records of that
+    // field, laid out as the trace's, or the trace's own for the coordinate (`COLOR_COORDINATES`),
+    // and where their ring starts, or NONE where each row takes one color. The colormap's layer and
+    // kind (`layer | kind << 16`), its domain's ends on its curve, and the curve's center and
+    // exponent.
+    color: u32,
+    color_head: u32,
+    colormap: u32,
+    color_low: f32,
+    color_high: f32,
+    color_center: f32,
+    color_exponent: f32,
     // How the mark looks, from its theme or else the scene's (see `Theme`), lengths in CSS
     // pixels: the hover and selection glow's reach, the opacity of rows outside a selection, the
     // scale of a hovered vertex, the dash period, the comet spacing in `flow_unit`, the space
@@ -771,7 +804,7 @@ struct Mark {
     flow: vec4f,
     theme: array<vec4u, 4>,
     // The values a row may hold its own of (see the `VALUE_` codes).
-    values: array<vec4u, 2>,
+    values: array<vec4u, 3>,
     // The markers along a stroke mark's strokes: `STROKE_MARKER_WORDS` words each (see
     // `lib/along.wesl`). The copy a marker's draw binds describes that marker first, and the copy
     // that shows a slate places it in the first two (see `draw/slate.wesl`).

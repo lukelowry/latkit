@@ -39,10 +39,65 @@ pub(crate) enum Op {
     /// Forgets every sampled field's frames before a coordinate.
     Forget { before: f64 },
     /// Inserts a run of a sampled field's entries: their coordinates, and their values entry-major.
-    Frames { table: Name, field: Name, run: Run, at: Vec<f64>, values: Vec<f32> },
+    Frames { table: Name, field: Name, run: Run, at: Vec<f64>, values: Vec<f32>, buckets: Vec<super::BucketInfo> },
+}
+
+/// Raw observations or complete summaries supplied to [`Patch::frames`].
+#[derive(Clone, Debug)]
+pub enum FrameRun {
+    /// Raw frames and their values in row order.
+    Frames {
+        /// Absolute frame index of the first observation.
+        first: u64,
+        /// Ordered timestamps.
+        at: Vec<f64>,
+        /// Frame-major values for every row.
+        values: Vec<f32>,
+    },
+    /// Whole buckets. One signature and interruption bitmap is required per entry.
+    Buckets {
+        /// Each bucket covers eight to this power frames.
+        level: std::num::NonZeroU32,
+        /// Absolute bucket index.
+        first: u64,
+        /// First and last timestamp of each bucket.
+        at: Vec<f64>,
+        /// The low side of all buckets followed by the high side.
+        values: Vec<f32>,
+        /// Metadata in bucket order.
+        buckets: Vec<super::BucketInfo>,
+    },
+}
+
+impl FrameRun {
+    /// Constructs a run of raw frames.
+    pub fn raw(first: u64, at: impl Into<Vec<f64>>, values: impl Into<Vec<f32>>) -> Self {
+        Self::Frames { first, at: at.into(), values: values.into() }
+    }
 }
 
 impl Patch {
+    /// Reads the runs of an LS01 field span as a patch.
+    pub fn from_span(bytes: &[u8]) -> Result<Self> {
+        let bad = || Error::invalid("invalid field span");
+        let span = super::samples::SpanFile::parse(bytes).ok_or_else(bad)?;
+        let samples = span.install().ok_or_else(bad)?;
+        let mut patch = Self::new();
+        for run in samples.runs() {
+            let (at, values) = samples.read_all(&run, span.rows);
+            patch.ops.push(Op::frames(
+                span.table.into(),
+                span.field.into(),
+                run.level,
+                run.entries.start,
+                at,
+                values,
+                samples.bucket_infos(&run),
+            ));
+        }
+        Ok(patch)
+    }
+
     /// An empty patch that applies to any dataset.
     pub fn new() -> Patch {
         Patch::default()
@@ -155,24 +210,18 @@ impl Patch {
     /// # use latkit::{Data, Ids, Patch, Table};
     /// let grid = Data::new("grid");
     /// grid.apply(Patch::new().replace(Table::new("Bus", Ids::count(2))))?;
-    /// // Frames 100 and 101, then the bucket of frames 0..8, written twice.
-    /// grid.apply(Patch::new().frames("Bus", "vm", 0, 100, [100.0, 101.0], [1.0, 0.9, 1.02, 0.98]))?;
-    /// grid.apply(Patch::new().frames("Bus", "vm", 1, 0, [0.0, 7.0], [0.95, 0.9, 1.05, 1.0]))?;
-    /// grid.apply(Patch::new().frames("Bus", "vm", 1, 0, [0.0, 7.0], [0.9, 0.9, 1.1, 1.0]))?;
-    /// assert_eq!(grid.snapshot().describe().span, Some([0.0, 101.0]));
+    /// grid.apply(Patch::new().frames("Bus", "vm",
+    ///     latkit::FrameRun::raw(100, [100.0, 101.0], [1.0, 0.9, 1.02, 0.98])))?;
+    /// assert_eq!(grid.snapshot().describe().span, Some([100.0, 101.0]));
     /// # Ok::<(), latkit::Error>(())
     /// ```
     #[must_use]
-    pub fn frames(
-        mut self,
-        table: impl Into<Name>,
-        field: impl Into<Name>,
-        level: u32,
-        first: u64,
-        at: impl Into<Vec<f64>>,
-        values: impl Into<Vec<f32>>,
-    ) -> Patch {
-        self.ops.push(Op::frames(table.into(), field.into(), level, first, at.into(), values.into()));
+    pub fn frames(mut self, table: impl Into<Name>, field: impl Into<Name>, frames: FrameRun) -> Patch {
+        let (level, first, at, values, buckets) = match frames {
+            FrameRun::Frames { first, at, values } => (0, first, at, values, Vec::new()),
+            FrameRun::Buckets { level, first, at, values, buckets } => (level.get(), first, at, values, buckets),
+        };
+        self.ops.push(Op::frames(table.into(), field.into(), level, first, at, values, buckets));
         self
     }
 
@@ -300,10 +349,18 @@ impl Appends {
 impl Op {
     /// An [`Op::Frames`] of entries at `level`, numbered from `first`. The number of coordinates in
     /// `at` sets the entry count.
-    pub(crate) fn frames(table: Name, field: Name, level: u32, first: u64, at: Vec<f64>, values: Vec<f32>) -> Op {
+    pub(crate) fn frames(
+        table: Name,
+        field: Name,
+        level: u32,
+        first: u64,
+        at: Vec<f64>,
+        values: Vec<f32>,
+        buckets: Vec<super::BucketInfo>,
+    ) -> Op {
         let entries = (at.len() / super::samples::coordinates(level)) as u64;
         let run = Run { level, entries: first..first.saturating_add(entries) };
-        Op::Frames { table, field, run, at, values }
+        Op::Frames { table, field, run, at, values, buckets }
     }
 
     pub(crate) fn apply(self, data: &mut Inner) -> Result<()> {
@@ -345,6 +402,8 @@ impl Op {
                 let i = data.position(&table).map_err(|_| Error::invalid("no such table").at(&table))?;
                 let target = &mut data.tables[i];
                 let rows = ids.map(|ids| rows_named(target, &ids)).transpose().map_err(|e| e.at(&table))?;
+                let share_times = fields.len() > 1 && at.len() >= 8;
+                let mut sibling = None;
                 for (name, values) in fields {
                     let mut samples = match target.field_named(&name) {
                         None => Samples::default(),
@@ -354,10 +413,13 @@ impl Op {
                         }
                     };
                     let appended = match &rows {
-                        None => samples.append(&at, &values, target.len()),
-                        Some(rows) => samples.append_rows(&at, &values, rows, target.len()),
+                        None => samples.append_with(&at, &values, target.len(), sibling.as_ref()),
+                        Some(rows) => samples.append_rows(&at, &values, rows, target.len(), sibling.as_ref()),
                     };
                     appended.map_err(|e| e.at(&name).at(&table))?;
+                    if share_times && sibling.is_none() {
+                        sibling = Some(samples.clone());
+                    }
                     target.insert(name, Field::Sampled(samples, Version::next()));
                 }
                 Ok(())
@@ -374,24 +436,17 @@ impl Op {
                 }
                 Ok(())
             }
-            Op::Frames { table, field, run, at, values } => {
+            Op::Frames { table, field, run, at, values, buckets } => {
                 let i = data.position(&table).map_err(|_| Error::invalid("no such table").at(&table))?;
                 let target = &mut data.tables[i];
-                let per_row = run.len() * super::samples::sides(run.level);
-                let rows = values.len().checked_div(per_row).unwrap_or(0);
-                if rows > target.len() {
-                    return Err(Error::invalid(format!("values for {rows} rows, but the table has {}", target.len()))
-                        .at(&field)
-                        .at(&table));
-                }
                 let mut samples = match target.field_named(&field) {
                     None => Samples::default(),
                     Some(Field::Sampled(samples, _)) => samples.clone(),
                     Some(_) => return Err(Error::invalid("not a sampled field").at(&field).at(&table)),
                 };
-                samples.truncate(&run);
-                samples.insert(&run, &at, &values, rows).map_err(|e| e.at(&field).at(&table))?;
-                target.insert(field, Field::Sampled(samples, Version::next()));
+                if samples.write_run(&run, &at, &values, target.len(), &buckets).map_err(|e| e.at(&field).at(&table))? {
+                    target.insert(field, Field::Sampled(samples, Version::next()));
+                }
                 Ok(())
             }
         }

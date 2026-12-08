@@ -156,8 +156,10 @@ impl View {
     /// Moves the camera to `camera`, as near as the view can show it, and dirties the channels
     /// that read the camera or the pointer. Returns whether it moved.
     pub(super) fn place_camera(&mut self, camera: Camera) -> bool {
-        // A plot's range that follows the shown coordinate goes where that is, whatever placed it.
-        let camera = camera.following(self.at).valid(&self.scene.space);
+        // A plot's range that follows the shown coordinate goes where that is, whatever placed it,
+        // unless its x axis shows a field's values instead.
+        let camera = if self.scene.traces_x() { camera } else { camera.following(self.at) };
+        let camera = camera.valid(&self.scene.space);
         if camera == self.camera {
             return false;
         }

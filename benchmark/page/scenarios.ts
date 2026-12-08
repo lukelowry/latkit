@@ -23,6 +23,7 @@
  */
 import {
   Shot,
+  coordinate,
   field,
   type Bitmap,
   type Budget,
@@ -98,6 +99,7 @@ export const REGIMES = [1e3, 1e5, 1e6];
 export const FRAMES = 40;
 export const HISTORY = 1024;
 type MapCamera = Extract<Camera, { center: unknown }>;
+type PlotCamera = Extract<Camera, { x: unknown }>;
 
 // Scenes.
 
@@ -152,6 +154,14 @@ const plot: Scene = {
   space: 'plot',
   ease: 0,
   marks: [{ lines: ['t', 'Signal'], trace: 'v' }],
+};
+
+/** Dataset `t`'s signals as lines of `[re, im]`, each colored from its earliest sample to its
+ * latest. */
+const phasor: Scene = {
+  space: 'plot',
+  ease: 0,
+  marks: [{ lines: ['t', 'Signal'], trace: ['re', 'im'], color: coordinate().colormap('viridis') }],
 };
 
 /** Dataset `d`'s nodes, which have no position, laid out in ranks along their links. */
@@ -503,6 +513,21 @@ const narrow = (order: Order = { time: 0, bytes: 0 }): Phase => ({
   },
 });
 
+/** Pans a plot a tenth of its width back and forth, a step each frame, which draws every segment in
+ * view again. */
+const sweep = (): Phase => ({
+  name: 'sweep',
+  order: { time: 0 },
+  run: (s) => {
+    const { x, y } = s.view.camera as PlotCamera;
+    const reach = (x[1] - x[0]) / 10;
+    return s.steady(FRAMES, (i) => {
+      const d = reach * Math.sin((2 * Math.PI * i) / FRAMES);
+      for (const v of s.views) v.camera = { x: [x[0] + d, x[1] + d], y };
+    });
+  },
+});
+
 /** Renames a node every frame, to measure an edit at any size. */
 const edit = (): Phase => ({
   name: 'edit',
@@ -825,6 +850,13 @@ export const scenarios: Record<string, Scenario> = {
     build: (n) => ({ scene: plot, data: { t: make.traces(n, HISTORY) } }),
     // Narrowing uploads each trace's finer level, so its bytes grow with the traces.
     phases: [stream(), scrub(), narrow({ time: 0, bytes: 1 }), hover()],
+  },
+  phasors: {
+    about: 'lines of [x, y] 4,000 frames long, each sample colored by its coordinate',
+    unit: 'lines',
+    sizes: [10, 1e3],
+    build: (n) => ({ scene: phasor, data: { t: make.phasors(n, 4000) } }),
+    phases: [sweep()],
   },
   history: {
     about: 'one trace with a long history: levels of detail',

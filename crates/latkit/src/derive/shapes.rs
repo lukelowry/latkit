@@ -487,7 +487,11 @@ impl Shaped {
 
     /// Shapes pages `make` of `order`, each with whether it is complete, and kept rows `keep` (by
     /// place in the order). Also returns the rows left to shape.
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::type_complexity,
+        reason = "the pages to make and keep, what they read, and both lists of pages made"
+    )]
     fn make_paged(
         &self,
         want: &Want,

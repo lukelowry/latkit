@@ -1,6 +1,7 @@
 //! Tilings: a source's pieces, fetched by key as the sets drawing the source need them, then
-//! decoded into patches. A piece keeps its fetched bytes together with the patches decoded from
-//! them, until the cache evicts it for its budget, least recently drawn first. Every set drawing
+//! decoded by jobs into patches, or into the samples of a time span, whose pages every set draws.
+//! A piece keeps its fetched bytes together with what was decoded from them, until the cache
+//! evicts it for its budget, least recently drawn first. Every set drawing
 //! one source shares its tiling, so a piece one set fetched draws in another, and a set that
 //! returns to a source finds what it drew before. Each set decodes for a stamp that identifies
 //! what its decoding reads. A wanted key draws once it is decoded for that stamp. Until then its
@@ -46,18 +47,17 @@ pub(crate) enum Requested {
     Failed(Retry, Error),
 }
 
-/// How a piece's bytes become its patch: immediately, or as a job's result.
+/// The job decoding a piece's bytes: into a patch, or into the samples of a time span, which every
+/// set shares.
 pub(crate) enum Decoding {
-    Now(Patch),
     Job(Pending<Vec<u8>>),
     TimeSpan(Pending<Vec<u8>>),
 }
 
 /// Fetches and decodes a tiling's pieces.
 pub(crate) trait Pieces<K: Key> {
-    /// Whether a piece that arrives empty failed: an archived time span must hold entries, while a
-    /// vector tile may have none.
-    fn required(&self) -> bool {
+    /// Time spans are requested only for occupied entries. Each must arrive and validate.
+    fn is_time_span(&self) -> bool {
         false
     }
     /// How to fetch `key`.
@@ -106,7 +106,7 @@ struct Claim<K> {
 }
 
 /// A fetched piece, with the patches decoded from it. Empty bytes mean the source has no such
-/// piece, the fetch failed, or the bytes were decoded into `samples`.
+/// piece, the fetch failed, or the bytes were decoded into `samples` or failed to.
 struct Held {
     /// The samples of a time span, decoded once for every view, and their bytes.
     samples: Option<(crate::data::Samples, usize)>,
@@ -117,8 +117,8 @@ struct Held {
     used: u64,
     /// When its bytes landed, which changes when a renewal brings new bytes.
     landed: u64,
-    /// A failed piece is fetched again after its retry. A required span keeps the failure while
-    /// checking replacement bytes, so only a successful decode clears it.
+    /// A failed piece is fetched again after its retry. A time span keeps the failure while
+    /// checking replacement bytes.
     failure: Option<(Retry, Error)>,
     checking: bool,
 }
@@ -168,8 +168,9 @@ pub(crate) struct Tiling<K: Key> {
     tick: u64,
 }
 
+/// A decode in progress: its result, and whether that is a time span's samples.
 struct DecodeJob {
-    archive: bool,
+    span: bool,
     pending: Pending<Vec<u8>>,
 }
 
@@ -199,9 +200,10 @@ impl<K: Key> Tiling<K> {
         jobs: &Jobs<'_>,
     ) -> Drawn<K> {
         self.tick = UPDATES.fetch_add(1, Ordering::Relaxed) + 1;
-        self.land(pieces.required(), jobs.waker());
+        self.land(pieces.is_time_span(), jobs.waker());
+        self.land_decodes(jobs.waker());
         // Decode wanted keys once fetched, and the fetched ancestors of keys still loading as
-        // placeholders. Fetch the rest. A piece decoded immediately draws immediately.
+        // placeholders. Fetch the rest. A piece whose decode finishes at once draws at once.
         let mut decode: Vec<K> = Vec::new();
         for &key in wanted {
             if self.held.get(&key).is_some_and(|h| !h.checking && h.failure.as_ref().is_some_and(|(r, _)| r.due())) {
@@ -227,6 +229,7 @@ impl<K: Key> Tiling<K> {
         for &key in &decode {
             self.decode(key, (set, stamp, &decode), pieces, jobs);
         }
+        self.land_decodes(jobs.waker());
         // Wanted keys still loading: not yet decoded for the stamp, or being fetched again.
         let loading: FxHashSet<K> =
             wanted.iter().copied().filter(|&key| !self.ready(key, stamp) || self.renewing.contains(&key)).collect();
@@ -311,9 +314,9 @@ impl<K: Key> Tiling<K> {
         self.samples(&key).is_some() || self.decoded(&key, stamp).is_some()
     }
 
-    /// Collects finished fetches and decodes. Failed pieces retry when wanted. A required span
-    /// keeps its last failure through the retry until it decodes successfully.
-    fn land(&mut self, required: bool, waker: &Waker) {
+    /// Collects finished fetches. A time span keeps its last failure until its replacement decodes
+    /// successfully.
+    fn land(&mut self, time_span: bool, waker: &Waker) {
         let fetched: Vec<_> = self.fetching.iter().filter_map(|(key, p)| p.take().map(|r| (*key, r))).collect();
         for (key, result) in fetched {
             self.fetching.remove(&key);
@@ -334,7 +337,7 @@ impl<K: Key> Tiling<K> {
                     }
                     let prior = self.held.get_mut(&key).and_then(|h| h.failure.take());
                     let held = self.hold(key, bytes);
-                    if required {
+                    if time_span {
                         held.failure = prior;
                         if held.bytes.is_empty() {
                             held.fail(Error::Io("an archived span is missing".into()), waker);
@@ -348,8 +351,13 @@ impl<K: Key> Tiling<K> {
                 }
             }
         }
+    }
+
+    /// Collects finished decodes. A time span that fails to decode drops its bytes, so it draws
+    /// nothing until fetched again after its retry, and is not decoded again meanwhile.
+    fn land_decodes(&mut self, waker: &Waker) {
         let decoded: Vec<_> =
-            self.decoding.iter().filter_map(|(at, job)| job.pending.take().map(|r| (*at, job.archive, r))).collect();
+            self.decoding.iter().filter_map(|(at, job)| job.pending.take().map(|r| (*at, job.span, r))).collect();
         for ((key, stamp), span, result) in decoded {
             self.decoding.remove(&(key, stamp));
             let Some(held) = self.held.get_mut(&key) else {
@@ -359,7 +367,7 @@ impl<K: Key> Tiling<K> {
                 let prepared = result.and_then(|bytes| {
                     crate::data::Samples::prepared_span(&bytes)
                         .map(|s| (s, bytes.len()))
-                        .ok_or_else(|| Error::invalid("invalid prepared archive span"))
+                        .ok_or_else(|| Error::invalid("invalid prepared time span"))
                 });
                 match prepared {
                     Ok(samples) => {
@@ -369,7 +377,10 @@ impl<K: Key> Tiling<K> {
                         held.checking = false;
                     }
                     Err(Error::Cancelled) => {}
-                    Err(error) => held.fail(error, waker),
+                    Err(error) => {
+                        held.bytes = Arc::default();
+                        held.fail(error, waker);
+                    }
                 }
             } else {
                 let bytes = result.unwrap_or_default();
@@ -421,13 +432,13 @@ impl<K: Key> Tiling<K> {
     /// decode to an empty patch immediately. With [`REQUESTS`] decodes in progress, it takes the
     /// place of one that `set` no longer needs and no other set claims, and waits when there is
     /// none. Dropping a decode's pending bytes skips a job yet to start, and drops the result of
-    /// one that runs. A patch decoded immediately takes about the bytes it was read from.
+    /// one that runs.
     fn decode(&mut self, key: K, (set, stamp, needed): (u64, u64, &[K]), pieces: &impl Pieces<K>, jobs: &Jobs<'_>) {
         if self.decoding.contains_key(&(key, stamp)) {
             return;
         }
         let Some(held) = self.held.get(&key) else { return };
-        if pieces.required() && held.failure.is_some() && !held.checking {
+        if pieces.is_time_span() && held.failure.is_some() && !held.checking {
             return;
         }
         if !held.bytes.is_empty() && self.decoding.len() >= REQUESTS {
@@ -444,15 +455,11 @@ impl<K: Key> Tiling<K> {
             held.decoded.push((stamp, Patch::new(), 0));
             return;
         }
-        match pieces.decode(key, &held.bytes, jobs) {
-            Decoding::Now(patch) => held.decoded.push((stamp, patch, held.bytes.len())),
-            Decoding::Job(pending) => {
-                self.decoding.insert((key, stamp), DecodeJob { archive: false, pending });
-            }
-            Decoding::TimeSpan(pending) => {
-                self.decoding.insert((key, stamp), DecodeJob { archive: true, pending });
-            }
-        }
+        let (span, pending) = match pieces.decode(key, &held.bytes, jobs) {
+            Decoding::Job(pending) => (false, pending),
+            Decoding::TimeSpan(pending) => (true, pending),
+        };
+        self.decoding.insert((key, stamp), DecodeJob { span, pending });
     }
 
     /// Drops, from the pieces set `set` claims, the patches decoded for stamps none of their
@@ -516,7 +523,7 @@ mod tests {
         }
 
         fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
-            Decoding::Now(Patch::new())
+            Decoding::Job(Pending::ready(Ok(Patch::new().to_bytes())))
         }
     }
 
@@ -536,32 +543,54 @@ mod tests {
     }
 
     #[test]
-    fn a_span_failure_follows_the_wanted_key_until_it_decodes() {
-        struct Archive;
-        impl Pieces<Span> for Archive {
-            fn required(&self) -> bool {
+    fn failed_spans_keep_their_backoff_until_a_valid_replacement_lands() {
+        struct Spans;
+        impl Pieces<Span> for Spans {
+            fn is_time_span(&self) -> bool {
                 true
             }
             fn request(&mut self, _: Span, _: &Jobs<'_>) -> Requested {
                 Requested::Wait
             }
-            fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
-                Decoding::TimeSpan(Pending::ready(Err(Error::invalid("corrupt span"))))
+            fn decode(&self, _: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
+                Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
+                    "t",
+                    "v",
+                    0,
+                    std::iter::once(0..1),
+                    1,
+                    bytes,
+                )))
             }
         }
         let (counters, errors) = (Counters::default(), Arc::new(Mutex::new(Vec::new())));
         let jobs = Jobs::new(None, Waker::noop(), &counters, &errors);
-        let mut tiling = Tiling::default();
         let a = Span { level: 0, index: 0 };
         let b = Span { level: 0, index: 1 };
-        tiling.hold(b, Vec::new()).samples = Some((crate::data::Samples::over(8..16), 0));
-        tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
-        assert!(tiling.update(1, &[a], 0, &mut Archive, &jobs).failure.is_some());
-        assert!(tiling.update(1, &[b], 0, &mut Archive, &jobs).failure.is_none());
+        let mut pieces = Spans;
+        let mut tiling = Tiling::default();
+        for failures in 1..=2 {
+            tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
+            tiling.land(true, jobs.waker());
+            assert_eq!(tiling.held[&a].checking, failures > 1);
+            assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_some());
+            assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), failures);
+            assert!(tiling.update(2, &[b], 0, &mut pieces, &jobs).failure.is_none());
+        }
+        let mut samples = crate::data::Samples::default();
+        samples.append(&[0.], &crate::Values::from(vec![7.]), 1).unwrap();
+        let valid = samples.span_bytes("t", "v", 1, &samples.runs());
+        tiling.fetching.insert(a, Pending::ready(Ok(valid)));
+        assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_none());
+        assert_eq!(tiling.samples(&a).unwrap().value(0, 0), Some(7.));
+
+        // An empty response to an occupied tile keeps the failure and retry history.
         tiling.fetching.insert(a, Pending::ready(Ok(vec![1])));
-        assert!(tiling.update(2, &[a], 0, &mut Archive, &jobs).failure.is_some(), "replacement is still decoding");
-        assert!(tiling.update(2, &[a], 0, &mut Archive, &jobs).failure.is_some(), "replacement failed");
-        assert!(tiling.update(1, &[b], 0, &mut Archive, &jobs).failure.is_none());
+        assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_some());
+        tiling.fetching.insert(a, Pending::ready(Ok(Vec::new())));
+        let empty = tiling.update(1, &[a], 0, &mut pieces, &jobs);
+        assert!(empty.failure.is_some() && empty.standing_in);
+        assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), 2);
     }
 
     #[test]

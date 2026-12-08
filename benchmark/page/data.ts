@@ -163,6 +163,23 @@ export function traces(rows: number, frames: number): Write {
   };
 }
 
+/** `rows` phasors of `frames` samples at `RATE` samples per second, `re` and `im`, each turning at
+ * its own rate as it shrinks. */
+export function phasors(rows: number, frames: number): Write {
+  const at = Float64Array.from({ length: frames }, (_, f) => f / RATE);
+  const [re, im] = [new Float32Array(rows * frames), new Float32Array(rows * frames)];
+  for (let f = 0; f < frames; f++)
+    for (let r = 0; r < rows; r++) {
+      const radius = 1 - (0.5 * f) / frames;
+      const angle = r + f * (0.01 + r * 1e-5);
+      re[f * rows + r] = radius * Math.cos(angle);
+      im[f * rows + r] = radius * Math.sin(angle);
+    }
+  const k = Float32Array.from({ length: rows }, (_, r) => r);
+  return (p) =>
+    p.axis('time', 's').set('Signal', { count: rows }, { k }).append('Signal', at, { re, im });
+}
+
 /** `count` patches, each appending the next sample from frame `from` on and forgetting samples more
  * than `history` frames behind. */
 export function feed(rows: number, from: number, count: number, history: number): Write[] {

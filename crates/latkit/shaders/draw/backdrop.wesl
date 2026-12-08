@@ -4,7 +4,8 @@ import package::lib::project::{geographic, globe_amount};
 //
 // A grid's lines lie at multiples of two steps, a finer and a coarser, which the frame picks from
 // the camera's zoom alone. Turning or tilting the view so moves no line and fades none. The coarser
-// step always draws, and the finer one fades in as zooming in spreads its lines apart. Lines have a
+// is a whole multiple of the finer, so its lines are some of the finer's. The coarser step always
+// draws, and the finer one fades in as zooming in spreads its lines apart. Lines have a
 // set width in pixels, antialiased by how much of the coordinate a pixel spans. Where they crowd
 // closer than a pixel or two, toward a horizon or the globe's edge, they draw as the share of a
 // pixel they cover. A grid so settles into an even tint there, and neither flickers nor fades away.

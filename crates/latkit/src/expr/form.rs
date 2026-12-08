@@ -555,8 +555,9 @@ kinds! {
         scale: [f64; 2],
         /// The value mapped.
         value: Expr,
-        /// The values mapped to the range's ends, or `all` for every value a field holds, in every
-        /// frame of a sampled field. Defaults to the extent of the values shown.
+        /// The values mapped to the range's ends, or `all` for every value the input takes, in
+        /// every frame of a sampled field: the input is then a field, times a value plus a value.
+        /// Defaults to the extent of the values shown.
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
         domain: Option<DomainForm>,
@@ -579,9 +580,9 @@ kinds! {
         /// The value mapped. A categorical map takes each value's integer part as its category, or
         /// with `values`, the place among them of the one it equals.
         value: Expr,
-        /// The values mapped to the colormap's ends, or `all` for every value a field holds, in
-        /// every frame of a sampled field. Defaults to the extent of the values shown. A categorical
-        /// map ignores it.
+        /// The values mapped to the colormap's ends, or `all` for every value the input takes, in
+        /// every frame of a sampled field: the input is then a field, times a value plus a value.
+        /// Defaults to the extent of the values shown. A categorical map ignores it.
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
         domain: Option<DomainForm>,
@@ -597,7 +598,7 @@ kinds! {
     }
 }
 
-/// A domain's JSON form: `[low, high]`, or `"all"` for every value a field holds.
+/// A domain's JSON form: `[low, high]`, or `"all"` for every value the input takes.
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(inline)]
@@ -619,7 +620,7 @@ pub(crate) enum All {
 #[derive(JsonSchema)]
 #[expect(dead_code, reason = "used for its schema only; `Form` reads sizes")]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[allow(clippy::struct_field_names, reason = "its JSON is `{units, atLeast, atMost}`")]
+#[expect(clippy::struct_field_names, reason = "its JSON is `{units, atLeast, atMost}`")]
 struct Units {
     /// The size, in position units.
     units: Expr,
@@ -926,7 +927,7 @@ impl JsonSchema for Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{field, selected, when};
+    use crate::{coordinate, field, selected, when};
 
     fn parse(json: &str) -> Expr {
         serde_json::from_str(json).expect("an expression")
@@ -948,6 +949,7 @@ mod tests {
             parse(r##"{"when": [[{"state": "selected"}, "#ff0000"]], "otherwise": "$c"}"##),
             when(selected()).then(Color::rgb(1.0, 0.0, 0.0)).otherwise(field("c"))
         );
+        assert_eq!(parse(r#"{"sub": [{"state": "coordinate"}, 10]}"#), coordinate() - 10.0);
         assert_eq!(
             parse(r#"{"when": [["$on", "$name"]], "otherwise": null}"#),
             when(field("on")).then(field("name")).otherwise(Expr::missing()),

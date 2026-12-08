@@ -301,12 +301,74 @@ fn picking_a_trace_returns_its_sample() {
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
-    let at = view.screen([7.0, 0.7, 0.0]).expect("on the plot");
+    // A quarter of the way from frame 7 to frame 8.
+    let at = view.screen([7.25, 0.725, 0.0]).expect("on the plot");
     let pending = view.pick(at, 6.0);
     let hits = answer(&gpu, &mut view, pending);
     let sample = hits.first().and_then(|h| h.sample).expect("a sample");
-    assert_eq!(sample.frame, 7);
-    assert!((sample.at - 7.0).abs() < 1e-9 && (sample.value - 0.7).abs() < 1e-6, "{sample:?}");
+    assert_eq!((sample.frame, sample.across), (7, None), "the nearer frame: {sample:?}");
+    assert!((sample.at - 7.25).abs() < 1e-3 && (sample.value - 0.725).abs() < 1e-4, "at the hit: {sample:?}");
+}
+
+#[test]
+fn picking_a_line_of_x_and_y_returns_the_sample_drawn_there() {
+    let gpu = gpu();
+    // A phasor's quarter turn, far from where its coordinates lie along the axis.
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
+    for t in 0..=16 {
+        let angle = f64::from(t) * std::f64::consts::FRAC_PI_2 / 16.0;
+        let fields = [("vr", vec![0.8 * angle.cos()]), ("vi", vec![0.8 * angle.sin()])];
+        data.apply(Patch::new().append("Bus", [f64::from(t)], fields)).expect("frame");
+    }
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).width(3.0));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    // Seven tenths of the way from frame 7 to frame 8, on the chord the line draws between them.
+    let point = |t: f64| {
+        let angle = t * std::f64::consts::FRAC_PI_2 / 16.0;
+        [0.8 * angle.cos(), 0.8 * angle.sin()]
+    };
+    let [a, b] = [point(7.0), point(8.0)];
+    let [x, y] = [0, 1].map(|k| a[k] + (b[k] - a[k]) * 0.7);
+    let pending = view.pick(view.screen([x, y, 0.0]).expect("on the plot"), 4.0);
+    let hits = answer(&gpu, &mut view, pending);
+    let sample = hits.first().and_then(|h| h.sample).expect("a sample");
+    assert_eq!(sample.frame, 8, "the nearer frame: {sample:?}");
+    assert!((sample.at - 7.7).abs() < 1e-3, "the coordinate at the hit: {sample:?}");
+    assert!((sample.value - y).abs() < 1e-4 && sample.across.is_some_and(|v| (v - x).abs() < 1e-4), "{sample:?}");
+}
+
+#[test]
+fn picking_where_a_line_of_x_and_y_crosses_itself_returns_the_branch_hit() {
+    let gpu = gpu();
+    // Up one diagonal over frames 0 and 1, across, then down the other over frames 2 and 3.
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
+    for (t, [vr, vi]) in [[-0.5, -0.5], [0.5, 0.5], [0.5, -0.5], [-0.5, 0.5]].into_iter().enumerate() {
+        data.apply(Patch::new().append("Bus", [t as f64], [("vr", [vr]), ("vi", [vi])])).expect("frame");
+    }
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).width(3.0));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    let mut at = |x: f64, y: f64| {
+        let pending = view.pick(view.screen([x, y, 0.0]).expect("on the plot"), 4.0);
+        answer(&gpu, &mut view, pending).first().and_then(|h| h.sample).map(|s| (s.frame, s.at))
+    };
+    let (frame_up, up) = at(0.1, 0.1).expect("the rising branch");
+    assert!(frame_up == 1 && (up - 0.6).abs() < 1e-3, "{frame_up} {up}");
+    let (frame_down, down) = at(0.1, -0.1).expect("the falling branch");
+    assert!(frame_down == 2 && (down - 2.4).abs() < 1e-3, "{frame_down} {down}");
 }
 
 #[test]
@@ -417,10 +479,11 @@ fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     data.apply(Patch::new().frames(
         "Signal",
         "v",
-        0,
-        first,
-        (0..=10).map(f64::from).collect::<Vec<_>>(),
-        (0..=10).map(|t| t as f32 / 10.0).collect::<Vec<_>>(),
+        latkit::FrameRun::raw(
+            first,
+            (0..=10).map(f64::from).collect::<Vec<_>>(),
+            (0..=10).map(|t| t as f32 / 10.0).collect::<Vec<_>>(),
+        ),
     ))
     .unwrap();
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };
@@ -431,10 +494,10 @@ fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
-    let at = view.screen([7.0, 0.7, 0.0]).expect("on the plot");
+    let at = view.screen([7.25, 0.725, 0.0]).expect("on the plot");
     let pending = view.pick(at, 6.0);
     let hits = answer(&gpu, &mut view, pending);
     let sample = hits.first().and_then(|h| h.sample).expect("a sample");
     assert_eq!(sample.frame, first + 7);
-    assert!((sample.at - 7.0).abs() < 1e-9 && (sample.value - 0.7).abs() < 1e-6, "{sample:?}");
+    assert!((sample.at - 7.25).abs() < 1e-3 && (sample.value - 0.725).abs() < 1e-4, "{sample:?}");
 }

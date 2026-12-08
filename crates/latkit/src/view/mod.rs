@@ -22,6 +22,7 @@ mod plan;
 mod probe;
 mod program;
 mod query;
+mod quiet;
 mod resources;
 mod rig;
 mod slate;
@@ -123,6 +124,8 @@ pub struct View {
     told_failures: Vec<Error>,
     /// The area the last `Area` event reported.
     told_area: [f32; 4],
+    /// The domains the last `Domains` event reported.
+    told_domains: Vec<Option<[f64; 2]>>,
     /// The sources the application gave, each a named dataset.
     sources: Vec<Source>,
     /// Sources given since, while the tiles among them that the view does not draw yet load. The
@@ -233,6 +236,7 @@ pub struct View {
     planning: plan::Planning,
     /// The most entries a trace may hold, set by the plan.
     trace_entries: u64,
+    trace_tiles_changed: bool,
     stats: Stats,
 }
 
@@ -301,6 +305,7 @@ impl View {
             scene_failures_due: false,
             told_failures: Vec::new(),
             told_area: [0.0; 4],
+            told_domains: Vec::new(),
             sources: Vec::new(),
             incoming_sources: None,
             snapshots: Vec::new(),
@@ -359,6 +364,7 @@ impl View {
             pixel_ratio: 1.0,
             planning: plan::Planning::default(),
             trace_entries: u64::MAX,
+            trace_tiles_changed: false,
             stats: Stats::default(),
         };
         view.set_scene(scene);
@@ -386,6 +392,7 @@ impl View {
         // Failures already told are told again only when they change.
         moved.told_failures = std::mem::take(&mut self.told_failures);
         moved.told_area = self.told_area;
+        moved.told_domains = std::mem::take(&mut self.told_domains);
         // The camera where it was placed, and the fit not yet applied, which keeps its pitch and
         // bearing.
         if self.placed {
@@ -1321,7 +1328,7 @@ impl View {
     /// on wakes it.
     pub fn needs_render(&self) -> bool {
         let (comets, other) = self.own_motion();
-        self.changes() || self.played || comets || other
+        self.trace_tiles_changed || self.changes() || self.played || comets || other
     }
 
     /// Whether the only difference a new frame would show is motion: what the view makes on its
@@ -1454,7 +1461,7 @@ impl View {
             data: !self.marks.iter().all(given)
                 || marks().any(|m| !m.tables.synced())
                 || self.staged.values().any(|s| !s.is_empty()),
-            derived: !self.derived.complete(),
+            derived: self.trace_tiles_changed || !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
             marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.slates_building(),
@@ -1491,6 +1498,17 @@ impl View {
         [left, top, right - left, bottom - top].map(|v| v as f32)
     }
 
+    /// The values at the ends of the domain each mark's color maps through, by the mark's place in
+    /// the scene: a fixed domain, a categorical map's `[0, categories]`, every value its input
+    /// takes (`'all'`), or the values a line on a plot draws. `None` for a mark whose color maps
+    /// through no colormap, and for a domain fitted to a mark's rows, which the GPU fits as it
+    /// draws. A [`Domains`](Event::Domains) event reports each change.
+    ///
+    /// Two marks whose colors map the same input over every value share these ends.
+    pub fn domains(&self) -> Vec<Option<[f64; 2]>> {
+        (0..self.scene.marks.len()).map(|i| self.color_domain(i, false)).collect()
+    }
+
     /// The edges of the [`area`](View::area): left, top, right, and bottom. At least one pixel
     /// apart each way.
     fn edges(&self) -> Area {
@@ -1512,11 +1530,12 @@ impl View {
 
     /// How far across a plot that draws nothing ahead draws its marks, in CSS pixels from the left:
     /// where the shown coordinate lies. `None` on any other plot, or while the view shows no
-    /// coordinate, and then marks draw wherever they lie.
+    /// coordinate, and then marks draw wherever they lie. A plot whose lines trace a field across
+    /// it leaves out the samples ahead instead (see `View::trace_window`).
     pub(super) fn drawn_to(&self) -> Option<f64> {
         let Space::Plot(plot) = &self.scene.space else { return None };
         let Camera::Plot { x, .. } = self.camera else { return None };
-        if plot.ahead || !self.at.is_finite() {
+        if plot.ahead || !self.at.is_finite() || self.scene.traces_x() {
             return None;
         }
         let [left, _, right, _] = self.edges();

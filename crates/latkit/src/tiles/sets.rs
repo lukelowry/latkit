@@ -18,11 +18,10 @@ use crate::{Error, Tiles};
 pub(crate) struct FieldReads {
     pub(crate) trace: bool,
     pub(crate) sample: bool,
-    pub(crate) history: bool,
 }
 
 impl FieldReads {
-    pub(crate) const TRACE: Self = Self { trace: true, sample: false, history: false };
+    pub(crate) const TRACE: Self = Self { trace: true, sample: false };
 }
 
 /// What a view reads of sampled fields. It holds the plot window that lines trace across
@@ -33,9 +32,12 @@ impl FieldReads {
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
+    /// A parametric trace needs exact timestamps and per-row continuity through this coordinate.
+    pub(crate) until: Option<f64>,
     pub(crate) columns: u32,
     pub(crate) most: u64,
     pub(crate) at: f64,
+    pub(crate) requests: Vec<(Name, Name, Name, std::sync::Arc<[crate::data::Run]>)>,
     pub(crate) fields: Vec<(Name, Name, Name, FieldReads)>,
     pub(crate) lags: Vec<(Name, Name, Name, u64)>,
 }
@@ -50,7 +52,6 @@ impl Reading {
             }
             b.3.trace |= a.3.trace;
             b.3.sample |= a.3.sample;
-            b.3.history |= a.3.history;
             true
         });
         self.lags.sort_unstable();

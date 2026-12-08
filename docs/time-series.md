@@ -87,6 +87,65 @@ The field draws at the trace's scale, and a plot without a value range fits it t
 thousands of signals as a few bands, fold each frame into its groups' least, greatest, and mean as
 you append it, and trace those: a frame then costs the groups, not the signals.
 
+## Color each sample
+
+A color that maps a sampled field of the table, or `coordinate()`, through a colormap colors a
+trace at each sample, and blends between samples as the line runs between them:
+
+```ts
+marks: [
+  { lines: buses, trace: 'voltage', color: field('voltage').colormap('viridis') },
+  { lines: buses, trace: 'voltage', color: field('loading').colormap('magma').domain('all') },
+  { lines: buses, trace: 'voltage', color: coordinate().colormap('cividis') }, // earliest to latest
+];
+```
+
+Elsewhere, `coordinate()` is the coordinate shown. Without a domain, the colormap spans the values
+or coordinates the plot draws. A missing color sample takes the theme's `missing` color. A
+different field that supplies the color needs frames at the trace's timestamps, and colors the
+frames each pixel column draws. Where the timestamps differ, or a column spans enough frames to
+draw buckets of them, the whole line takes the theme's `missing` color. A trace colored by its own
+field keeps its sample colors at every detail level.
+
+A fixed domain, or `'all'`, supports a different gain or offset for each row, read from fields
+without frames, of the row or joined to it: `field('v').mul(field('base'))` with `'all'` spans every
+row's values at its own base. With an automatically fitted domain, such an expression colors each row at the playhead.
+Categorical maps also color whole rows.
+
+`view.domains` holds the ends each mark's colormap spans, and the `domains` event reports each
+change, so a page can label a colorbar of its own, or give another view the same domain:
+
+```ts
+view.on('domains', ([buses]) => (colorbar.domain = buses));
+```
+
+## Trace one field against another
+
+`trace: [x, y]` draws one sampled field across the plot and another up it, through each row's
+samples in the order they were recorded. A phasor's real and imaginary parts, from the earliest
+sample to the latest:
+
+```ts
+marks: [
+  { lines: buses, trace: ['vr', 'vi'], color: coordinate().colormap('cividis') },
+  { vertices: buses, position: [field('vr'), field('vi')] }, // where each row is at the coordinate shown
+];
+```
+
+Each side is a field times a value plus a value, and both need frames at matching timestamps, or
+the line draws nothing. The x range shows values, so the plot has no playhead, follows no
+coordinate, and pans where it would scrub. The line draws every sample, or with `ahead: false` those
+up to the coordinate shown, and a fit frames the values it draws. Every line of such a plot traces
+`[x, y]`, runs straight between samples, and fills nothing. It draws from its samples each frame,
+rather than keeping what it drew as the next section describes. A hit on the line carries its
+`sample`: the frame nearest it, and the coordinate and both values drawn at the hit, so where the
+line crosses itself, each branch gives its own.
+
+A bucket of frames that lie within a pixel each way, in every row, draws as one segment: the
+diagonal of the box they lie in, from both fields' least to their greatest. A line that rests or
+creeps costs a few segments, not one a frame. Past its budget, the line draws buckets that way
+whatever they span. A color draws across each bucket from its least to its greatest too.
+
 ## What a plot draws each frame
 
 A plot keeps each trace mark's rows as it drew them, in a texture the size of the view, and draws
@@ -115,10 +174,11 @@ appends or fetches.
 A new color draws every column again too, unless the mark's color reads what moves on its own:
 a sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which
 rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
-plot colored by value costs a screen of pixels. Where more than two of its traces cover one
-pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
-glow, a halo, or a fill keeps its colors. A mark that keeps rows colors them from what its rows
-hold, so it shows nothing while a trace replaces it or its data is on its way.
+plot colored by the value shown costs a screen of pixels. Where more than two of its traces cover
+one pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
+glow, a halo, or a fill, or one that colors each sample, keeps its colors. A mark that keeps rows
+colors them from what its rows hold, so it shows nothing while a trace replaces it or its data is
+on its way.
 
 A trace strokes at most 64 CSS pixels wide.
 
@@ -134,7 +194,7 @@ latkit tile history.latk -o history/
 view.sources = [new Tiles('grid', 'history/frames.json')]; // in place of the dataset named grid
 ```
 
-A plot fetches tiles for its visible interval and resolution. Other marks fetch the frames
+A time plot fetches tiles for its visible interval and resolution. A trace of `[x, y]` starts with coarse tiles from both fields and requests finer buckets where the line needs them. Each bucket records the order of its timestamps and which rows contain gaps. Other marks fetch the frames
 around `view.at`. While a tile loads, the view draws the coarser tile that covers it.
 
 In Rust, `Snapshot::to_tiles` writes a dataset as time tiles. Supply `{ fetch }` to the `Tiles`
@@ -204,7 +264,8 @@ new name: the rows of one never change.
 A field need not be recorded from its first frame. When its history lives elsewhere, such as on a
 results server, set a `chunk` and append the end of that history as `frames`: for each level
 that has entries, its last span, whole or partly full. A view fetches the spans before those from
-the store, as it fetches any span the recording archived:
+the store, including when a timestamp falls before the first seek anchor supplied by the field.
+If the handoff omits part of the history, the manifest leaves the whole-field value domain unknown.
 
 ```ts
 const chunk = 64;

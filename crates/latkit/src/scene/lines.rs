@@ -4,21 +4,23 @@ use std::fmt;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::Interpolation;
 use super::mark::{
     Context, Drawing, GEOMETRY, MarkKind, Stroke, StrokeWords, Style, extra_word, mark, stroke_methods, style_methods,
 };
-use crate::expr::compile::{Compiler, Store};
-use crate::expr::{Binary, Node, Unary, node};
+use crate::expr::compile::{Compiler, Sampled, Store};
+use crate::expr::linear::{Linear, Read, Terms, linear, number, read};
+use crate::expr::{Colormap, ColormapKind, Curve, Domain, Mapping, Node};
 use crate::gpu::shaders as wgsl;
 use crate::{Error, Expr, Kind, Name, Result, Space};
 
 mark!(
 /// Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area
 /// outlines). On a plot, each row traces a sampled field's history across the data's axis, like a
-/// monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian.
+/// monitor, or one sampled field against another. On the earth, paths follow the globe's curve and
+/// stay unbroken across the antimeridian.
 ///
 /// ```
 /// # use latkit::{Lines, field};
@@ -26,6 +28,7 @@ mark!(
 /// let height = Lines::of("body", "Body").trace("height");
 /// let percent = Lines::of("grid", "Bus").trace(field("vm") * 100.0);
 /// let change = Lines::of("grid", "Bus").trace(field("vm") - field("nominal"));
+/// let phasor = Lines::of("grid", "Bus").trace((field("vr"), field("vi")));
 /// ```
 Lines("lines") + stroke {
     /// Soft light outside the row's outline.
@@ -33,12 +36,17 @@ Lines("lines") + stroke {
     /// The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
     /// allowed on a plot.
     geometry: Option<Name>,
-    /// What each row traces across the data's axis: a sampled field's name, with or without `$`, or
-    /// an expression that multiplies the field by a value and adds one, such as
+    /// What each row traces up the plot, across the data's axis: a sampled field's name, with or
+    /// without `$`, or an expression that multiplies the field by a value and adds one, such as
     /// `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
-    /// number it holds. Required on a plot, and allowed only there. A field with no frames yet draws
-    /// nothing until its first frame arrives.
-    trace: Option<Trace> as "string | ExprInput",
+    /// number it holds. `[x, y]` draws one such field across the plot and another up it, through
+    /// each row's samples in the order they were recorded, where both have frames at matching
+    /// timestamps. Required on a plot, and allowed only there. A field with no frames yet draws
+    /// nothing until its first frame arrives. A continuous colormap can color each sample. A
+    /// separate color field needs frames at matching timestamps, and the line takes the theme's
+    /// missing color where they differ or a pixel column draws buckets of frames rather than
+    /// frames. A fitted domain with a per-row gain or offset colors each row at the playhead.
+    trace: Option<Trace> as "string | ExprInput | [string | ExprInput, string | ExprInput]",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
     /// What each row fills to on a plot, from its trace: another sampled field's name, or a value.
@@ -70,9 +78,12 @@ impl Lines {
         self
     }
 
-    /// Sets what each row traces across the data's axis: a sampled field, or the field times a
-    /// value plus a value, such as `field("vm") * 100.0` or `field("vm") - field("nominal")`. Plots
-    /// only. Unless the mark is [named](Lines::named), the field's name identifies it across scenes.
+    /// Sets what each row traces up the plot, across the data's axis: a sampled field, or the field
+    /// times a value plus a value, such as `field("vm") * 100.0` or `field("vm") - field("nominal")`.
+    /// `(x, y)`, as `(field("vr"), field("vi"))`, draws one across the plot and the other up it.
+    /// Plots only. Unless the mark is [named](Lines::named), the name of the field up the plot
+    /// identifies it across scenes. A color that maps a sampled field through a colormap colors
+    /// each sample.
     #[must_use]
     pub fn trace(mut self, trace: impl Into<Trace>) -> Lines {
         self.trace = Some(trace.into());
@@ -95,9 +106,15 @@ impl Lines {
         self
     }
 
-    /// The field each row draws from: the sampled field it traces, else its path field.
+    /// Whether its color maps a field of the row or the coordinate through a colormap, which a
+    /// trace draws at each sample where the field is sampled (see [`SampledColor`]).
+    pub(crate) fn maps_samples(&self) -> bool {
+        self.trace.is_some() && self.style.color.as_ref().is_some_and(|color| sampled_color(color).is_some())
+    }
+
+    /// The field each row draws from: the sampled field it traces up the plot, else its path field.
     pub(crate) fn traced(&self) -> Name {
-        let traced = self.trace.as_ref().map(|trace| trace.field().cloned().unwrap_or_else(|| "trace".into()));
+        let traced = self.trace.as_ref().map(|trace| trace.y.field().cloned().unwrap_or_else(|| "trace".into()));
         traced.or_else(|| self.geometry.clone()).unwrap_or_else(|| GEOMETRY.into())
     }
 
@@ -105,45 +122,7 @@ impl Lines {
         let mut drawing = Drawing::new(MarkKind::Lines);
         let traces = matches!(context.space, Space::Plot(_));
         if traces {
-            if self.geometry.is_some() {
-                return Err(Error::invalid("in a plot, use trace instead of geometry").at("geometry"));
-            }
-            let Some(trace) = &self.trace else {
-                return Err(Error::invalid("name the sampled field each row traces").at("trace"));
-            };
-            let Some((field, terms)) = &trace.0 else {
-                return Err(Error::invalid("trace a sampled field, times a value plus a value").at("trace"));
-            };
-            drawing.trace = match c.kind(field) {
-                // Streamed data may not have its first frame yet. The mark recompiles when it
-                // arrives.
-                None => wgsl::NONE,
-                _ => c.traced(field).map_err(|e| e.at("trace"))?,
-            };
-            // A number is the same for every row. Anything else is a word of each row's own.
-            for (value, term) in [wgsl::VALUE_TRACE_SCALE, wgsl::VALUE_TRACE_OFFSET].into_iter().zip(terms) {
-                let stored = if let Some(same) = number(term) {
-                    ((same as f32).to_bits(), false)
-                } else {
-                    let word = extra_word(&mut drawing);
-                    c.number("trace", term, word, false)?;
-                    (word, true)
-                };
-                drawing.values.set(value, stored);
-            }
-            drawing.flags = match self.interpolation {
-                Interpolation::Linear => 0,
-                Interpolation::StepBefore => wgsl::STEP_BEFORE,
-                Interpolation::StepAfter => wgsl::STEP_AFTER,
-            };
-            match &self.fill {
-                // Like the trace, the field may have no frame yet.
-                Some(Fill::Field(field)) if c.kind(field).is_some() && drawing.trace != wgsl::NONE => {
-                    drawing.fill = c.traced(field).map_err(|e| e.at("fill"))?;
-                }
-                Some(Fill::Value(value)) => drawing.fill_value = Some(*value),
-                _ => {}
-            }
+            self.compile_trace(c, &mut drawing, context.traces_x)?;
         } else {
             if self.trace.is_some() {
                 return Err(Error::invalid("outside a plot, use geometry instead of trace").at("trace"));
@@ -168,9 +147,29 @@ impl Lines {
             };
         }
         let color = Store::Color { word: wgsl::LINE_COLOR, fallback: wgsl::THEME_LINE };
-        match &self.style.color {
-            Some(expr) => c.channel("color", expr, color)?,
-            None => c.theme("color", wgsl::THEME_LINE, color)?,
+        // A trace colors each sample by what its color maps: a field with frames, read at the
+        // sample, or the sample's coordinate. Its strokes and fills draw only the samples' colors.
+        let sampled = self.style.color.as_ref().and_then(sampled_color).filter(|(_, (read, _))| {
+            drawing.trace != wgsl::NONE
+                && match read {
+                    Read::Field(field) => c.kind(field) == Some(Kind::Sampled),
+                    Read::Coordinate => true,
+                }
+        });
+        match (&self.style.color, sampled) {
+            (_, Some((mapped, (read, terms)))) => {
+                let (column, coordinates) = match &read {
+                    Read::Field(field) => (c.traced(field)?, false),
+                    Read::Coordinate => (drawing.trace, true),
+                };
+                scaled(c, &mut drawing, "color", [wgsl::VALUE_COLOR_SCALE, wgsl::VALUE_COLOR_OFFSET], &terms)?;
+                let terms = Terms::of(&terms);
+                let compiled = c.sampled("color", mapped, color, Sampled { column, coordinates, terms })?;
+                let curve = mapped.0.curve;
+                drawing.sampled = compiled.map(|[op, domain]| SampledColor { column, coordinates, op, domain, curve });
+            }
+            (Some(expr), None) => c.channel("color", expr, color)?,
+            (None, None) => c.theme("color", wgsl::THEME_LINE, color)?,
         }
         c.channel(
             "visible",
@@ -189,10 +188,130 @@ impl Lines {
         self.stroke.compile(c, &words, &mut drawing, cap)?;
         Ok(drawing)
     }
+
+    /// Compiles what a line on a plot traces, how it steps and what it fills to. `traces_x` is
+    /// whether a line of the plot traces `[x, y]`, which every line of it must then.
+    fn compile_trace(&self, c: &mut Compiler<'_>, drawing: &mut Drawing, traces_x: bool) -> Result<()> {
+        if self.geometry.is_some() {
+            return Err(Error::invalid("in a plot, use trace instead of geometry").at("geometry"));
+        }
+        let Some(trace) = &self.trace else {
+            return Err(Error::invalid("name the sampled field each row traces").at("trace"));
+        };
+        let y = [wgsl::VALUE_TRACE_SCALE, wgsl::VALUE_TRACE_OFFSET];
+        match &trace.x {
+            None if traces_x => {
+                let reason = "another line traces a field across this plot, so trace [x, y] too";
+                return Err(Error::invalid(reason).at("trace"));
+            }
+            None => drawing.trace = traced_column(c, drawing, &trace.y, None, y)?,
+            Some(x) => {
+                if self.fill.is_some() {
+                    return Err(Error::invalid("only a line across the axis coordinate fills").at("fill"));
+                }
+                if self.interpolation != Interpolation::Linear {
+                    let reason = "a line of [x, y] runs straight from each sample to the next";
+                    return Err(Error::invalid(reason).at("interpolation"));
+                }
+                drawing.trace = traced_column(c, drawing, &trace.y, Some(1), y)?;
+                let x_values = [wgsl::VALUE_TRACE_X_SCALE, wgsl::VALUE_TRACE_X_OFFSET];
+                drawing.trace_x = traced_column(c, drawing, x, Some(0), x_values)?;
+                // Each sample draws at both fields' values, so the line waits for both.
+                if drawing.trace_x == wgsl::NONE {
+                    drawing.trace = wgsl::NONE;
+                }
+            }
+        }
+        drawing.flags = match self.interpolation {
+            Interpolation::Linear => 0,
+            Interpolation::StepBefore => wgsl::STEP_BEFORE,
+            Interpolation::StepAfter => wgsl::STEP_AFTER,
+        };
+        match &self.fill {
+            // Like the trace, the field may have no frame yet.
+            Some(Fill::Field(field)) if c.kind(field).is_some() && drawing.trace != wgsl::NONE => {
+                drawing.fill = c.traced(field).map_err(|e| e.at("fill"))?;
+            }
+            Some(Fill::Value(value)) => drawing.fill_value = Some(*value),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// The widest a trace strokes, in CSS pixels.
 pub(crate) const TRACE_WIDEST: f32 = 64.0;
+
+/// How a line on a plot colors each sample, where its color maps a sampled field or the sample's
+/// coordinate through a colormap: the traced program column it reads, whether it reads the
+/// column's coordinates rather than its values, the colormap op whose layer the view writes, where
+/// the mapping's domain record starts in the constants, and the curve the domain's ends lie on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct SampledColor {
+    pub(crate) column: u32,
+    pub(crate) coordinates: bool,
+    pub(crate) op: u32,
+    pub(crate) domain: u32,
+    pub(crate) curve: Curve,
+}
+
+/// The mapping and colormap `color` maps each sample through, with what it reads at each sample
+/// and the scale and offset it reads it at, where `color` maps a field of the row or the coordinate
+/// times a value plus a value through a colormap that is not categorical. Categories do not blend
+/// between samples, so a categorical colormap colors whole rows.
+fn sampled_color(color: &Expr) -> Option<((&Mapping, &Colormap), Linear)> {
+    let Node::Colormap(mapping, colormap) = &*color.0 else { return None };
+    if colormap.kind() == ColormapKind::Categorical {
+        return None;
+    }
+    let linear = linear(&mapping.input)?;
+    // A fitted domain with row-dependent terms needs the ordinary reduction across rows.
+    if mapping.domain == Domain::Fit && linear.1.iter().any(|term| number(term).is_none()) {
+        return None;
+    }
+    Some(((mapping, colormap), linear))
+}
+
+/// The program column of the sampled field `traced` draws, side `side` of a trace's `[x, y]`, or
+/// `NONE` while the field has no frame yet, as streamed data may not: the mark recompiles when it
+/// arrives. Sets `values` to the scale and offset it draws the field at.
+fn traced_column(
+    c: &mut Compiler<'_>,
+    drawing: &mut Drawing,
+    traced: &Traced,
+    side: Option<usize>,
+    values: [u32; 2],
+) -> Result<u32> {
+    let at = |e: Error| match side {
+        Some(side) => e.at(side).at("trace"),
+        None => e.at("trace"),
+    };
+    let Some((field, terms)) = &traced.0 else {
+        return Err(at(Error::invalid("trace a sampled field, times a value plus a value")));
+    };
+    let column = match c.kind(field) {
+        None => wgsl::NONE,
+        _ => c.traced(field).map_err(at)?,
+    };
+    scaled(c, drawing, "trace", values, terms)?;
+    Ok(column)
+}
+
+/// Sets `values`, a scale and an offset, to `terms`: a number is the same for every row, and
+/// anything else is a word of each row's own, which channel `name` writes.
+fn scaled(c: &mut Compiler<'_>, drawing: &mut Drawing, name: &str, values: [u32; 2], terms: &[Expr; 2]) -> Result<()> {
+    for (value, term) in values.into_iter().zip(terms) {
+        let stored = if let Some(same) = number(term) {
+            ((same as f32).to_bits(), false)
+        } else {
+            let word = extra_word(drawing);
+            c.number(name, term, word, false)?;
+            (word, true)
+        };
+        drawing.values.set(value, stored);
+    }
+    Ok(())
+}
 
 /// The name of the derived field holding path field `field` as drawn on the earth: unwrapped across
 /// the antimeridian, with a point added every few degrees along long segments.
@@ -228,26 +347,51 @@ impl From<Name> for Fill {
     }
 }
 
-/// What a line traces across a plot's axis: a sampled field, or the field times a value plus a
-/// value. `field("vm") * 100.0` draws per-unit values as percent, and
+/// What a line traces on a plot: a sampled field up the plot, across the data's axis coordinate,
+/// or `(x, y)`, one sampled field across the plot and another up it, which draws each row's samples
+/// at the two values it holds there, in the order they were recorded. Each is a field, or the field
+/// times a value plus a value. `field("vm") * 100.0` draws per-unit values as percent, and
 /// `field("vm") - field("nominal")` draws each row's change from a number it holds. A value is a
 /// number or any expression that does not read the field, and where it differs by row, each row
 /// draws at its own. A row draws nothing where one is missing. The line, its hits, and the plot's
-/// fit all use the value drawn. A name traces that field.
+/// fit all use the values drawn. A name traces that field, and an `x` of
+/// [`coordinate()`](crate::coordinate) runs across the axis coordinate.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Trace(
-    /// The field, and the scale and offset each row draws it at (`value × scale + offset`), or
-    /// `None` when the expression is not that.
-    Option<(Name, [Expr; 2])>,
-);
+pub struct Trace {
+    /// What each row draws across the plot, where it is not the axis coordinate.
+    pub(crate) x: Option<Traced>,
+    /// What each row draws up the plot.
+    pub(crate) y: Traced,
+}
+
+/// A sampled field a line on a plot draws, and the scale and offset each row draws it at
+/// (`value × scale + offset`), or `None` when the expression is not that.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Traced(Option<(Name, [Expr; 2])>);
 
 impl Trace {
-    /// The sampled field traced, unless the expression traces none.
+    /// What each row draws on each side of the plot: across it, where that is not the axis
+    /// coordinate, then up it.
+    pub(crate) fn sides(&self) -> impl Iterator<Item = &Traced> {
+        self.x.iter().chain([&self.y])
+    }
+}
+
+impl Traced {
+    /// `expr`, where it reads a sampled field times a value plus a value.
+    fn of(expr: &Expr) -> Traced {
+        Traced(linear(expr).and_then(|(read, terms)| match read {
+            Read::Field(field) => Some((field, terms)),
+            Read::Coordinate => None,
+        }))
+    }
+
+    /// The sampled field drawn, unless the expression draws none.
     pub(crate) fn field(&self) -> Option<&Name> {
         self.0.as_ref().map(|(field, _)| field)
     }
 
-    /// The scale and offset each row draws the field's values at, unless the expression traces
+    /// The scale and offset each row draws the field's values at, unless the expression draws
     /// none.
     pub(crate) fn terms(&self) -> Option<&[Expr; 2]> {
         self.0.as_ref().map(|(_, terms)| terms)
@@ -279,124 +423,85 @@ impl From<String> for Trace {
 
 impl From<Name> for Trace {
     fn from(field: Name) -> Trace {
-        Trace(Some((field, [1.0.into(), 0.0.into()])))
+        Trace { x: None, y: Traced(Some((field, [1.0.into(), 0.0.into()]))) }
     }
 }
 
 impl From<Expr> for Trace {
     fn from(expr: Expr) -> Trace {
-        Trace(linear(&expr))
+        Trace { x: None, y: Traced::of(&expr) }
     }
 }
 
-/// `expr` as a field of the mark's own table times a value plus a value: the field, and the scale
-/// and offset, each a number where the expression gives one. Where both sides of an operation
-/// read such a field, it is the first. `None` for any other expression.
-fn linear(expr: &Expr) -> Option<(Name, [Expr; 2])> {
-    if let Some(field) = expr.field_name() {
-        return Some((field.clone(), [1.0.into(), 0.0.into()]));
-    }
-    match &*expr.0 {
-        Node::Unary(Unary::Neg, a) => linear(a).map(|(field, terms)| (field, terms.map(negated))),
-        Node::Binary(op, a, b) => {
-            // The side that reads the field, and the other as a value.
-            let ((field, [scale, offset]), value, first) =
-                linear(a).map(|trace| (trace, b, true)).or_else(|| linear(b).map(|trace| (trace, a, false)))?;
-            if value.any(&|e| e.field_name() == Some(&field)) {
-                return None;
-            }
-            let value = constant(value).map_or_else(|| value.clone(), Expr::from);
-            let terms = match (op, first) {
-                (Binary::Add, _) => [scale, fold(Binary::Add, offset, value)],
-                (Binary::Sub, true) => [scale, fold(Binary::Sub, offset, value)],
-                (Binary::Sub, false) => [negated(scale), fold(Binary::Sub, value, offset)],
-                (Binary::Mul | Binary::Div, _) if *op == Binary::Mul || (first && number(&value) != Some(0.0)) => {
-                    // The scale retains a missing multiplier or divisor, even if the scale is
-                    // zero. A zero offset therefore needs no second row expression.
-                    let scale = fold(*op, scale, value.clone());
-                    let offset = if number(&offset) == Some(0.0) { offset } else { fold(*op, offset, value) };
-                    [scale, offset]
-                }
-                _ => return None,
-            };
-            Some((field, terms))
-        }
-        _ => None,
+impl<X: Into<Expr>, Y: Into<Expr>> From<(X, Y)> for Trace {
+    fn from((x, y): (X, Y)) -> Trace {
+        let x = x.into();
+        Trace { x: (read(&x) != Some(Read::Coordinate)).then(|| Traced::of(&x)), y: Traced::of(&y.into()) }
     }
 }
 
-/// `expr`, when it is a number.
-fn number(expr: &Expr) -> Option<f64> {
-    match &*expr.0 {
-        Node::Number(n) => Some(*n),
-        _ => None,
-    }
-}
-
-/// `expr` as a number, when it is arithmetic on numbers alone.
-fn constant(expr: &Expr) -> Option<f64> {
-    match &*expr.0 {
-        Node::Number(n) => Some(*n),
-        Node::Unary(Unary::Neg, a) => constant(a).map(|n| -n),
-        Node::Binary(op, a, b) => arithmetic(*op, constant(a)?, constant(b)?),
-        _ => None,
-    }
-}
-
-/// `a` `op` `b`, for the arithmetic a trace takes.
-fn arithmetic(op: Binary, a: f64, b: f64) -> Option<f64> {
-    match op {
-        Binary::Add => Some(a + b),
-        Binary::Sub => Some(a - b),
-        Binary::Mul => Some(a * b),
-        Binary::Div => Some(a / b),
-        _ => None,
-    }
-}
-
-/// `a` `op` `b` as a trace's scale or offset: a number where both are, and the other side where
-/// one changes nothing.
-fn fold(op: Binary, a: Expr, b: Expr) -> Expr {
-    match (op, number(&a), number(&b)) {
-        (_, Some(x), Some(y)) if let Some(folded) = arithmetic(op, x, y) => folded.into(),
-        (Binary::Add, Some(0.0), _) | (Binary::Mul, Some(1.0), _) => b,
-        (Binary::Add | Binary::Sub, _, Some(0.0)) | (Binary::Mul | Binary::Div, _, Some(1.0)) => a,
-        (Binary::Sub, Some(0.0), _) => -b,
-        _ => node(Node::Binary(op, a, b)),
-    }
-}
-
-/// `-term`, as a number where `term` is one.
-fn negated(term: Expr) -> Expr {
-    match number(&term) {
-        Some(n) => (-n).into(),
-        None => -term,
-    }
-}
-
-/// A string names the field, with or without the `$` an expression reads a field with. Anything
-/// else is an expression.
+/// A string names the field, with or without the `$` an expression reads a field with, and an
+/// array of two is `[x, y]`. Anything else is an expression.
 impl<'de> Deserialize<'de> for Trace {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Trace, D::Error> {
-        struct Reading;
-
-        impl<'de> Visitor<'de> for Reading {
-            type Value = Trace;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a sampled field's name, or an expression of one")
-            }
-
-            fn visit_str<E: de::Error>(self, field: &str) -> std::result::Result<Trace, E> {
-                Ok(Trace::from(field.strip_prefix('$').filter(|name| !name.is_empty()).unwrap_or(field)))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<Trace, A::Error> {
-                Expr::deserialize(MapAccessDeserializer::new(map)).map(Trace::from)
-            }
-        }
-
         deserializer.deserialize_any(Reading)
+    }
+}
+
+/// Reads a trace: one side, drawn up the plot, or `[x, y]`.
+#[derive(Clone, Copy)]
+struct Reading;
+
+impl<'de> Visitor<'de> for Reading {
+    type Value = Trace;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a sampled field's name, an expression of one, or [x, y] of two")
+    }
+
+    fn visit_str<E: de::Error>(self, field: &str) -> std::result::Result<Trace, E> {
+        Side.visit_str(field).map(Trace::from)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<Trace, A::Error> {
+        Side.visit_map(map).map(Trace::from)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Trace, A::Error> {
+        let x = seq.next_element_seed(Side)?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+        let y = seq.next_element_seed(Side)?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+        if seq.next_element::<de::IgnoredAny>()?.is_some() {
+            return Err(de::Error::invalid_length(3, &self));
+        }
+        Ok(Trace::from((x, y)))
+    }
+}
+
+/// Reads one side of a trace: a sampled field's name, with or without the `$` an expression reads
+/// a field with, or an expression of one.
+struct Side;
+
+impl<'de> DeserializeSeed<'de> for Side {
+    type Value = Expr;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Expr, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Side {
+    type Value = Expr;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a sampled field's name, or an expression of one")
+    }
+
+    fn visit_str<E: de::Error>(self, field: &str) -> std::result::Result<Expr, E> {
+        Ok(crate::field(field.strip_prefix('$').filter(|name| !name.is_empty()).unwrap_or(field)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<Expr, A::Error> {
+        Expr::deserialize(MapAccessDeserializer::new(map))
     }
 }
 
@@ -407,9 +512,14 @@ impl JsonSchema for Trace {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let expr = generator.subschema_for::<Expr>();
+        let side = json_schema!({ "anyOf": [{ "type": "string" }, expr] });
         json_schema!({
-            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
-            "anyOf": [{ "type": "string" }, expr],
+            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws one such field across the plot and another up it.",
+            "anyOf": [
+                { "type": "string" },
+                expr,
+                { "type": "array", "prefixItems": [side, side], "minItems": 2, "maxItems": 2 },
+            ],
         })
     }
 }

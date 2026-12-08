@@ -11,7 +11,7 @@
 //! Layout, tile, and GeoJSON jobs return a [`Patch`] of rows by id. Other jobs return their own
 //! format: lane words, shape columns, each table's pyramid (order and tiles), or an image file.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::data::{
     GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
@@ -182,20 +182,20 @@ impl Job {
                 let field = input.str().ok_or_else(unread)?;
                 let level = input.u32().ok_or_else(unread)?;
                 let rows = input.u32().ok_or_else(unread)? as usize;
-                let entries = input.u64().ok_or_else(unread)?..input.u64().ok_or_else(unread)?;
-                if level > crate::data::MAX_LEVEL
-                    || entries.is_empty()
-                    || entries.end.checked_mul(crate::data::bucket_frames(level)).is_none()
-                {
-                    return Err(unread());
-                }
-                crate::data::Samples::prepare_span(
-                    table,
-                    field,
-                    &crate::data::Run { level, entries },
-                    rows,
-                    input.rest(),
-                )
+                let count = input.u32().ok_or_else(unread)? as usize;
+                let ranges = input.bytes(count.checked_mul(16).ok_or_else(unread)?).ok_or_else(unread)?;
+                let expected = ranges.as_chunks::<16>().0.iter().map(|pair| {
+                    let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(pair);
+                    start..end
+                });
+                let payload = input.rest();
+                crate::data::Samples::check_span(table, field, level, expected, rows, payload)?;
+                let len = payload.len();
+                let mut bytes = self.0;
+                let start = bytes.len() - len;
+                bytes.copy_within(start.., 0);
+                bytes.truncate(len);
+                Ok(bytes)
             }
             Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
             Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
@@ -278,16 +278,25 @@ impl Job {
         Job(out.0)
     }
 
-    /// A job reading span `run` of field `field` of `table`, with `rows` rows, from the patch in
-    /// `bytes`, as [`Samples::prepare_span`](crate::data::Samples::prepare_span) does.
-    pub(crate) fn time_span(table: &str, field: &str, run: &crate::data::Run, rows: usize, bytes: &[u8]) -> Job {
-        let mut out = job(Kind::TimeSpan, 64 + bytes.len());
+    /// Checks that an archived field span contains exactly its manifest's occupied ranges.
+    pub(crate) fn time_span(
+        table: &str,
+        field: &str,
+        level: u32,
+        expected: impl ExactSizeIterator<Item = Range<u64>>,
+        rows: usize,
+        bytes: &[u8],
+    ) -> Job {
+        let mut out = job(Kind::TimeSpan, 64 + bytes.len() + expected.len() * 16);
         out.str(table);
         out.str(field);
-        out.u32(run.level);
+        out.u32(level);
         out.len(rows);
-        out.u64(run.entries.start);
-        out.u64(run.entries.end);
+        out.len(expected.len());
+        for range in expected {
+            out.u64(range.start);
+            out.u64(range.end);
+        }
         out.bytes(bytes);
         Job(out.0)
     }

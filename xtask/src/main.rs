@@ -200,7 +200,9 @@ fn browser_gate(shaders: &str) -> Result {
 /// also write the complete reference programs there.
 fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
     let profile = if dev { "wasm-dev" } else { "wasm" };
-    let args = [&["build", "--locked"][..], BROWSER_CRATES, &["--profile", profile]].concat();
+    let worker_profile = if dev { profile } else { "wasm-jobs" };
+    let crates = if dev { BROWSER_CRATES } else { &["-p", "latkit-js", "--target", "wasm32-unknown-unknown"] };
+    let args = [&["build", "--locked"][..], crates, &["--profile", profile]].concat();
     eprintln!("$ cargo {}", args.join(" "));
     let built = Command::new(env!("CARGO"))
         .args(args)
@@ -228,6 +230,18 @@ fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
         })
         .and_then(|message| message["out_dir"].as_str().map(str::to_owned))
         .ok_or("cargo did not report latkit's build output")?;
+    if !dev {
+        cargo(&[
+            "build",
+            "--locked",
+            "-p",
+            "latkit-jobs",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--profile",
+            worker_profile,
+        ])?;
+    }
     let version = bindgen_version()?;
     let installed = Command::new("wasm-bindgen").arg("--version").output().ok();
     let installed = installed.and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
@@ -238,7 +252,9 @@ fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
         ));
     }
     let pkg = format!("{output}/pkg");
-    for (crate_name, name) in [("latkit_js", "latkit"), ("latkit_jobs", "latkit_jobs")] {
+    for (crate_name, name, profile) in
+        [("latkit_js", "latkit", profile), ("latkit_jobs", "latkit_jobs", worker_profile)]
+    {
         let wasm = format!("target/wasm32-unknown-unknown/{profile}/{crate_name}.wasm");
         let mut args = vec![wasm.as_str(), "--target", "web", "--weak-refs", "--out-dir", &pkg, "--out-name", name];
         if !dev {

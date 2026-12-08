@@ -35,4 +35,9 @@ impl Retry {
     pub(crate) fn due(self) -> bool {
         Instant::now() >= self.at
     }
+
+    #[cfg(test)]
+    pub(super) fn failures(self) -> u32 {
+        self.failures
+    }
 }

@@ -56,19 +56,17 @@ pub(crate) enum OpForm {
     },
     /// Forgets every sampled field's frames before axis coordinate `before`.
     Forget { before: f64 },
-    /// Inserts a run of entries of sampled field `field` at level `level`, numbered from `first`,
-    /// in the form time tiles store them. At level 0 each entry is a frame, with one coordinate in
-    /// `at` and one value per row in `values`. At level `k` each entry is a bucket of `8^k` frames.
-    /// `at` holds the coordinates of each bucket's first and last frame. `values` holds every
-    /// bucket's least value per row, followed by every bucket's greatest. Null is missing.
-    Frames {
+    /// Inserts raw frames numbered from first, with one coordinate and one value per row per frame.
+    Frames { table: String, field: String, first: u64, at: Vec<f64>, values: Vec<Option<f64>> },
+    /// Inserts complete buckets with two coordinates, per-row extrema, a time signature and row interruption mask.
+    Buckets {
         table: String,
         field: String,
-        #[serde(default)]
-        level: u32,
+        level: std::num::NonZeroU32,
         first: u64,
         at: Vec<f64>,
         values: Vec<Option<f64>>,
+        buckets: Vec<super::BucketInfo>,
     },
 }
 
@@ -300,14 +298,20 @@ pub(crate) fn patch(ops: Vec<OpForm>) -> Result<Patch> {
                 Op::Append { table: table.into(), at, ids: ids.map(|ids| ids.0), fields: columns }
             }
             OpForm::Forget { before } => Op::Forget { before },
-            OpForm::Frames { table, field, level, first, at, values } => {
-                let values = values.iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect();
-                Op::frames(table.into(), field.into(), level, first, at, values)
+            OpForm::Frames { table, field, first, at, values } => {
+                Op::frames(table.into(), field.into(), 0, first, at, frame_values(values), vec![])
+            }
+            OpForm::Buckets { table, field, level, first, at, values, buckets } => {
+                Op::frames(table.into(), field.into(), level.get(), first, at, frame_values(values), buckets)
             }
         };
         patch.ops.push(op);
     }
     Ok(patch)
+}
+
+fn frame_values(values: Vec<Option<f64>>) -> Vec<f32> {
+    values.into_iter().map(|v| v.map_or(f32::NAN, |v| v as f32)).collect()
 }
 
 impl TableForm {

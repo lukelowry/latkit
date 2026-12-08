@@ -105,9 +105,11 @@ impl Look {
     }
 }
 
-/// Whether `mark` draws through a slate in `space`: a trace on a plot.
+/// Whether `mark` draws through a slate in `space`: a trace on a plot across the axis coordinate.
+/// A trace of `[x, y]` runs back and forth across the plot, so no strip of columns holds a run of
+/// its segments, and it draws straight into the frame.
 pub(super) fn slated(mark: &Mark, space: &Space) -> bool {
-    mark.path(space) == wgsl::PATH_TRACE && mark.draws_rows()
+    mark.path(space) == wgsl::PATH_TRACE && mark.draws_rows() && !mark.traces_x()
 }
 
 /// A single span of columns.
@@ -763,19 +765,23 @@ impl View {
     }
 
     /// Whether mark `shown` draws a slate of rows: its color reads what moves while its rows stay
-    /// where they are (the clock, the pointer, the selection, the camera, a fitted domain, or
-    /// sampled values at the coordinate shown), and nothing it draws needs each pixel's own color:
-    /// no glow, halo, marker, or blend along its strokes.
+    /// where they are (the clock, the pointer, the selection, the camera, a fitted domain, the
+    /// coordinate shown, or sampled values there), and nothing it draws needs each pixel's own
+    /// color: no glow, halo, marker, blend along its strokes, or color at each sample.
     pub(super) fn rowed(&self, shown: &super::marks::Shown) -> bool {
         let Some(compiled) = shown.compiled.as_ref().filter(|_| self.on_slate(shown)) else { return false };
         let mark = &shown.mark;
         let fills = compiled.drawing.fill != wgsl::NONE || compiled.drawing.fill_value.is_some();
+        // Its pipelines decide from the scene whether it colors each sample, as before its trace's
+        // first frame, so a slate's do too.
         let plain = !fills
+            && !mark.maps_samples()
             && mark.active_glow().is_none()
             && mark.theme_or(&self.scene.theme).line.halo.value() <= 0.0
             && !mark.marked()
             && !mark.blended();
-        let moving = Deps::SAMPLES | Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::DOMAIN | Deps::CAMERA;
+        let moving =
+            Deps::SAMPLES | Deps::TIME | Deps::POINTER | Deps::FOCUS | Deps::DOMAIN | Deps::CAMERA | Deps::COORDINATE;
         let colors = shown.channels_named(&["color"]);
         let channels = compiled.program.channels.iter().enumerate();
         plain && channels.filter(|(k, _)| colors & (1 << k) != 0).any(|(_, c)| c.reads.deps.intersects(moving))
@@ -805,7 +811,9 @@ impl View {
         let mut mark = super::uniforms::mark(i, shown, &self.labels, &self.clock, &self.scene, projected);
         (mark.mask, mark.remap, mark.focus, mark.focused, mark.pieces) = (0, 0, 0, 0, 0);
         (mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head) = (0, 0, 0, 0, 0);
-        (mark.per_row, mark.fill, mark.fill_head) = (0, 0, 0);
+        (mark.per_row, mark.fill, mark.fill_head, mark.color_head) = (0, 0, 0, 0);
+        // The ring can move without changing a pixel. Losing or gaining sample alignment repaints the history.
+        mark.color = u32::from(mark.color != wgsl::NONE);
         (mark.flow_step, mark.flow_time) = (0.0, 0.0);
         (mark.runs, mark.label_metadata, mark.label_positions) = (0, 0, 0);
         // Where its words lie in the GPU's buffers, which moves whenever its program is laid out
@@ -974,6 +982,7 @@ impl View {
                         let mut uniform = base;
                         uniform.trace_head = base.trace_head.wrapping_add(piece.start);
                         uniform.fill_head = base.fill_head.wrapping_add(piece.start);
+                        uniform.color_head = base.color_head.wrapping_add(piece.start);
                         uniform.trace_points = piece.end - piece.start;
                         uniform.per_row = uniform.trace_points - 1;
                         uniform.focus = wgsl::NONE;
@@ -1013,8 +1022,9 @@ impl View {
             let groups = resources.groups(&gpu.0, inner);
             // The area a line fills draws under its strokes.
             let drawing = shown.compiled.as_ref().map(|compiled| &compiled.drawing);
-            let field = shown.tables.fill_layout(shown.offsets.columns).is_some();
-            let fills = drawing.is_some_and(|d| (d.fill != wgsl::NONE && field) || d.fill_value.is_some());
+            let fills = drawing.is_some_and(|d| {
+                shown.tables.ring(shown.offsets.columns, d.trace, d.fill).is_some() || d.fill_value.is_some()
+            });
             let projection = Projection::of(&self.scene.space);
             let mut block = slate.block + 1;
             let layers = [slate.shown.as_ref(), slate.next.as_ref()];

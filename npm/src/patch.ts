@@ -1,7 +1,7 @@
 /**
  * Patches, written directly as latkit's bytes without WebAssembly so a page, worker, or server can
  * build them. The format matches `crates/latkit/src/data/bytes.rs`: a frame with a
- * 12-byte header (the magic `LATK` and the frame's length), the name of the dataset it changes, an
+ * 12-byte header (the magic `LTP1` and the frame's length), the name of the dataset it changes, an
  * operation count, and the operations, all little endian.
  */
 
@@ -63,25 +63,27 @@ export function reference(table: string, ids: RowIds): Reference {
 /** A table's fields by name: values, or a {@link Reference}. */
 export type Fields = Readonly<Record<string, Values | Reference>>;
 
-/** A run of entries of a sampled field at one level of detail, for {@link Patch.frames}. */
-export interface Run {
-  /** The level of detail, from 0 to 21. Defaults to 0. */
-  level?: number;
-  /** The index of the first entry, a safe nonnegative integer. */
+/** A run for {@link Patch.frames}. `first` is its absolute entry index. Frames carry one timestamp
+ * and one value per row. Buckets carry first and last times, then all per-row minima followed by
+ * all maxima. Each bucket has a 32-byte time signature and a bitmap of interrupted rows, with
+ * trailing zero words omitted. NaN represents a missing value. */
+export type Run = {
+  /** Absolute index of the first entry. */
   first: number;
-  /**
-   * Each frame's coordinate. At a bucket level, the coordinates of each bucket's first and last
-   * frames.
-   */
+  /** Ordered timestamps, or the first and last timestamp of each bucket. */
   at: Float64Array | readonly number[];
-  /**
-   * One value per row for each entry, entry by entry. At a bucket level, the per-row minimums of
-   * every bucket, then the per-row maximums of every bucket. NaN marks a missing value.
-   */
+  /** Frame-major values, or all low sides followed by all high sides. */
   values: Float32Array | readonly number[];
-}
+} & (
+  | { kind: 'frames' }
+  | {
+      kind: 'buckets';
+      level: number;
+      buckets: readonly { signature: Uint8Array; mixed: BigUint64Array }[];
+    }
+);
 
-const MAGIC = [0x4c, 0x41, 0x54, 0x4b]; // LATK
+const MAGIC = [0x4c, 0x54, 0x50, 0x31]; // LTP1
 /** Header bytes: the magic and the frame's length. */
 const HEADER = 12;
 /** The longest frame read by default, in bytes: 256 MiB. */
@@ -100,7 +102,7 @@ const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
 /** @internal Returns `patch`'s frame without copying it. Read it before the patch changes again. */
 export let framed: (patch: Patch) => Uint8Array;
 
-/** @internal The bytes of one complete LATK frame within the decoder's limit, uncopied. */
+/** @internal The bytes of one complete LTP1 frame within the decoder's limit, uncopied. */
 export function frameBytes(patch: Patch | Uint8Array, limit = LIMIT): Uint8Array {
   const bytes = patch instanceof Patch ? framed(patch) : patch;
   if (bytes.byteLength > limit)
@@ -344,21 +346,27 @@ export class Patch {
   }
 
   /**
-   * Stores a run of entries of sampled field `field` in `table`, at one level of detail. This is
-   * what a time tile from `latkit tile` holds. At level 0 each entry is a frame. At level `k` each
+   * Stores a run of entries of sampled field `field` in `table`, at one level of detail. At level 0 each entry is a frame. At level `k` each
    * entry is a bucket of `8^k` frames. A run that covers a level's last entry replaces the entries
    * it covers, such as the last bucket while it fills. Entries past the field's last frame extend it.
    */
   frames(table: string, field: string, run: Run): this {
-    const { level = 0, first, at, values } = run;
+    const { first, at, values } = run;
+    if (run.kind !== 'frames' && run.kind !== 'buckets')
+      throw invalid([table, field], 'expected frames or buckets');
+    const level = run.kind === 'frames' ? 0 : run.level;
     const path = [table, field];
-    if (!Number.isInteger(level) || level < 0 || level > LEVELS)
+    if (!Number.isInteger(level) || level < (run.kind === 'frames' ? 0 : 1) || level > LEVELS)
       throw invalid(path, `the level must be a whole number from 0 to ${LEVELS}`);
     const per = level === 0 ? 1 : 2;
     const numbers = values instanceof Float32Array ? values : Float32Array.from(values);
     const entries = at.length / per;
     const rows = entries === 0 ? 0 : numbers.length / (entries * per);
-    if (!Number.isInteger(entries) || !Number.isInteger(rows))
+    if (
+      !Number.isInteger(entries) ||
+      !Number.isInteger(rows) ||
+      (entries === 0 && numbers.length !== 0)
+    )
       throw invalid(
         path,
         `${at.length} coordinates and ${numbers.length} values do not divide evenly`,
@@ -369,6 +377,25 @@ export class Patch {
       !Number.isSafeInteger((first + entries) * 8 ** level)
     )
       throw invalid(path, 'frame indexes must be nonnegative safe integers');
+    if (entries === 0) throw invalid(path, 'a sampled run needs at least one entry');
+    if (run.kind === 'buckets') {
+      if (!Array.isArray(run.buckets) || run.buckets.length !== entries)
+        throw invalid(path, 'expected one summary per bucket');
+      for (const { signature, mixed } of run.buckets) {
+        if (!(signature instanceof Uint8Array) || !(mixed instanceof BigUint64Array))
+          throw invalid(path, 'expected signature bytes and 64-bit interruption words');
+        const last = mixed.at(-1);
+        if (
+          signature.length !== 32 ||
+          mixed.length > Math.ceil(rows / 64) ||
+          last === 0n ||
+          (last !== undefined &&
+            mixed.length > Math.floor(rows / 64) &&
+            last >> BigInt(rows % 64) !== 0n)
+        )
+          throw invalid(path, 'invalid timestamp signature or row interruption mask');
+      }
+    }
     return this.#op(OP.frames, (w) => {
       w.str(table);
       w.str(field);
@@ -378,6 +405,12 @@ export class Patch {
       w.u32(entries);
       w.coordinates(at);
       w.bytes(new Uint8Array(numbers.buffer, numbers.byteOffset, numbers.byteLength));
+      if (run.kind === 'buckets')
+        for (const { signature, mixed } of run.buckets) {
+          w.bytes(signature);
+          w.u32(mixed.length);
+          w.bytes(new Uint8Array(mixed.buffer, mixed.byteOffset, mixed.byteLength));
+        }
     });
   }
 

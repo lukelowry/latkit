@@ -15,7 +15,7 @@ impl Drawing {
     /// while the set shows coordinate `shown`, as [`update`](Drawing::update) does for a
     /// manifest's spans. The dataset holds the fields the recording holds: one that joins starts
     /// with no entries, and one the recording dropped loses its own.
-    #[allow(clippy::too_many_arguments, reason = "the recording and the set drawing it")]
+    #[expect(clippy::too_many_arguments, reason = "the recording and the set drawing it")]
     pub(super) fn update_live(
         &mut self,
         set: u64,
@@ -53,7 +53,7 @@ impl Drawing {
             let (selected, joined) = self.selection(file, listed, data);
             updated.changed |= joined;
             let reads = reading.reads(name, &listed.table, &listed.field);
-            if reads == FieldReads::default() && listed.index.is_some() {
+            if reads == FieldReads::default() {
                 fetched.fields[file].release(set);
                 selected.clear();
                 updated.changed |= keep_bounds(data, listed);
@@ -62,7 +62,7 @@ impl Drawing {
             let current = sampled(&head, listed).expect("declared");
             let rows = data.table(&listed.table).expect("declared").len();
             let tiling = &mut fetched.fields[file];
-            if !joined && same_window && reads == FieldReads::TRACE {
+            if reading.until.is_none() && !joined && same_window && reads == FieldReads::TRACE {
                 let before = sampled(data, listed).expect("declared");
                 if before.end() == listed.frames.end {
                     continue;
@@ -70,7 +70,7 @@ impl Drawing {
                 let bounds = before.at(0).zip(recording.last_at(i));
                 if reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
                     && detail(listed.frames.end, reading.columns, reading.most) == 0
-                    && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels)
+                    && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels.top())
                 {
                     replace_samples(data, listed, next);
                     updated.changed = true;
@@ -81,15 +81,15 @@ impl Drawing {
             let mut last_drawn = None;
             for _ in 0..=MAX_REFINEMENTS {
                 let before = sampled(data, listed).expect("declared").clone();
-                let seeks = Seeks::of(reading, shown, name, listed, Some(&before));
-                let keys = listed.wanted(Some(&before), reads, reading, &seeks.all);
+                let seeks = Seeks::of(reading, shown, name, listed);
+                let keys = listed.wanted(name, Some(&before), reads, reading, &seeks.all);
                 if last_wanted.as_ref() == Some(&keys) {
                     break;
                 }
-                let span_run = |key| archive_run(key, listed.chunk, listed.frames.end);
+                let span_run = |key| listed.run(key);
                 let (mut pages, requests) = locate(&keys, &span_run, [&before, current], recording.archived_at(i));
                 last_wanted = Some(keys);
-                let mut at = At { url: &fetched.url, field: file, archive: Some((listed, rows)) };
+                let mut at = At { url: &fetched.url, field: file, listed, rows };
                 let mut drawn = tiling.update(set, &requests, 0, &mut at, jobs);
                 for &key in &drawn.keys {
                     let run = span_run(key);
@@ -180,13 +180,6 @@ impl Fetched {
     }
 }
 
-/// The entries span `key` holds of a field over frames up to `end`, in spans of `chunk`.
-pub(super) fn archive_run(key: Span, chunk: u32, end: u64) -> Run {
-    let level = u32::from(key.level);
-    let start = key.index * u64::from(chunk);
-    Run { level, entries: start..start.saturating_add(u64::from(chunk)).min(end / bucket_frames(level)) }
-}
-
 /// Sets the samples of field `listed` in `data` to `next`.
 fn replace_samples(data: &mut Snapshot, listed: &Listed, mut next: Samples) {
     next.recorded = recorded_bounds(listed);
@@ -211,7 +204,7 @@ fn keep_bounds(data: &mut Snapshot, listed: &Listed) -> bool {
 /// Makes field `listed` of `data` hold the runs of `pages`, adding only the entries it did not hold.
 /// While the spans it requests load, it keeps the spans it drew that cover them. Returns whether it
 /// changed.
-#[allow(clippy::too_many_arguments, reason = "the field, its selected and requested spans, and the fetched pages")]
+#[expect(clippy::too_many_arguments, reason = "the field, its selected and requested spans, and the fetched pages")]
 fn install_selection(
     selection: &mut Selection,
     data: &mut Snapshot,
@@ -279,7 +272,7 @@ fn install_selection(
         }
         next.reads(listed.frames.clone());
         if keeps_layout {
-            next.extends_layout(before);
+            next.appended_to(before);
         }
         next.same_lineage(current);
         replace_samples(data, listed, next);
@@ -335,7 +328,7 @@ fn extend_window(
         }
     }
     next.reads(0..end);
-    next.extends_layout(before);
+    next.appended_to(before);
     next.same_lineage(current);
     Some(next)
 }
@@ -383,11 +376,11 @@ mod tests {
         let base = Data::new("d");
         base.apply(Table::new("t", Ids::count(1))).unwrap();
         // Room for every entry, then for about half of them.
-        for (limit, kept) in [(1 << 16, true), (1248, false)] {
+        for (limit, kept) in [(1 << 16, true), (4300, false)] {
             let mut recording = Recording::new(base.snapshot(), Some(8), limit).unwrap();
             let tiles = Tiles::live("d", "live.json", (*recording).clone(), "{field}/{level}/{index}".into());
-            // Sixteen publications land before the set draws a frame.
-            for seq in 1..=16 {
+            // Thirty-two publications land before the set draws a frame.
+            for seq in 1..=32 {
                 let at: Vec<_> = ((seq - 1) * 8..seq * 8).map(|frame| frame as f64).collect();
                 let patch = Patch::new().append("t", &at, [("v", at.clone())]);
                 tiles.advance(&recording.append(seq, patch).unwrap()).unwrap();
@@ -405,7 +398,7 @@ mod tests {
             });
             let jobs = Jobs::new(None, Waker::noop(), &counters, &errors).fetching(Some(&fetch));
             let reading = Reading {
-                across: Some([0., 128.]),
+                across: Some([0., 256.]),
                 columns: 1000,
                 most: 1000,
                 fields: vec![("d".into(), "t".into(), "v".into(), FieldReads::TRACE)],
@@ -416,7 +409,7 @@ mod tests {
                 Drawing::new(&fetched).update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
             assert_eq!(updated.standing_in, !kept, "only released spans are fetched");
             assert_eq!(data.get("t", 0_u64, "v", 0.0), kept.then_some(crate::Value::Number(0.0)));
-            assert_eq!(data.get("t", 0_u64, "v", 127.0), Some(crate::Value::Number(127.0)));
+            assert_eq!(data.get("t", 0_u64, "v", 255.0), Some(crate::Value::Number(255.0)));
         }
     }
 }

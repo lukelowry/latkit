@@ -136,7 +136,7 @@ test(
     const writer = await TileWriter.create(base.toBytes(), {
       store,
       chunk: 8,
-      maxPendingBytes: 42_432,
+      maxPendingBytes: 46_000,
     });
     assert.equal(downloads, 2, 'opening a writer reuses the successfully downloaded worker');
     const batch = (first) =>

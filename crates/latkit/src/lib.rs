@@ -59,14 +59,15 @@ mod wire;
 #[cfg(feature = "gpu")]
 pub use data::Source;
 pub use data::{
-    Appended, Archive, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest, FieldDescription, Id, Ids,
-    Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table, TableDescription, Value, Values,
+    Appended, Archive, BucketInfo, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest,
+    FieldDescription, FrameRun, Id, Ids, Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table,
+    TableDescription, Value, Values,
 };
 pub use data::{Order, Patches, Query, QueryResult, Reading};
 pub use error::{Error, Path, Result, Step};
 pub use expr::{
-    Category, Color, Colormap, ColormapKind, Expr, Format, Length, Mapped, Size, Stop, Then, When, elapsed, field,
-    hovered, meters, pointer, related, selected, units, when, zoom,
+    Category, Color, Colormap, ColormapKind, Expr, Format, Length, Mapped, Size, Stop, Then, When, coordinate, elapsed,
+    field, hovered, meters, pointer, related, selected, units, when, zoom,
 };
 pub use image::{Image, ImageFormat};
 pub use json::from_json;

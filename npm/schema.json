@@ -176,7 +176,7 @@
                   "type": "object",
                   "properties": {
                     "step": {
-                      "description": "The finest step between lines. Defaults to 10 on a plane and to 0.01° on the earth.",
+                      "description": "No step between lines is finer. Defaults to 10 on a plane and to 0.01° on the earth.",
                       "type": [
                         "number",
                         "null"
@@ -200,7 +200,7 @@
                   "type": "object",
                   "properties": {
                     "step": {
-                      "description": "The finest step between dots. Defaults to 10 on a plane and to 0.01° on the earth.",
+                      "description": "No step between dots is finer. Defaults to 10 on a plane and to 0.01° on the earth.",
                       "type": [
                         "number",
                         "null"
@@ -219,7 +219,7 @@
           ]
         }
       ],
-      "description": "The grid on the ground of a plane or the earth, under the marks: `\"off\"`, `\"lines\"`, `\"dots\"`,\nor `{ lines | dots: { step } }`. It draws in the theme's `grid` look.\n\nLines lie at multiples of a step, in position units (degrees of longitude and latitude on the\nearth). The camera's zoom alone picks the step: the finest of `step` times 1, 2, or 5 and a\npower of ten that keeps lines the theme's `grid.spacing` apart on screen. On the earth the\nsteps are those of degrees, with 30° and 90° past 10°. Turning or tilting the view moves no\nline, and lines run on to the horizon."
+      "description": "The grid on the ground of a plane or the earth, under the marks: `\"off\"`, `\"lines\"`, `\"dots\"`,\nor `{ lines | dots: { step } }`. It draws in the theme's `grid` look.\n\nLines lie at multiples of a step, in position units (degrees of longitude and latitude on the\nearth). The camera's zoom alone picks the step: the finest that keeps lines the theme's\n`grid.spacing` apart on screen, of `step` doubled, or on the earth of 90° halved, none finer\nthan `step`. Each step is twice the one before, so a finer step fades in between the lines of\nthe coarser. Turning or tilting the view moves no line, and lines run on to the horizon."
     },
     "Plane": {
       "type": "object",
@@ -265,7 +265,7 @@
         },
         "ahead": {
           "type": "boolean",
-          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left."
+          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left. Lines that trace `[x, y]` draw only their samples up to it."
         }
       },
       "description": "A plot: x is the data's axis, y the values."
@@ -817,9 +817,10 @@
         "related",
         "pointer",
         "elapsed",
-        "zoom"
+        "zoom",
+        "coordinate"
       ],
-      "description": "View state of each row: `selected`, `hovered`, `related` (one reference from a selected or\nhovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the\nview was created), or `zoom` (the camera's zoom)."
+      "description": "View state of each row: `selected`, `hovered`, `related` (one reference from a selected or\nhovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the\nview was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or\neach sample's)."
     },
     "WhenNode": {
       "type": "object",
@@ -949,13 +950,13 @@
                   "description": "The name `\"all\"`."
                 }
               ],
-              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value a field holds."
+              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value the input takes."
             },
             {
               "type": "null"
             }
           ],
-          "description": "The values mapped to the range's ends, or `all` for every value a field holds, in every\nframe of a sampled field. Defaults to the extent of the values shown.",
+          "description": "The values mapped to the range's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -1015,13 +1016,13 @@
                   "description": "The name `\"all\"`."
                 }
               ],
-              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value a field holds."
+              "description": "A domain's JSON form: `[low, high]`, or `\"all\"` for every value the input takes."
             },
             {
               "type": "null"
             }
           ],
-          "description": "The values mapped to the colormap's ends, or `all` for every value a field holds, in\nevery frame of a sampled field. Defaults to the extent of the values shown. A categorical\nmap ignores it.",
+          "description": "The values mapped to the colormap's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown. A categorical map ignores it.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -2369,7 +2370,7 @@
           "additionalProperties": false
         }
       ],
-      "description": "A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows\na ticked bar of the colormap across its domain, a cell for each category, or a swatch beside\neach name in the colormap's `categories`. The mark's `color` must map through a colormap with a\nfixed domain or named categories. In a conditional, `otherwise` is searched before the cases.\n\nOn the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.\n\n```\n# use latkit::{Colormap, Legend, Place, Vertices, field};\nlet voltage = field(\"vm\").colormap(Colormap::BALANCE).domain(0.95..=1.05);\nlet buses = Vertices::of(\"grid\", \"Bus\").color(voltage).legend(Legend::new(\"Voltage\").unit(\" pu\").place(Place::Right));\n```"
+      "description": "A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows\na ticked bar of the colormap across its domain, a cell for each category, or a swatch beside\neach name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar\nspans a fixed domain, every value with `'all'`, or the values the view fits, where they read\nonly the mark's data and not the clock, camera, pointer, or selection. In a conditional,\n`otherwise` is searched before the cases.\n\nOn the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.\n\n```\n# use latkit::{Colormap, Legend, Place, Vertices, field};\nlet voltage = field(\"vm\").colormap(Colormap::BALANCE).domain(0.95..=1.05);\nlet buses = Vertices::of(\"grid\", \"Bus\").color(voltage).legend(Legend::new(\"Voltage\").unit(\" pu\").place(Place::Right));\n```"
     },
     "Theme": {
       "anyOf": [
@@ -3188,8 +3189,8 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives.",
-              "tsType": "string | ExprInput"
+              "description": "What each row traces up the plot, across the data's axis: a sampled field's name, with or\nwithout `$`, or an expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. `[x, y]` draws one such field across the plot and another up it, through\neach row's samples in the order they were recorded, where both have frames at matching\ntimestamps. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives. A continuous colormap can color each sample. A\nseparate color field needs frames at matching timestamps, and the line takes the theme's\nmissing color where they differ or a pixel column draws buckets of frames rather than\nframes. A fitted domain with a per-row gain or offset colors each row at the playhead.",
+              "tsType": "string | ExprInput | [string | ExprInput, string | ExprInput]"
             },
             "interpolation": {
               "$ref": "#/$defs/Interpolation",
@@ -3254,16 +3255,43 @@
         }
       ],
       "unevaluatedProperties": false,
-      "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
+      "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor, or one sampled field against another. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
     },
     "Trace": {
-      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
+      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws one such field across the plot and another up it.",
       "anyOf": [
         {
           "type": "string"
         },
         {
           "$ref": "#/$defs/Expr"
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Expr"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Expr"
+                }
+              ]
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
         }
       ]
     },
@@ -3568,7 +3596,7 @@
         {
           "type": "string",
           "const": "scrub",
-          "description": "On a plot, moves the axis coordinate shown with the pointer, reported as\n[`Event::At`](crate::Event), and a click there moves it too. Elsewhere it pans."
+          "description": "On a plot, moves the axis coordinate shown with the pointer, reported as\n[`Event::At`](crate::Event), and a click there moves it too. Elsewhere, and on a plot whose\nlines trace `[x, y]`, it pans."
         },
         {
           "type": "string",
@@ -4062,11 +4090,6 @@
                 "field": {
                   "type": "string"
                 },
-                "level": {
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
                 "first": {
                   "type": "integer",
                   "format": "uint64",
@@ -4104,7 +4127,71 @@
             "frames"
           ],
           "additionalProperties": false,
-          "description": "Inserts a run of entries of sampled field `field` at level `level`, numbered from `first`,\nin the form time tiles store them. At level 0 each entry is a frame, with one coordinate in\n`at` and one value per row in `values`. At level `k` each entry is a bucket of `8^k` frames.\n`at` holds the coordinates of each bucket's first and last frame. `values` holds every\nbucket's least value per row, followed by every bucket's greatest. Null is missing."
+          "description": "Inserts raw frames numbered from first, with one coordinate and one value per row per frame."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "buckets": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 1
+                },
+                "first": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  }
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "format": "double"
+                  }
+                },
+                "buckets": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/BucketInfo"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "table",
+                "field",
+                "level",
+                "first",
+                "at",
+                "values",
+                "buckets"
+              ]
+            }
+          },
+          "required": [
+            "buckets"
+          ],
+          "additionalProperties": false,
+          "description": "Inserts complete buckets with two coordinates, per-row extrema, a time signature and row interruption mask."
         }
       ],
       "description": "One change in a patch, keyed by the name of the `Patch` method that makes it."
@@ -4141,6 +4228,36 @@
         "bool"
       ],
       "description": "The value type of a slice's bytes. Numbers are little endian. `bool` is one byte each, nonzero\nmeaning true."
+    },
+    "BucketInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signature": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 32,
+          "maxItems": 32,
+          "description": "BLAKE3 of the canonical timestamps or eight ordered child signatures."
+        },
+        "mixed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Row interruption bitmap. JSON spells each word as an unsigned decimal string."
+        }
+      },
+      "required": [
+        "signature",
+        "mixed"
+      ],
+      "description": "The ordered time signature and interrupted rows of one complete eight-way pyramid bucket.\nInterruption bits are in table row order, least significant bit first. Trailing zero words are omitted."
     },
     "Patch": {
       "type": "array",
@@ -4373,7 +4490,7 @@
                   "type": "null"
                 }
               ],
-              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it. A plot whose lines trace `[x, y]` shows a field across it, so its range\nstays where it is."
             }
           },
           "required": [
@@ -5076,6 +5193,35 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "domains"
+            },
+            "detail": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              }
+            }
+          },
+          "required": [
+            "type",
+            "detail"
+          ],
+          "description": "The domain a mark's color maps through changed: [`View::domains`](crate::View::domains), one\nper mark."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "waiting"
             },
             "detail": {
@@ -5227,17 +5373,25 @@
       "properties": {
         "frame": {
           "$ref": "#/outputs/Id",
-          "description": "The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1."
+          "description": "The frame nearest the hit, numbered from the first ever recorded, or where the line draws\nbuckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1."
         },
         "at": {
           "type": "number",
           "format": "double",
-          "description": "The axis coordinate."
+          "description": "The axis coordinate at the hit, between those of the samples on either side. Where a line of\n`[x, y]` crosses itself, each branch gives its own."
         },
         "value": {
           "type": "number",
           "format": "double",
-          "description": "The value as the line draws it, at the trace's scale."
+          "description": "The value the line draws up the plot at the hit, at the trace's scale."
+        },
+        "across": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "For a line of `[x, y]`, the value it draws across the plot at the hit."
         }
       },
       "required": [
@@ -5245,7 +5399,7 @@
         "at",
         "value"
       ],
-      "description": "A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value."
+      "description": "Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis\ncoordinate and values the line draws at the hit itself."
     },
     "Trigger": {
       "type": "object",
@@ -5469,7 +5623,7 @@
                   "type": "null"
                 }
               ],
-              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it. A plot whose lines trace `[x, y]` shows a field across it, so its range\nstays where it is."
             }
           },
           "required": [

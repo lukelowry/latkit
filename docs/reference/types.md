@@ -268,7 +268,7 @@ A plot: x is the data's axis, y the values.
 **`ahead`**`?: boolean` [¶](#plot-ahead){.headerlink}
 : Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
   `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
-  left.
+  left. Lines that trace `[x, y]` draw only their samples up to it.
 
 (axis)=
 
@@ -360,10 +360,10 @@ The grid on the ground of a plane or the earth, under the marks: `"off"`, `"line
 or `{ lines | dots: { step } }`. It draws in the theme's `grid` look.
 
 Lines lie at multiples of a step, in position units (degrees of longitude and latitude on the
-earth). The camera's zoom alone picks the step: the finest of `step` times 1, 2, or 5 and a
-power of ten that keeps lines the theme's `grid.spacing` apart on screen. On the earth the steps
-are those of degrees, with 30° and 90° past 10°. Turning or tilting the view moves no line, and
-lines run on to the horizon.
+earth). The camera's zoom alone picks the step: the finest that keeps lines the theme's
+`grid.spacing` apart on screen, of `step` doubled, or on the earth of 90° halved, none finer
+than `step`. Each step is twice the one before, so a finer step fades in between the lines of
+the coarser. Turning or tilting the view moves no line, and lines run on to the horizon.
 
 {#grid-lines .member}
 `{` **`lines`**`: { step?: number | null } }` [¶](#grid-lines){.headerlink}
@@ -371,7 +371,7 @@ lines run on to the horizon.
 
   {#grid-lines-step .member}
   **`step`**`?: number | null` [¶](#grid-lines-step){.headerlink}
-  : The finest step between lines. Defaults to 10 on a plane and to 0.01° on the earth.
+  : No step between lines is finer. Defaults to 10 on a plane and to 0.01° on the earth.
 
 {#grid-dots .member}
 `{` **`dots`**`: { step?: number | null } }` [¶](#grid-dots){.headerlink}
@@ -379,7 +379,7 @@ lines run on to the horizon.
 
   {#grid-dots-step .member}
   **`step`**`?: number | null` [¶](#grid-dots-step){.headerlink}
-  : The finest step between dots. Defaults to 10 on a plane and to 0.01° on the earth.
+  : No step between dots is finer. Defaults to 10 on a plane and to 0.01° on the earth.
 
 (controls)=
 
@@ -512,7 +512,7 @@ What an input does. See [`controls.gestures`](#controls-gestures).
 {#action-scrub .member}
 **`'scrub'`** [¶](#action-scrub){.headerlink}
 : On a plot, moves the axis coordinate shown with the pointer, reported as a `'at'` event, and a
-  click there moves it too. Elsewhere it pans.
+  click there moves it too. Elsewhere, and on a plot whose lines trace `[x, y]`, it pans.
 
 {#action-connect .member}
 **`'connect'`** [¶](#action-connect){.headerlink}
@@ -1424,7 +1424,8 @@ Where an edge's end lies on its vertex.
 
 Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area
 outlines). On a plot, each row traces a sampled field's history across the data's axis, like a
-monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian.
+monitor, or one sampled field against another. On the earth, paths follow the globe's curve and
+stay unbroken across the antimeridian.
 
 {#lines-lines .member}
 **`lines`**`: string |` [`TableInput`](#tableinput) [¶](#lines-lines){.headerlink}
@@ -1440,12 +1441,17 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
   allowed on a plot.
 
 {#lines-trace .member}
-**`trace`**`?: string |` [`ExprInput`](#exprinput) [¶](#lines-trace){.headerlink}
-: What each row traces across the data's axis: a sampled field's name, with or without `$`, or an
-  expression that multiplies the field by a value and adds one, such as `{ "mul": ["$vm", 100] }`,
-  or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a number it holds. Required on a
-  plot, and allowed only there. A field with no frames yet draws nothing until its first frame
-  arrives.
+**`trace`**`?: string |` [`ExprInput`](#exprinput) `| [string |` [`ExprInput`](#exprinput)`, string |` [`ExprInput`](#exprinput)`]` [¶](#lines-trace){.headerlink}
+: What each row traces up the plot, across the data's axis: a sampled field's name, with or
+  without `$`, or an expression that multiplies the field by a value and adds one, such as
+  `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
+  number it holds. `[x, y]` draws one such field across the plot and another up it, through each
+  row's samples in the order they were recorded, where both have frames at matching timestamps.
+  Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
+  first frame arrives. A continuous colormap can color each sample. A separate color field needs
+  frames at matching timestamps, and the line takes the theme's missing color where they differ or
+  a pixel column draws buckets of frames rather than frames. A fitted domain with a per-row gain
+  or offset colors each row at the playhead.
 
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
@@ -1482,10 +1488,12 @@ monitor. On the earth, paths follow the globe's curve and stay unbroken across t
 ### `Trace`
 
 {.signature}
-`type Trace = string |` [`ExprInput`](#exprinput)
+`type Trace = string |` [`ExprInput`](#exprinput) `| [string |` [`ExprInput`](#exprinput)`, string |` [`ExprInput`](#exprinput)`]`
 
 A sampled field's name, with or without `$`, or an expression that multiplies the field by a
-value and adds one. A value is a number or any expression that does not read the field.
+value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
+expression that does not read the field. `[x, y]` draws one such field across the plot and
+another up it.
 
 (fill)=
 
@@ -1791,8 +1799,10 @@ under a title or legend in a corner. A row whose text is missing or empty has no
 
 A legend of a mark's colors: its title, or options with a title, a unit, and a place. It shows a
 ticked bar of the colormap across its domain, a cell for each category, or a swatch beside each
-name in the colormap's `categories`. The mark's `color` must map through a colormap with a fixed
-domain or named categories. In a conditional, `otherwise` is searched before the cases.
+name in the colormap's `categories`. The mark's `color` must map through a colormap. A bar spans
+a fixed domain, every value with `'all'`, or the values the view fits, where they read only the
+mark's data and not the clock, camera, pointer, or selection. In a conditional, `otherwise` is
+searched before the cases.
 
 On the left or right, a bar stands upright beside the marks. Elsewhere it lies flat.
 
@@ -2095,8 +2105,9 @@ A value mapped onto a range, clamped to the range.
 
 {#scalenode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#scalenode-domain){.headerlink}
-: The values mapped to the range's ends, or `all` for every value a field holds, in every frame of
-  a sampled field. Defaults to the extent of the values shown.
+: The values mapped to the range's ends, or `all` for every value the input takes, in every frame
+  of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+  extent of the values shown.
 
 {#scalenode-center .member}
 **`center`**`?: number | null` [¶](#scalenode-center){.headerlink}
@@ -2129,8 +2140,9 @@ A value mapped through a colormap.
 
 {#colormapnode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#colormapnode-domain){.headerlink}
-: The values mapped to the colormap's ends, or `all` for every value a field holds, in every frame
-  of a sampled field. Defaults to the extent of the values shown. A categorical map ignores it.
+: The values mapped to the colormap's ends, or `all` for every value the input takes, in every
+  frame of a sampled field: the input is then a field, times a value plus a value. Defaults to the
+  extent of the values shown. A categorical map ignores it.
 
 {#colormapnode-center .member}
 **`center`**`?: number | null` [¶](#colormapnode-center){.headerlink}
@@ -2147,11 +2159,12 @@ A value mapped through a colormap.
 ### `State`
 
 {.signature}
-`type State = 'selected' | 'hovered' | 'related' | 'pointer' | 'elapsed' | 'zoom'`
+`type State = 'selected' | 'hovered' | 'related' | 'pointer' | 'elapsed' | 'zoom' | 'coordinate'`
 
 View state of each row: `selected`, `hovered`, `related` (one reference from a selected or
 hovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the
-view was created), or `zoom` (the camera's zoom).
+view was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or
+each sample's).
 
 (colormap)=
 
@@ -2346,7 +2359,8 @@ the x range follows the view's axis coordinate.
 {#camera-follow .member}
 **`follow`**`?:` [`Follow`](#follow) `| null` [¶](#camera-follow){.headerlink}
 : How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
-  range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+  range where it is. Zooming keeps following, at the new width. Panning along x stops it. A plot
+  whose lines trace `[x, y]` shows a field across it, so its range stays where it is.
 
 (follow)=
 
@@ -2515,7 +2529,7 @@ View events and hits, dataset descriptions and values, and frame statistics.
 ### `ViewEvent`
 
 {.signature}
-`type ViewEvent = { type: 'click'; detail: { … } } | { type: 'open'; detail: { … } } | { type: 'menu'; detail: { … } } | { type: 'drag'; detail: { … } } | { type: 'connect'; detail: { … } } | { type: 'delete'; detail: { … } } | { type: 'hovered'; detail: { … } } | { type: 'selection'; detail: { … } } | { type: 'camera'; detail:` [`Camera`](#camera) `} | { type: 'at'; detail: number } | { type: 'area'; detail: [number, number, number, number] } | { type: 'waiting'; detail:` [`Waiting`](#waiting) `} | { type: 'failures'; detail:` [`Failure`](#failure)`[] } | { type: 'error'; detail:` [`Failure`](#failure) `}`
+`type ViewEvent = { type: 'click'; detail: { … } } | { type: 'open'; detail: { … } } | { type: 'menu'; detail: { … } } | { type: 'drag'; detail: { … } } | { type: 'connect'; detail: { … } } | { type: 'delete'; detail: { … } } | { type: 'hovered'; detail: { … } } | { type: 'selection'; detail: { … } } | { type: 'camera'; detail:` [`Camera`](#camera) `} | { type: 'at'; detail: number } | { type: 'area'; detail: [number, number, number, number] } | { type: 'domains'; detail: ([number, number] | null)[] } | { type: 'waiting'; detail:` [`Waiting`](#waiting) `} | { type: 'failures'; detail:` [`Failure`](#failure)`[] } | { type: 'error'; detail:` [`Failure`](#failure) `}`
 
 Something that happened in a view, as [`view.on`](#view-on) reports it.
 
@@ -2656,6 +2670,10 @@ Something that happened in a view, as [`view.on`](#view-on) reports it.
 **`'area'`**`: [number, number, number, number]` [¶](#viewevent-area){.headerlink}
 : Where marks draw changed: [`view.area`](#view-area), `[x, y, width, height]` in CSS pixels. The view's size,
   its insets, or its guides changed it.
+
+{#viewevent-domains .member}
+**`'domains'`**`: ([number, number] | null)[]` [¶](#viewevent-domains){.headerlink}
+: The domain a mark's color maps through changed: [`view.domains`](#view-domains), one per mark.
 
 {#viewevent-waiting .member}
 **`'waiting'`**`:` [`Waiting`](#waiting) [¶](#viewevent-waiting){.headerlink}
@@ -3032,19 +3050,26 @@ nested `[x, y]` points; a reference as the id of the row it names.
 {.signature}
 `interface Sample`
 
-A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value.
+Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+coordinate and values the line draws at the hit itself.
 
 {#sample-frame .member}
 **`frame`**`:` [`Id`](#id) [¶](#sample-frame){.headerlink}
-: The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1.
+: The frame nearest the hit, numbered from the first ever recorded, or where the line draws
+  buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
 
 {#sample-at .member}
 **`at`**`: number` [¶](#sample-at){.headerlink}
-: The axis coordinate.
+: The axis coordinate at the hit, between those of the samples on either side. Where a line of
+  `[x, y]` crosses itself, each branch gives its own.
 
 {#sample-value .member}
 **`value`**`: number` [¶](#sample-value){.headerlink}
-: The value as the line draws it, at the trace's scale.
+: The value the line draws up the plot at the hit, at the trace's scale.
+
+{#sample-across .member}
+**`across`**`?: number` [¶](#sample-across){.headerlink}
+: For a line of `[x, y]`, the value it draws across the plot at the hit.
 
 (stats)=
 

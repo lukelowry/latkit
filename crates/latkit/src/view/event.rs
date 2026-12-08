@@ -2,10 +2,10 @@
 //!
 //! An intent asks the application to act: a click, open, menu, drag, connection, or deletion. Each
 //! is reported once, in the order the user acted. A change reports that view state changed and is
-//! named after that state: `hovered`, `selection`, `camera`, `at`, `area`, `waiting`, `failures`.
-//! Only the latest change of each is reported, and the state can always be read, so a late
-//! listener can catch up. A view reports only what the application did not do itself. Its setters change state
-//! silently. An error reports that the view can't draw.
+//! named after that state: `hovered`, `selection`, `camera`, `at`, `area`, `domains`, `waiting`,
+//! `failures`. Only the latest change of each is reported, and the state can always be read, so a
+//! late listener can catch up. A view reports only what the application did not do itself. Its
+//! setters change state silently. An error reports that the view can't draw.
 
 use std::collections::VecDeque;
 
@@ -104,6 +104,9 @@ pub enum Event {
     /// Where marks draw changed: [`View::area`](crate::View::area), `[x, y, width, height]` in CSS
     /// pixels. The view's size, its insets, or its guides changed it.
     Area([f32; 4]),
+    /// The domain a mark's color maps through changed: [`View::domains`](crate::View::domains), one
+    /// per mark.
+    Domains(Vec<Option<[f64; 2]>>),
     /// The work the last frame waited on changed: [`View::waiting`](crate::View::waiting). Empty
     /// once frames are complete.
     Waiting(Waiting),
@@ -154,6 +157,7 @@ impl Event {
                 | Event::Camera(_)
                 | Event::At(_)
                 | Event::Area(_)
+                | Event::Domains(_)
                 | Event::Waiting(_)
                 | Event::Failures(_),
                 _,
@@ -294,17 +298,23 @@ pub struct Hit {
     pub sample: Option<Sample>,
 }
 
-/// A sample of a traced field: its frame, the axis coordinate it was recorded at, and its value.
+/// Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+/// coordinate and values the line draws at the hit itself.
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct Sample {
-    /// The frame, numbered from the first ever recorded. JSON uses a decimal string above 2^53 - 1.
+    /// The frame nearest the hit, numbered from the first ever recorded, or where the line draws
+    /// buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
     #[serde(serialize_with = "sample_index")]
     #[schemars(with = "crate::Id")]
     pub frame: u64,
-    /// The axis coordinate.
+    /// The axis coordinate at the hit, between those of the samples on either side. Where a line of
+    /// `[x, y]` crosses itself, each branch gives its own.
     pub at: f64,
-    /// The value as the line draws it, at the trace's scale.
+    /// The value the line draws up the plot at the hit, at the trace's scale.
     pub value: f64,
+    /// For a line of `[x, y]`, the value it draws across the plot at the hit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub across: Option<f64>,
 }
 
 /// The phase of a [`Drag`](Event::Drag).

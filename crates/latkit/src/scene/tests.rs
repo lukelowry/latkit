@@ -85,19 +85,26 @@ fn scenes_match_builders() {
     let Mark::Lines(change) = trace(r#"{ "mul": [{ "sub": ["$vm", "$nominal"] }, "$gain"] }"#) else {
         unreachable!("lines")
     };
-    let change = change.trace.expect("a trace");
+    let change = change.trace.expect("a trace").y;
     assert_eq!(change.field().map(|name| &**name), Some("vm"), "the first field it reads");
     assert_eq!(change.terms(), Some(&[field("gain"), -field("nominal") * field("gain")]));
-    assert_eq!((change.scale(), Trace::from(field("vm") * field("gain")).scale()), (None, None));
+    assert_eq!((change.scale(), Trace::from(field("vm") * field("gain")).y.scale()), (None, None));
     let zero = field("vm") * 0.0;
     for (trace, scale) in [
         (zero.clone() * field("gain"), Expr::from(0.0) * field("gain")),
         (zero / field("gain"), Expr::from(0.0) / field("gain")),
     ] {
-        assert_eq!(Trace::from(trace).terms(), Some(&[scale, 0.0.into()]), "a missing gain still hides the row");
+        assert_eq!(Trace::from(trace).y.terms(), Some(&[scale, 0.0.into()]), "a missing gain still hides the row");
     }
     let Mark::Lines(squared) = trace(r#"{ "mul": ["$vm", "$vm"] }"#) else { unreachable!("lines") };
-    assert_eq!(squared.trace.and_then(|trace| trace.field().cloned()), None);
+    assert_eq!(squared.trace.and_then(|trace| trace.y.field().cloned()), None);
+    // `[x, y]` traces one field across the plot and another up it, each as one side is read. An x
+    // of the axis coordinate is the trace up the plot alone.
+    let phasor = Lines::of("d", "t").trace((field("vr"), field("vi") * 100.0));
+    assert_eq!(trace(r#"["vr", { "mul": ["$vi", 100] }]"#), phasor.into());
+    assert_eq!(trace(r#"[{ "state": "coordinate" }, "$vm"]"#), Lines::of("d", "t").trace("vm").into());
+    let three = r#"{ "lines": ["d", "t"], "trace": ["vr", "vi", "vm"] }"#;
+    assert!(serde_json::from_str::<Mark>(three).is_err(), "a trace has two sides at most");
 }
 
 #[test]
@@ -256,6 +263,7 @@ fn comets_and_named_categories_match_builders() {
 #[cfg(feature = "gpu")]
 #[test]
 fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
+    use crate::expr::linear::Terms;
     use crate::{Data, Ids, Patch, Table, when};
     let all = ["home", "joined"].map(|name| {
         let data = Data::new(name);
@@ -277,11 +285,120 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
         compiled.program
     };
     let program = draw(color);
-    assert_eq!(program.histories.len(), 2);
-    let history = program.histories.iter().find(|h| Some(h.constant as usize) == program.legend_domain).unwrap();
+    assert_eq!(program.extents.len(), 2);
+    let history = program.extents.iter().find(|h| Some(h.constant as usize) == program.color_domain).unwrap();
     assert_eq!(program.columns[history.column as usize].from, Some(("joined".into(), "T".into())));
     let fitted = draw(field("x").colormap(Colormap::VIRIDIS).domain_all().into());
-    assert_eq!(fitted.legend_fit(), Some(0));
+    assert_eq!(fitted.color_fit(), Some(0));
+    let scaled = draw((field("x") * 2.0).colormap(Colormap::VIRIDIS).domain_all().into());
+    assert_eq!(scaled.color_fit(), Some(0), "a field without frames fits the values shown, which are all of them");
+    let own = draw((field("v") * field("x") + 1.0).colormap(Colormap::VIRIDIS).domain_all().into());
+    let terms = Terms::Rows(std::sync::Arc::new([field("x"), 1.0.into()]));
+    assert!(matches!(&own.extents[..], [e] if e.terms == terms), "each row's own scale");
+    let base =
+        draw((field("v") * field("x").from_table("joined", "T")).colormap(Colormap::VIRIDIS).domain_all().into());
+    let terms = Terms::Rows(std::sync::Arc::new([field("x").from_table("joined", "T"), 0.0.into()]));
+    assert!(matches!(&base.extents[..], [e] if e.terms == terms), "a scale joined to each row");
+    let joined = field("v").from_table("joined", "T");
+    for input in [field("v") * joined.clone(), joined.clone() * joined - field("v")] {
+        let scene = Scene::new(Plane::default())
+            .draw(Vertices::of("home", "T").color(input.colormap(Colormap::VIRIDIS).domain_all()));
+        let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+        assert_eq!(compiled.failures.len(), 1, "{:?}", compiled.failures);
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_or_the_coordinate() {
+    use crate::expr::linear::Terms;
+    use crate::{Data, Ids, Patch, Table, coordinate};
+    let data = Data::new("d");
+    let table = Table::new("T", Ids::count(1)).field("x", vec![2.]);
+    data.apply(Patch::new().set(table).append("T", [0.], [("v", [1.]), ("w", [2.])])).unwrap();
+    let all = [data.snapshot()];
+    let draw = |color: Expr| {
+        let scene = Scene::new(crate::Plot::default()).draw(Lines::of("d", "T").trace("v").color(color));
+        let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+        (compiled.drawing.sampled, compiled.program.extents.clone(), compiled.failures)
+    };
+    let (sampled, extents, failures) = draw(field("w").colormap(Colormap::VIRIDIS).into());
+    assert!(failures.is_empty(), "{failures:?}");
+    let sampled = sampled.expect("each sample colored");
+    let domain = extents.iter().find(|e| e.constant == sampled.domain).expect("a domain the view fills");
+    assert!(domain.drawn && domain.column == sampled.column, "over the values drawn");
+    let (_, extents, _) = draw(field("w").colormap(Colormap::VIRIDIS).domain_all().into());
+    assert!(extents.iter().all(|e| !e.drawn), "over every value the field holds");
+    let own = (field("w") * field("x") + 1.0).colormap(Colormap::VIRIDIS).domain(0.0..=1.0);
+    let (sampled, _, failures) = draw(own.into());
+    assert!(sampled.is_some() && failures.is_empty(), "each row's own scale: {failures:?}");
+    let (sampled, _, failures) = draw((field("w") * field("x")).colormap(Colormap::VIRIDIS).into());
+    assert!(sampled.is_none() && failures.is_empty(), "a fitted row-dependent scale colors whole rows: {failures:?}");
+    let all = (field("w") * field("x")).colormap(Colormap::VIRIDIS).domain_all();
+    let (sampled, extents, failures) = draw(all.into());
+    assert!(sampled.is_some() && failures.is_empty(), "every value at each row's own scale: {failures:?}");
+    assert!(matches!(&extents[0].terms, Terms::Rows(terms) if terms[0] == field("x")));
+    let categories = Colormap::new(ColormapKind::Categorical, [Color::WHITE, Color::BLACK]).unwrap();
+    let (sampled, _, failures) = draw(field("w").colormap(categories).into());
+    assert!(sampled.is_none() && failures.is_empty(), "categories color each row as shown");
+    let (sampled, _, failures) = draw(field("w").lag(1.0).colormap(Colormap::VIRIDIS).into());
+    assert!(sampled.is_none() && failures.is_empty(), "a lagged field colors each row as shown");
+    let (sampled, _, failures) = draw(field("x").colormap(Colormap::VIRIDIS).into());
+    assert!(sampled.is_none() && failures.is_empty(), "a field without frames colors each row");
+    let (sampled, extents, failures) = draw((coordinate() - 10.0).colormap(Colormap::VIRIDIS).into());
+    let sampled = sampled.expect("each sample colored by its coordinate");
+    let domain = extents.iter().find(|e| e.constant == sampled.domain).expect("a domain the view fills");
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(sampled.coordinates && domain.coordinates && domain.drawn, "over the coordinates drawn");
+    assert_eq!(domain.terms, Terms::Same([1.0, -10.0]));
+    let (_, extents, _) = draw(coordinate().colormap(Colormap::VIRIDIS).domain_all().into());
+    assert!(extents.iter().all(|e| e.coordinates && !e.drawn), "over every coordinate the field holds");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_line_of_x_and_y_traces_two_sampled_fields_straight_and_unfilled_beside_no_other_trace() {
+    use crate::gpu::shaders::NONE;
+    use crate::{Data, Ids, Patch, Table};
+    let data = Data::new("d");
+    let table = Table::new("T", Ids::count(1)).field("x", vec![2.]);
+    data.apply(Patch::new().set(table).append("T", [0.], [("vr", [1.]), ("vi", [2.])])).unwrap();
+    let all = [data.snapshot()];
+    let phasor = || Lines::of("d", "T").trace((field("vr"), field("vi")));
+    let compile = |scene: Scene, mark: usize| compile::compile(&scene.marks[mark], &all, scene.mark_context());
+    let compiled = compile(Scene::new(crate::Plot::default()).draw(phasor()), 0).unwrap().unwrap();
+    assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
+    assert!(compiled.drawing.trace != NONE && compiled.drawing.trace_x != NONE, "a column for each side");
+    let fails_at = |scene: Scene, mark: usize, path: &str| {
+        let error = compile(scene, mark).err().expect("an error");
+        assert!(error.to_string().starts_with(&format!("{path}: ")), "{error}");
+    };
+    fails_at(Scene::new(crate::Plot::default()).draw(phasor().fill(0.0)), 0, "fill");
+    let steps = phasor().interpolation(Interpolation::StepAfter);
+    fails_at(Scene::new(crate::Plot::default()).draw(steps), 0, "interpolation");
+    let beside = Scene::new(crate::Plot::default()).draw(phasor()).draw(Lines::of("d", "T").trace("vi"));
+    fails_at(beside, 1, "trace");
+    let unsampled = Lines::of("d", "T").trace((field("x"), field("vi")));
+    fails_at(Scene::new(crate::Plot::default()).draw(unsampled), 0, "trace[0].x");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_row_reads_the_coordinate_shown_from_a_constant_of_its_own() {
+    use crate::expr::compile::Deps;
+    use crate::{Data, Ids, Patch, Table, coordinate};
+    let data = Data::new("d");
+    data.apply(Patch::new().set(Table::new("T", Ids::count(1)).field("x", vec![2.]))).unwrap();
+    let all = [data.snapshot()];
+    let color = (coordinate() * 2.0).colormap(Colormap::VIRIDIS).domain(0.0..=10.0);
+    let scene = Scene::new(Plane::default()).draw(Vertices::of("d", "T").color(color).visible(coordinate().gt(0.0)));
+    let compiled = compile::compile(&scene.marks[0], &all, scene.mark_context()).unwrap().unwrap();
+    assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
+    let program = &compiled.program;
+    let at = program.coordinate.expect("a constant the view fills") as usize;
+    assert_eq!(program.constants[at], crate::gpu::shaders::MISSING, "missing until a frame shows one");
+    let reading = program.channels.iter().filter(|c| c.reads.deps.intersects(Deps::COORDINATE)).count();
+    assert_eq!(reading, 2, "both channels read the one constant");
 }
 
 #[test]
