@@ -1077,10 +1077,15 @@ fn spanned<'t>(
         return drawn.map(|extent| applied(extent, terms));
     }
     let table = table()?;
+    let rows = crate::expr::cpu::Rows::new(table, all);
     let mut versions = vec![table.field_named(field)?.version()];
     if let Terms::Rows(terms) = &domain.terms {
-        let mut read =
-            |f: &crate::expr::FieldRef| versions.extend(table.field_named(&f.name).map(crate::data::Field::version));
+        // Each term's field in the table it is read from, and the reference that names its row.
+        let mut read = |f: &crate::expr::FieldRef| {
+            let named = f.of.iter().filter_map(|reference| table.field_named(reference));
+            let read = rows.source(f).and_then(|(from, _)| from.field_named(&f.name));
+            versions.extend(named.chain(read).map(crate::data::Field::version));
+        };
         terms.iter().for_each(|term| term.for_each_field(&mut read));
     }
     if seen.iter().any(|(c, v)| *c == domain.constant && *v == versions) {
@@ -1088,5 +1093,5 @@ fn spanned<'t>(
     }
     seen.retain(|(c, _)| *c != domain.constant);
     seen.push((domain.constant, versions));
-    crate::expr::cpu::Rows::new(table, all).history(field, domain.coordinates, &domain.terms)
+    rows.history(field, domain.coordinates, &domain.terms)
 }

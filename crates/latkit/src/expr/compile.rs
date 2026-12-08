@@ -1031,16 +1031,16 @@ impl<'a> Compiler<'a> {
             .then(|| (self.field_column(&f, Words::Values, true), false, terms)))
     }
 
-    /// Checks that each row's scale and offset for a domain over all values read only the row's
-    /// own fields that hold no frames, so the view works them out once for every frame.
+    /// Checks that each row's scale and offset for a domain over all values read only fields that
+    /// hold no frames, so the view works them out once for every frame.
     fn row_terms(&self, terms: &[Expr; 2]) -> Result<()> {
         let moves = |e: &Expr| match &*e.0 {
             Node::State(_) => true,
-            Node::Field(f) => e.own_field().is_none() || self.kind_of(f) == Some(Kind::Sampled),
+            Node::Field(f) => self.kind_of(f) == Some(Kind::Sampled),
             _ => false,
         };
         if terms.iter().any(|term| term.any(&moves)) {
-            let reason = "a domain over all values reads its scale and offset from numbers and the row's own fields without frames";
+            let reason = "a domain over all values reads its scale and offset from numbers and fields without frames";
             return Err(invalid(reason));
         }
         Ok(())

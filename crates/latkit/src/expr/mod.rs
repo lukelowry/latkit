@@ -614,7 +614,7 @@ impl Mapped {
 
     /// Sets the domain to the extent of every value the input takes, in every frame of a sampled
     /// field, so colors stay put as the shown coordinate moves. The input must be a field, times a
-    /// value plus a value, which may each read the row's fields without frames:
+    /// value plus a value, which may each read fields without frames, of the row or joined to it:
     /// `field("v") * field("base")` spans each row's values at its own base.
     #[must_use]
     pub fn domain_all(self) -> Mapped {

@@ -253,7 +253,8 @@ export class Mapped extends Expr {
   /**
    * Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
    * the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-   * is a field, times a value plus a value, which may each read the row's fields without frames:
+   * is a field, times a value plus a value, which may each read fields without frames, of the row
+   * or joined to it:
    * `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
    * fits the values shown.
    */
