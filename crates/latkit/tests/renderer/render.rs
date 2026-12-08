@@ -2,8 +2,8 @@
 
 use crate::common::{self, SIZE, answer, at, camera, close, frame, gpu, green_edges, plain_theme, plane, step};
 use latkit::{
-    Areas, Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Fill, Follow, Ids, Input,
-    Lines, Modifiers, Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, field,
+    Areas, Axis, Budget, Button, Camera, Color, Colormap, Data, Device, Earth, Edges, Event, Expr, Fill, Follow, Ids,
+    Input, Lines, Modifiers, Patch, Phase, Plot, Scene, Table, Theme, Vertices, View, coordinate, field, when,
 };
 
 #[test]
@@ -912,9 +912,9 @@ fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_fo
 fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
     let gpu = gpu();
     // A line a frame, pixel columns of many frames each, and dashes, which run on across the seam
-    // of the slate's ring of columns. The dashed traces take the color of the value shown, so
-    // their slate keeps rows where the others keep colors.
-    for (per, dashed) in [(1_u32, false), (9, false), (1, true)] {
+    // of the slate's ring of columns. The traces take their row's color, each sample's, and, where
+    // dashed, the color of the value shown, so their slate keeps rows where the others keep colors.
+    for (per, dashed, of) in [(1_u32, false, field("hue")), (9, false, field("v")), (1, true, field("v").step())] {
         let rows = 5_u32;
         let data = Data::new("signals");
         data.apply(Table::new("Signal", Ids::count(rows)).field("hue", (0..rows).map(f64::from).collect::<Vec<_>>()))
@@ -935,8 +935,7 @@ fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
             // A width that a selection changes still bounds how far a stroke reaches.
             let width = latkit::when(latkit::selected()).then(3.0).otherwise(2.0);
             let lines = Lines::of("signals", "Signal").trace("v").width(width).dash(dashed);
-            let of = if dashed { field("v") } else { field("hue") };
-            let color = of.colormap(Colormap::GRAYS).domain(-2.0..=f64::from(rows));
+            let color = of.clone().colormap(Colormap::GRAYS).domain(-2.0..=f64::from(rows));
             Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
                 .theme(plain_theme())
                 .draw(lines.color(color))
@@ -1129,42 +1128,200 @@ fn a_budgeted_trace_updates_while_its_offset_keeps_changing() {
 }
 
 #[test]
-fn a_trace_colored_by_the_shown_value_changes_color_without_drawing_a_segment() {
+fn a_trace_colors_each_sample_by_the_field_its_color_maps() {
     let gpu = gpu();
-    // Two traces that cross: one rises as the other falls.
+    // A rising trace, and a field that holds its values but in the middle frames.
     let data = Data::new("signals");
-    data.apply(Table::new("Signal", Ids::count(2))).expect("valid");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
     for t in 0..=10 {
         let v = f64::from(t) / 10.0;
-        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![v, 1.0 - v])])).expect("frame");
+        let held = (!(4..=6).contains(&t)).then_some(v);
+        let fields = [("v", vec![Some(v)]), ("held", vec![held])];
+        data.apply(Patch::new().append("Signal", [f64::from(t)], fields)).expect("frame");
+        let shifted = f64::from(t) + if (1..10).contains(&t) { 0.25 } else { 0.0 };
+        data.apply(Patch::new().append("Signal", [shifted], [("shifted", [v])])).expect("shifted frame");
     }
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
-    let scene = || {
-        let color = field("v").colormap(Colormap::GRAYS).domain(0.0..=1.0);
-        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
-            .theme(plain_theme())
-            .draw(Lines::of("signals", "Signal").trace("v").color(color).width(4.0))
-    };
-    let shown = |at: f64| {
-        let mut view = View::new(&gpu, scene());
+    let plot = latkit::PlotTheme { playhead: Color::TRANSPARENT };
+    let theme = Theme { missing: Color::rgb(1.0, 0.0, 0.0), plot, ..plain_theme() };
+    let trace = |color: Expr| Lines::of("signals", "Signal").trace("v").color(color).width(4.0);
+    let view_for = |line: Lines, at: f64| {
+        let scene = Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() }).theme(theme.clone());
+        let mut view = View::new(&gpu, scene.draw(line));
         view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([-0.2, 1.2]), follow: None });
         view.set_at(at);
         view.set_sources([&data]).expect("a source");
         view
     };
-    let mut view = shown(2.0);
-    let early = frame(&gpu, &mut view).pixels();
-    // The rising trace, a quarter of the way across, well clear of where the two cross.
-    let (x, y) = (SIZE / 4, (0.95 / 1.4 * f64::from(SIZE)).round() as u32);
-    assert!(at(&early, x, y)[3] == 255 && at(&early, x, y) != at(&early, 2, 2), "the trace draws");
-    view.set_at(8.0);
-    let late = frame(&gpu, &mut view).pixels();
-    assert!(view.stats().instances < 8, "a new color draws {} instances", view.stats().instances);
-    assert_ne!(at(&late, x, y), at(&early, x, y), "the trace takes the color of the value shown");
+    let shown = |color, at| view_for(trace(color), at);
+    // The trace's pixel at coordinate `t`, where it holds `t / 10`.
+    let on = |pixels: &[[u8; 4]], t: f64| {
+        let y = (1.2 - t / 10.0) / 1.4 * f64::from(SIZE);
+        at(pixels, (t / 10.0 * f64::from(SIZE)) as u32, y.round() as u32)
+    };
+    let grays = |field_name: &str| field(field_name).colormap(Colormap::GRAYS);
+    let early = frame(&gpu, &mut shown(grays("v").domain(0.0..=1.0).into(), 2.0)).pixels();
+    let (low, high) = (on(&early, 2.5), on(&early, 7.5));
+    assert!(low[3] == 255 && high[3] == 255 && low[0] == low[1], "the trace draws in grays: {low:?}");
+    assert!(high[0] > low[0].saturating_add(60), "each sample takes its value's color: {low:?} {high:?}");
     assert!(
-        late == frame(&gpu, &mut shown(8.0)).pixels(),
-        "colored when shown, it equals a view drawn at that coordinate"
+        early == frame(&gpu, &mut shown(grays("v").domain(0.0..=1.0).into(), 8.0)).pixels(),
+        "whatever the coordinate shown"
     );
+    assert!(
+        early == frame(&gpu, &mut shown(grays("v").into(), 2.0)).pixels(),
+        "a fitted domain spans the values drawn, here 0 to 1"
+    );
+    let gapped = frame(&gpu, &mut shown(grays("held").domain(0.0..=1.0).into(), 2.0)).pixels();
+    assert_eq!(on(&gapped, 2.5), low, "a field holding the trace's values colors it alike");
+    let gap = on(&gapped, 5.0);
+    assert!(gap[0] > 200 && gap[1] < 60 && gap[2] < 60, "a sample without one takes the missing color: {gap:?}");
+    // Equal frame counts and ordinal ranges do not imply equal timestamps.
+    let shifted = grays("shifted").domain(0.0..=1.0);
+    let missing = theme.missing;
+    assert!(
+        frame(&gpu, &mut shown(shifted.into(), 8.0)).pixels() == frame(&gpu, &mut shown(missing.into(), 8.0)).pixels(),
+        "mismatched timestamps use the missing color"
+    );
+    let clear = Color::rgba(1.0, 1.0, 1.0, 0.0);
+    let stops = [(0.0, clear), (0.2, clear), (0.24, Color::WHITE), (0.26, Color::WHITE), (0.3, clear), (1.0, clear)];
+    let map = Colormap::new(latkit::ColormapKind::Sequential, stops).unwrap();
+    let opacity: Expr = field("v").colormap(map).domain(0.0..=1.0).into();
+    let pixels = frame(&gpu, &mut shown(opacity.clone(), 8.0)).pixels();
+    let between: Vec<_> = (21..30).map(|t| on(&pixels, f64::from(t) / 10.0)[0]).collect();
+    assert!(between.iter().any(|&v| v > 225), "opacity can peak between two transparent samples: {between:?}");
+    assert_eq!(on(&pixels, 7.5), [0, 0, 0, 255], "a transparent stop reveals the background");
+    let filled = frame(&gpu, &mut view_for(trace(opacity).fill(-0.2), 8.0)).pixels();
+    let inside = |x| at(&filled, x, SIZE * 4 / 5)[0];
+    assert!((SIZE / 5..SIZE * 3 / 10).any(|x| inside(x) > 0), "the fill follows the same opacity peak");
+    assert_eq!(inside(SIZE * 3 / 4), 0, "a transparent fill reveals the background");
+}
+
+#[test]
+fn the_coordinate_colors_a_row_as_shown_and_a_trace_at_each_sample() {
+    let gpu = gpu();
+    // A rising trace, each value a tenth of its coordinate.
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
+    for t in 0..=10 {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", [f64::from(t) / 10.0])])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let theme = Theme { plot: latkit::PlotTheme { playhead: Color::TRANSPARENT }, ..plain_theme() };
+    let view_for = |color: Expr, at: f64| {
+        let line = Lines::of("signals", "Signal").trace("v").color(color).width(4.0);
+        let scene = Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() }).theme(theme.clone());
+        let mut view = View::new(&gpu, scene.draw(line));
+        view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([-0.2, 1.2]), follow: None });
+        view.set_at(at);
+        view.set_sources([&data]).expect("a source");
+        view
+    };
+    let shown = |color: Expr, at: f64| frame(&gpu, &mut view_for(color, at)).pixels();
+    let by_value = shown(field("v").colormap(Colormap::GRAYS).domain(0.0..=1.0).into(), 2.0);
+    let fixed = coordinate().colormap(Colormap::GRAYS).domain(0.0..=10.0);
+    assert!(shown(fixed.into(), 8.0) == by_value, "each sample takes its coordinate's color, wherever shown");
+    let fitted = (coordinate() / 10.0).colormap(Colormap::GRAYS);
+    assert!(shown(fitted.into(), 2.0) == by_value, "a fitted domain spans the coordinates drawn");
+    let all = coordinate().colormap(Colormap::GRAYS).domain_all();
+    assert!(shown(all.into(), 2.0) == by_value, "or every coordinate the field holds");
+    // A row reads the coordinate shown, and takes its color again as it moves. A color that moves
+    // draws through a slate, whose edges may round a step apart.
+    let alike = |a: Vec<[u8; 4]>, b: Vec<[u8; 4]>| a.into_iter().zip(b).all(|(a, b)| close(a, b));
+    let gray = Color::rgb(0.25, 0.25, 0.25);
+    let mut view = view_for(when(coordinate().gt(5.0)).then(Color::WHITE).otherwise(gray), 2.0);
+    assert!(alike(frame(&gpu, &mut view).pixels(), shown(gray.into(), 2.0)), "before 5, gray");
+    view.set_at(8.0);
+    assert!(alike(frame(&gpu, &mut view).pixels(), shown(Color::WHITE.into(), 8.0)), "past 5, white");
+}
+
+#[test]
+fn a_line_of_x_and_y_draws_each_sample_at_both_values_up_to_the_coordinate_shown() {
+    let gpu = gpu();
+    // A phasor that turns once around a circle of radius 0.8 over 64 frames.
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
+    let turn = |degrees: f64| [0.8 * degrees.to_radians().cos(), 0.8 * degrees.to_radians().sin()];
+    for t in 0..=64 {
+        let [vr, vi] = turn(f64::from(t) * 360.0 / 64.0);
+        data.apply(Patch::new().append("Bus", [f64::from(t)], [("vr", [vr]), ("vi", [vi])])).expect("frame");
+    }
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let view_for = |ahead: bool, at: f64, color: Expr| {
+        let line = Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).color(color).width(4.0);
+        let plot = Plot { x: axis.clone(), y: axis.clone(), ahead };
+        let mut view = View::new(&gpu, Scene::new(plot).theme(plain_theme()).draw(line));
+        view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+        view.set_at(at);
+        view.set_sources([&data]).expect("a source");
+        view
+    };
+    // The red the line shows at values `[x, y]` once `view` draws.
+    let drawn = |mut view: View| {
+        let pixels = frame(&gpu, &mut view).pixels();
+        move |[x, y]: [f64; 2]| {
+            let [column, row] = view.screen([x, y, 0.0]).expect("on the plot");
+            at(&pixels, column as u32, row as u32)[0]
+        }
+    };
+    let around = [22.5, 67.5, 135.0, 180.0, 270.0].map(turn);
+    let white = || Expr::from(Color::WHITE);
+    // With the coordinate shown in the middle of its x range, no playhead crosses the plot.
+    let red = drawn(view_for(true, 0.0, white()));
+    assert_eq!(around.map(|p| red(p) > 128), [true; 5], "the whole circle");
+    assert!(red([0.0, 0.0]) < 128 && red([0.0, 0.4]) < 128, "nothing across its middle");
+    let red = drawn(view_for(false, 16.0, white()));
+    let quarter = [true, true, false, false, false];
+    assert_eq!(around.map(|p| red(p) > 128), quarter, "a quarter turn, its samples up to the coordinate");
+    // A colormap of the coordinate runs from the first sample drawn to the last.
+    let by_time = || Expr::from(coordinate().colormap(Colormap::GRAYS));
+    let [early, late] = [around[0], around[4]].map(drawn(view_for(true, 0.0, by_time())));
+    assert!(early < 64 && late > 128, "{early} early, {late} late");
+    let last = drawn(view_for(false, 16.0, by_time()))(around[1]);
+    assert!(last > 128, "the last drawn is late: {last}");
+    // Its x range shows values, so it follows no coordinate, and a fit frames the values drawn
+    // across the plot with the headroom it gives those up it.
+    let mut view = view_for(true, 0.0, white());
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: None, follow: Some(Follow::Trail) });
+    view.set_at(40.0);
+    assert_eq!(view.camera(), &Camera::Plot { x: [-1.0, 1.0], y: None, follow: Some(Follow::Trail) });
+    view.fit(latkit::Fit::All);
+    frame(&gpu, &mut view);
+    let Camera::Plot { x, y: None, follow: None } = *view.camera() else { panic!("{:?}", view.camera()) };
+    assert!(x.iter().zip([-0.992, 0.992]).all(|(a, b)| (a - b).abs() < 1e-4), "{x:?}");
+}
+
+#[test]
+fn past_its_budget_a_line_of_x_and_y_draws_each_bucket_across_the_values_it_spans() {
+    let gpu = gpu();
+    // So small a budget that a thousand rows' traces hold buckets of frames, not each frame.
+    gpu.set_budget(Budget { bytes: Some(8 << 20), upload_per_frame: Some(32 << 20), ..gpu.budget() });
+    let (rows, frames) = (1024_u32, 2048_u32);
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(rows))).expect("valid");
+    // Every row turns once around a circle of radius 0.8.
+    let turn = |degrees: f64| [0.8 * degrees.to_radians().cos(), 0.8 * degrees.to_radians().sin()];
+    let samples: Vec<_> = (0..frames).map(|f| turn(f64::from(f) * 360.0 / f64::from(frames))).collect();
+    let each =
+        |side: usize| samples.iter().flat_map(|p| std::iter::repeat_n(p[side], rows as usize)).collect::<Vec<_>>();
+    let times: Vec<f64> = (0..frames).map(f64::from).collect();
+    data.apply(Patch::new().append("Bus", times, [("vr", each(0)), ("vi", each(1))])).expect("frames");
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let line = Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).color(Color::WHITE).width(4.0);
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() }).theme(plain_theme()).draw(line);
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    let pixels = frame(&gpu, &mut view).pixels();
+    assert_eq!(common::errors(&mut view), []);
+    let segments = view.stats().instances;
+    assert!(segments < u64::from(rows * (frames - 1)), "fewer segments than frames: {segments}");
+    let lit = |[x, y]: [f64; 2]| {
+        let [column, row] = view.screen([x, y, 0.0]).expect("on the plot");
+        at(&pixels, column as u32, row as u32)[0] > 128
+    };
+    assert_eq!([22.5, 67.5, 135.0, 180.0, 270.0].map(|d| lit(turn(d))), [true; 5], "the whole circle");
+    assert!(!lit([0.0, 0.0]) && !lit([0.0, 0.4]), "nothing across its middle");
 }
 
 #[test]

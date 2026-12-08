@@ -180,6 +180,7 @@ const OVERRIDES: &[(&str, &[&str])] = &[
     ("GLOW", &["false", "true"]),
     ("HALO", &["false", "true"]),
     ("ALONG", &["false", "true"]),
+    ("SAMPLED", &["false", "true"]),
 ];
 
 pub(crate) fn generate() {
@@ -754,11 +755,18 @@ fn made(module: &str, name: &str, constants: &[(&str, u32)], types: &naga::Modul
     if name == "Fills" && value("PROJECTION").is_some_and(|p| p != type_constant(types, "PROJECTION_PLANAR")) {
         return false;
     }
+    // Only a trace colors each sample.
+    if value("SAMPLED") == Some(1) && path != Some(type_constant(types, "PATH_TRACE")) {
+        return false;
+    }
     // Only a plain trace on a plot draws a slate of rows.
     if matches!(name, "StrokesTop" | "StrokesCover" | "StrokesSecond") {
         let trace = path == Some(type_constant(types, "PATH_TRACE"));
         let planar = value("PROJECTION") == Some(type_constant(types, "PROJECTION_PLANAR"));
-        let plain = value("HALO") != Some(1) && value("ALONG") != Some(1) && value("GLOW") != Some(1);
+        let plain = value("HALO") != Some(1)
+            && value("ALONG") != Some(1)
+            && value("GLOW") != Some(1)
+            && value("SAMPLED") != Some(1);
         if !(trace && planar && plain) {
             return false;
         }

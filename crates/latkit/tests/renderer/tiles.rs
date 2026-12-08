@@ -761,6 +761,7 @@ fn tiles_at_one_url_fetched_two_ways_draw_their_own_files() {
     // Both views draw at once, so they would share one source if tiles were told apart by URL alone.
     let mut long = open(written("signals", 200, None));
     let short = open(written("signals", 40, None));
+    assert_eq!(long.snapshot("signals").unwrap().get("Signal", 0_u64, "v", 37.0), Some(latkit::Value::Number(0.5)));
     let [long_last, short_last] = [&long, &short].map(|view| last(view, "signals"));
     assert!((190.0..200.0).contains(&long_last), "the long history, up to {long_last}");
     assert!((30.0..40.0).contains(&short_last), "the short history, up to {short_last}");

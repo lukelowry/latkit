@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
 use super::{At, Drawing, Fetched, MAX_REFINEMENTS, Seeks, Selection, recorded_bounds, sampled};
-use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames, detail};
+use crate::data::{Listed, Name, Run, Samples, Snapshot, SpanCoverage, bucket_frames, detail};
 use crate::derive::Jobs;
 use crate::tiles::Span;
 use crate::tiles::sets::{FieldReads, Reading, Updated};
@@ -86,10 +86,10 @@ impl Drawing {
                 if last_wanted.as_ref() == Some(&keys) {
                     break;
                 }
-                let span_run = |key| archive_run(key, listed.chunk, listed.frames.end);
+                let span_run = |key| listed.run(key);
                 let (mut pages, requests) = locate(&keys, &span_run, [&before, current], recording.archived_at(i));
                 last_wanted = Some(keys);
-                let mut at = At { url: &fetched.url, field: file, archive: Some((listed, rows)) };
+                let mut at = At { url: &fetched.url, field: file, listed, rows, coverage: SpanCoverage::Complete };
                 let mut drawn = tiling.update(set, &requests, 0, &mut at, jobs);
                 for &key in &drawn.keys {
                     let run = span_run(key);
@@ -178,13 +178,6 @@ impl Fetched {
             self.fields.resize_with(file + 1, Tiling::default);
         }
     }
-}
-
-/// The entries span `key` holds of a field over frames up to `end`, in spans of `chunk`.
-pub(super) fn archive_run(key: Span, chunk: u32, end: u64) -> Run {
-    let level = u32::from(key.level);
-    let start = key.index * u64::from(chunk);
-    Run { level, entries: start..start.saturating_add(u64::from(chunk)).min(end / bucket_frames(level)) }
 }
 
 /// Sets the samples of field `listed` in `data` to `next`.

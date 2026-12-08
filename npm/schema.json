@@ -176,7 +176,7 @@
                   "type": "object",
                   "properties": {
                     "step": {
-                      "description": "The finest step between lines. Defaults to 10 on a plane and to 0.01° on the earth.",
+                      "description": "No step between lines is finer. Defaults to 10 on a plane and to 0.01° on the earth.",
                       "type": [
                         "number",
                         "null"
@@ -200,7 +200,7 @@
                   "type": "object",
                   "properties": {
                     "step": {
-                      "description": "The finest step between dots. Defaults to 10 on a plane and to 0.01° on the earth.",
+                      "description": "No step between dots is finer. Defaults to 10 on a plane and to 0.01° on the earth.",
                       "type": [
                         "number",
                         "null"
@@ -219,7 +219,7 @@
           ]
         }
       ],
-      "description": "The grid on the ground of a plane or the earth, under the marks: `\"off\"`, `\"lines\"`, `\"dots\"`,\nor `{ lines | dots: { step } }`. It draws in the theme's `grid` look.\n\nLines lie at multiples of a step, in position units (degrees of longitude and latitude on the\nearth). The camera's zoom alone picks the step: the finest of `step` times 1, 2, or 5 and a\npower of ten that keeps lines the theme's `grid.spacing` apart on screen. On the earth the\nsteps are those of degrees, with 30° and 90° past 10°. Turning or tilting the view moves no\nline, and lines run on to the horizon."
+      "description": "The grid on the ground of a plane or the earth, under the marks: `\"off\"`, `\"lines\"`, `\"dots\"`,\nor `{ lines | dots: { step } }`. It draws in the theme's `grid` look.\n\nLines lie at multiples of a step, in position units (degrees of longitude and latitude on the\nearth). The camera's zoom alone picks the step: the finest that keeps lines the theme's\n`grid.spacing` apart on screen, of `step` doubled, or on the earth of 90° halved, none finer\nthan `step`. Each step is twice the one before, so a finer step fades in between the lines of\nthe coarser. Turning or tilting the view moves no line, and lines run on to the horizon."
     },
     "Plane": {
       "type": "object",
@@ -265,7 +265,7 @@
         },
         "ahead": {
           "type": "boolean",
-          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left."
+          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left. Lines that trace `[x, y]` draw only their samples up to it."
         }
       },
       "description": "A plot: x is the data's axis, y the values."
@@ -817,9 +817,10 @@
         "related",
         "pointer",
         "elapsed",
-        "zoom"
+        "zoom",
+        "coordinate"
       ],
-      "description": "View state of each row: `selected`, `hovered`, `related` (one reference from a selected or\nhovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the\nview was created), or `zoom` (the camera's zoom)."
+      "description": "View state of each row: `selected`, `hovered`, `related` (one reference from a selected or\nhovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the\nview was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or\neach sample's)."
     },
     "WhenNode": {
       "type": "object",
@@ -3188,8 +3189,8 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces across the data's axis: a sampled field's name, with or without `$`, or\nan expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives.",
-              "tsType": "string | ExprInput"
+              "description": "What each row traces up the plot, across the data's axis: a sampled field's name, with or\nwithout `$`, or an expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. `[x, y]` draws one such field across the plot and another up it, through\neach row's samples in the order they were recorded, where both have frames at matching\ntimestamps. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives. A continuous colormap can color each sample. A\nseparate color field needs individual frames at matching timestamps, otherwise the line\ntakes the theme's missing color. A fitted domain with a per-row gain or offset colors each\nrow at the playhead.",
+              "tsType": "string | ExprInput | [string | ExprInput, string | ExprInput]"
             },
             "interpolation": {
               "$ref": "#/$defs/Interpolation",
@@ -3254,16 +3255,43 @@
         }
       ],
       "unevaluatedProperties": false,
-      "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
+      "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor, or one sampled field against another. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
     },
     "Trace": {
-      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one. A value is a number or any expression that does not read the field.",
+      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws one such field across the plot and another up it.",
       "anyOf": [
         {
           "type": "string"
         },
         {
           "$ref": "#/$defs/Expr"
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Expr"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Expr"
+                }
+              ]
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
         }
       ]
     },
@@ -3568,7 +3596,7 @@
         {
           "type": "string",
           "const": "scrub",
-          "description": "On a plot, moves the axis coordinate shown with the pointer, reported as\n[`Event::At`](crate::Event), and a click there moves it too. Elsewhere it pans."
+          "description": "On a plot, moves the axis coordinate shown with the pointer, reported as\n[`Event::At`](crate::Event), and a click there moves it too. Elsewhere, and on a plot whose\nlines trace `[x, y]`, it pans."
         },
         {
           "type": "string",
@@ -4373,7 +4401,7 @@
                   "type": "null"
                 }
               ],
-              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it. A plot whose lines trace `[x, y]` shows a field across it, so its range\nstays where it is."
             }
           },
           "required": [
@@ -5469,7 +5497,7 @@
                   "type": "null"
                 }
               ],
-              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it."
+              "description": "How the x range follows the view's axis coordinate, as a playhead moves it. `None`\nleaves the range where it is. Zooming keeps following, at the new width. Panning along\nx stops it. A plot whose lines trace `[x, y]` shows a field across it, so its range\nstays where it is."
             }
           },
           "required": [

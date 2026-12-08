@@ -26,7 +26,8 @@ import package::lib::mark::{coverage, fringe, px_per_length};
 import package::lib::stroke::{
     Stroke, gap, covered, stroke_paint, painted, stroke_distance, owns, comets_on, comet_on, comet_size, comet_half,
 };
-import package::lib::screen::{ScreenStroke, draw_record, read_stroke, trace_stroke, comet_slot, on_target};
+import package::lib::screen::{ScreenStroke, SAMPLED, draw_record, read_stroke, trace_stroke, comet_slot, on_target};
+import package::lib::trace::sample_color;
 import package::lib::color::{output, OPAQUE};
 
 // A scene whose dash and flow expressions are constant zero needs no phase or comet payload.
@@ -77,6 +78,8 @@ struct Varyings {
     // row's comets: their head's width and their tail's length (see `comet_size`).
     @location(8) @interpolate(flat) blend_to: vec4f,
     @location(9) @interpolate(flat) blend: vec4f,
+    // With `SAMPLED`: the values a trace's color maps at `a` and at `b` (see `sample_color`).
+    @location(10) @interpolate(flat) values: vec2f,
 }
 
 // Focused geometry stays specialized so normal draws do not pay for its extra list traversal.
@@ -217,6 +220,7 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     // This corner's color: its end's, or for a comets quad, between them where its corner lies.
     out.color = mix(s.color_a, s.color_b, mix(span.x, span.y, t));
     out.blend = vec4f(0.5, 1.0, comet);
+    out.values = s.values;
     if ALONG {
         out.color = s.color_a;
         out.blend_to = s.color_b;
@@ -286,6 +290,14 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
             discard;
         }
         s.color = mix(v.color, v.blend_to, blend_weight(v.blend.xy, t));
+    }
+    if SAMPLED {
+        // A trace that colors each sample maps the value between its ends' where the pixel lies.
+        if mark.color != NONE {
+            let ab = s.b - s.a;
+            let t = clamp(dot(p - s.a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+            s.color *= sample_color(v.values, t);
+        }
     }
     // The opaque test, color, and focus glow all use this same distance. Evaluating it once
     // avoids repeating the segment projection for each covered pixel.

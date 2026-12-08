@@ -20,7 +20,7 @@ export type Action =
   | /** Zooms to frame the box dragged, whatever lies under the press. */ 'zoomBox'
   | /**
      * On a plot, moves the axis coordinate shown with the pointer, reported as a `'at'` event, and a
-     * click there moves it too. Elsewhere it pans.
+     * click there moves it too. Elsewhere, and on a plot whose lines trace `[x, y]`, it pans.
      */ 'scrub'
   | /**
      * Draws a connection from the vertex pressed, or drags an edge's end off its vertex, reported as a
@@ -301,7 +301,8 @@ export type Camera =
       y?: [number, number] | null;
       /**
        * How the x range follows the view's axis coordinate, as a playhead moves it. `null` leaves the
-       * range where it is. Zooming keeps following, at the new width. Panning along x stops it.
+       * range where it is. Zooming keeps following, at the new width. Panning along x stops it. A plot
+       * whose lines trace `[x, y]` shows a field across it, so its range stays where it is.
        */
       follow?: Follow | null;
     };
@@ -855,10 +856,10 @@ export interface Glow {
  * or `{ lines | dots: { step } }`. It draws in the theme's `grid` look.
  *
  * Lines lie at multiples of a step, in position units (degrees of longitude and latitude on the
- * earth). The camera's zoom alone picks the step: the finest of `step` times 1, 2, or 5 and a
- * power of ten that keeps lines the theme's `grid.spacing` apart on screen. On the earth the steps
- * are those of degrees, with 30° and 90° past 10°. Turning or tilting the view moves no line, and
- * lines run on to the horizon.
+ * earth). The camera's zoom alone picks the step: the finest that keeps lines the theme's
+ * `grid.spacing` apart on screen, of `step` doubled, or on the earth of 90° halved, none finer
+ * than `step`. Each step is twice the one before, so a finer step fades in between the lines of
+ * the coarser. Turning or tilting the view moves no line, and lines run on to the horizon.
  */
 export type Grid =
   | 'off'
@@ -867,14 +868,14 @@ export type Grid =
   | {
       /** Lines along both axes. */
       lines: {
-        /** The finest step between lines. Defaults to 10 on a plane and to 0.01° on the earth. */
+        /** No step between lines is finer. Defaults to 10 on a plane and to 0.01° on the earth. */
         step?: number | null;
       };
     }
   | {
       /** Dots where lines would cross. */
       dots: {
-        /** The finest step between dots. Defaults to 10 on a plane and to 0.01° on the earth. */
+        /** No step between dots is finer. Defaults to 10 on a plane and to 0.01° on the earth. */
         step?: number | null;
       };
     };
@@ -1059,7 +1060,8 @@ export interface LineTheme {
 /**
  * Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area
  * outlines). On a plot, each row traces a sampled field's history across the data's axis, like a
- * monitor. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian.
+ * monitor, or one sampled field against another. On the earth, paths follow the globe's curve and
+ * stay unbroken across the antimeridian.
  */
 export interface Lines extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
@@ -1072,13 +1074,17 @@ export interface Lines extends MarkOptions, StrokeOptions {
    */
   geometry?: string | null;
   /**
-   * What each row traces across the data's axis: a sampled field's name, with or without `$`, or an
-   * expression that multiplies the field by a value and adds one, such as `{ "mul": ["$vm", 100] }`,
-   * or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a number it holds. Required on a
-   * plot, and allowed only there. A field with no frames yet draws nothing until its first frame
-   * arrives.
+   * What each row traces up the plot, across the data's axis: a sampled field's name, with or
+   * without `$`, or an expression that multiplies the field by a value and adds one, such as
+   * `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
+   * number it holds. `[x, y]` draws one such field across the plot and another up it, through each
+   * row's samples in the order they were recorded, where both have frames at matching timestamps.
+   * Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
+   * first frame arrives. A continuous colormap can color each sample. A separate color field needs
+   * individual frames at matching timestamps, otherwise the line takes the theme's missing color. A
+   * fitted domain with a per-row gain or offset colors each row at the playhead.
    */
-  trace?: string | ExprInput;
+  trace?: string | ExprInput | [string | ExprInput, string | ExprInput];
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
   interpolation?: Interpolation;
   /**
@@ -1322,7 +1328,7 @@ export interface Plot {
   /**
    * Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
    * `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
-   * left.
+   * left. Lines that trace `[x, y]` draw only their samples up to it.
    */
   ahead?: boolean;
 }
@@ -1522,9 +1528,11 @@ export type Space =
 /**
  * View state of each row: `selected`, `hovered`, `related` (one reference from a selected or
  * hovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the
- * view was created), or `zoom` (the camera's zoom).
+ * view was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or
+ * each sample's).
  */
-export type State = 'selected' | 'hovered' | 'related' | 'pointer' | 'elapsed' | 'zoom';
+export type State =
+  'selected' | 'hovered' | 'related' | 'pointer' | 'elapsed' | 'zoom' | 'coordinate';
 
 /** View state of each row, such as whether it is selected. */
 export interface StateNode {
@@ -1686,9 +1694,11 @@ export type Title =
 
 /**
  * A sampled field's name, with or without `$`, or an expression that multiplies the field by a
- * value and adds one. A value is a number or any expression that does not read the field.
+ * value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
+ * expression that does not read the field. `[x, y]` draws one such field across the plot and
+ * another up it.
  */
-export type Trace = string | ExprInput;
+export type Trace = string | ExprInput | [string | ExprInput, string | ExprInput];
 
 /**
  * A size in position units (degrees on the earth). It scales with the zoom. `atLeast` and `atMost`

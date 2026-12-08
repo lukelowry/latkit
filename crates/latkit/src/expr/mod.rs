@@ -134,7 +134,8 @@ pub(crate) struct FieldRef {
 
 /// View state of each row: `selected`, `hovered`, `related` (one reference from a selected or
 /// hovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the
-/// view was created), or `zoom` (the camera's zoom).
+/// view was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or
+/// each sample's).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum State {
@@ -144,6 +145,7 @@ pub(crate) enum State {
     Pointer,
     Elapsed,
     Zoom,
+    Coordinate,
 }
 
 /// An operation on one value. `sin` and `cos` take radians. `not` treats values above 0.5 as
@@ -252,6 +254,13 @@ pub fn elapsed() -> Expr {
 /// elsewhere. Options that read it update as the camera zooms, like levels of detail.
 pub fn zoom() -> Expr {
     node(Node::State(State::Zoom))
+}
+
+/// The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
+/// mapped through a colormap, each sample's own: `coordinate().colormap(Colormap::VIRIDIS)`
+/// colors a trace from its earliest sample to its latest.
+pub fn coordinate() -> Expr {
+    node(Node::State(State::Coordinate))
 }
 
 /// A size in position units (degrees on the earth). It scales with the zoom. [`Size::at_least`]

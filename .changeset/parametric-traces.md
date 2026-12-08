@@ -1,0 +1,9 @@
+---
+'latkit': minor
+---
+
+A line traces one field against another.
+
+- Added: `trace: [x, y]` draws one sampled field across a plot and another up it, through each row's samples in the order they were recorded, such as a phasor's real and imaginary parts. Both fields need frames at matching timestamps. Each side is a field times a value plus a value, as a trace's is.
+- Such a plot has no playhead and follows no coordinate, and a `scrub` input pans it. Its lines draw every sample, or with `ahead: false` those up to the coordinate shown, and a fit frames the values they draw. Every line of the plot traces `[x, y]`, runs straight between samples, and fills nothing.
+- Past its budget, such a line draws each bucket of frames from both fields' least to their greatest, within a pixel of each frame where the bucket's values span less than a pixel either way.

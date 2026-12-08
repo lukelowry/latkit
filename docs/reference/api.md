@@ -1494,6 +1494,16 @@ Seconds since the view was created. A mark that reads it redraws every frame.
 
 The camera's zoom: the web mercator level on the earth, log₂ CSS pixels per unit elsewhere.
 
+(coordinate)=
+
+### `coordinate()`
+
+{.signature}
+`function coordinate():` [`Expr`](#expr)
+
+The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
+mapped through a colormap, each sample's own.
+
 (rgbaimage)=
 
 ### `RgbaImage`

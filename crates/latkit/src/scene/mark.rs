@@ -435,6 +435,8 @@ pub(crate) struct Context<'a> {
     pub(crate) theme: &'a super::Theme,
     pub(crate) space: &'a Space,
     pub(crate) layout: &'a super::Layout,
+    /// Whether the scene's plot traces fields across it (see [`Scene::traces_x`](super::Scene::traces_x)).
+    pub(crate) traces_x: bool,
 }
 
 impl Context<'_> {
@@ -460,12 +462,18 @@ pub(crate) struct Drawing {
     /// The values a row may hold its own of: the CSS pixels its size stays within, its comets'
     /// size, where its color changes, and its glow's opacity.
     pub(crate) values: Values,
-    /// The program column a line traces, or `NONE`.
+    /// The program column a line traces up a plot, or `NONE`.
     pub(crate) trace: u32,
+    /// The program column a line traces across a plot, or `NONE` where it runs across the axis
+    /// coordinate.
+    pub(crate) trace_x: u32,
     /// What a line on a plot fills to: the program column of a sampled field (`NONE` for none), or
     /// a value.
     pub(crate) fill: u32,
     pub(crate) fill_value: Option<f64>,
+    /// How a line on a plot colors each sample, where its color maps a sampled field through a
+    /// colormap.
+    pub(crate) sampled: Option<super::lines::SampledColor>,
     /// Program columns, `NONE` when absent. `geometry` holds the points a stroke's path runs
     /// through (a net's star, bends, or a line's path) or an area's triangles. `lane` holds each
     /// row's lane among edges joining the same two vertices.
@@ -486,8 +494,10 @@ impl Drawing {
             stroke_markers: Vec::new(),
             values: Values::default(),
             trace: wgsl::NONE,
+            trace_x: wgsl::NONE,
             fill: wgsl::NONE,
             fill_value: None,
+            sampled: None,
             geometry: wgsl::NONE,
             lane: wgsl::NONE,
             label: None,
@@ -591,6 +601,11 @@ impl Mark {
     /// Label-only vertices take part in fits and queries, but have no marker to draw.
     pub(crate) fn draws_rows(&self) -> bool {
         !matches!(self, Mark::Vertices(vertices) if vertices.marker == super::Marker::None)
+    }
+
+    /// Whether it is a line that traces one field across a plot and another up it, `[x, y]`.
+    pub(crate) fn traces_x(&self) -> bool {
+        matches!(self, Mark::Lines(lines) if lines.trace.as_ref().is_some_and(|trace| trace.x.is_some()))
     }
 
     /// Whether the pointer hovers, clicks, and picks the mark's rows. `pick` decides when set.
@@ -704,9 +719,9 @@ impl Mark {
             f(&glow.opacity);
         }
         if let Mark::Lines(lines) = self
-            && let Some(terms) = lines.trace.as_ref().and_then(super::lines::Trace::terms)
+            && let Some(trace) = &lines.trace
         {
-            terms.iter().for_each(&mut *f);
+            trace.sides().filter_map(super::lines::Traced::terms).flatten().for_each(&mut *f);
         }
         style.color.iter().chain([&style.visible]).chain(&style.priority).for_each(&mut *f);
         if let Some(label) = &style.label {

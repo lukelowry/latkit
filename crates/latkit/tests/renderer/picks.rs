@@ -310,6 +310,34 @@ fn picking_a_trace_returns_its_sample() {
 }
 
 #[test]
+fn picking_a_line_of_x_and_y_returns_the_sample_drawn_there() {
+    let gpu = gpu();
+    // A phasor's quarter turn, far from where its coordinates lie along the axis.
+    let data = Data::new("grid");
+    data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
+    for t in 0..=16 {
+        let angle = f64::from(t) * std::f64::consts::FRAC_PI_2 / 16.0;
+        let fields = [("vr", vec![0.8 * angle.cos()]), ("vi", vec![0.8 * angle.sin()])];
+        data.apply(Patch::new().append("Bus", [f64::from(t)], fields)).expect("frame");
+    }
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).width(3.0));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    let angle = 7.0 * std::f64::consts::FRAC_PI_2 / 16.0;
+    let at = view.screen([0.8 * angle.cos(), 0.8 * angle.sin(), 0.0]).expect("on the plot");
+    let pending = view.pick(at, 4.0);
+    let hits = answer(&gpu, &mut view, pending);
+    let sample = hits.first().and_then(|h| h.sample).expect("a sample");
+    assert_eq!(sample.frame, 7);
+    assert!((sample.at - 7.0).abs() < 1e-9 && (sample.value - 0.8 * angle.sin()).abs() < 1e-6, "{sample:?}");
+}
+
+#[test]
 fn a_trace_draws_each_row_at_its_own_scale_and_offset() {
     let gpu = gpu();
     let data = Data::new("signals");

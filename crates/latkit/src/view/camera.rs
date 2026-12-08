@@ -35,7 +35,8 @@ pub enum Camera {
         y: Option<[f64; 2]>,
         /// How the x range follows the view's axis coordinate, as a playhead moves it. `None`
         /// leaves the range where it is. Zooming keeps following, at the new width. Panning along
-        /// x stops it.
+        /// x stops it. A plot whose lines trace `[x, y]` shows a field across it, so its range
+        /// stays where it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         follow: Option<Follow>,
     },

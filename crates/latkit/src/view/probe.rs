@@ -240,7 +240,9 @@ impl View {
     /// the thousands each row of a monitor draws.
     pub(super) fn reach(&self, i: usize, point: [f32; 2], radius: f32) -> [u32; 2] {
         let shown = &self.marks[i];
-        let (crate::Mark::Lines(lines), Some(plan), Some(holding)) = (&shown.mark, shown.tables.plan(), &shown.holding)
+        // A line of `[x, y]` may run anywhere across the plot.
+        let (crate::Mark::Lines(lines), Some(plan), Some(holding), false) =
+            (&shown.mark, shown.tables.plan(), &shown.holding, shown.mark.traces_x())
         else {
             return [0, 0];
         };
@@ -289,7 +291,7 @@ impl View {
                     crate::Mark::Lines(lines) => lines
                         .trace
                         .as_ref()
-                        .and_then(|trace| Some((trace.field()?.clone(), shown.tables.plan()?.clone()))),
+                        .and_then(|trace| Some((trace.y.field()?.clone(), shown.tables.plan()?.clone()))),
                     _ => None,
                 };
                 Held {

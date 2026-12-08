@@ -14,7 +14,8 @@
 use std::sync::Arc;
 
 use crate::data::{
-    GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
+    GeometryBuilder, Id, Name, Patch, Reference, Run, SpanCoverage, Table, UNWIRED, Value, Values, read_values,
+    values_bytes,
 };
 use crate::derive::pyramid::{Leveling, Places, Placing};
 use crate::derive::sight::Domain;
@@ -49,6 +50,7 @@ enum Kind {
 }
 
 codes!(Kind { Layered = 1, Stress = 2, Shapes = 3, Tile = 4, GeoJson = 5, Lanes = 6, Pyramid = 7, Image = 8, TimeSpan = 9 });
+codes!(SpanCoverage { Sparse = 0, Complete = 1 });
 
 /// The shapes computed from each row's geometry, for the space they draw in. On the earth they
 /// follow its projection, so a scene that changes projection shapes its rows again.
@@ -183,19 +185,9 @@ impl Job {
                 let level = input.u32().ok_or_else(unread)?;
                 let rows = input.u32().ok_or_else(unread)? as usize;
                 let entries = input.u64().ok_or_else(unread)?..input.u64().ok_or_else(unread)?;
-                if level > crate::data::MAX_LEVEL
-                    || entries.is_empty()
-                    || entries.end.checked_mul(crate::data::bucket_frames(level)).is_none()
-                {
-                    return Err(unread());
-                }
-                crate::data::Samples::prepare_span(
-                    table,
-                    field,
-                    &crate::data::Run { level, entries },
-                    rows,
-                    input.rest(),
-                )
+                let span = Run::checked(level, entries).ok_or_else(unread)?;
+                let coverage = input.u32().and_then(SpanCoverage::from_code).ok_or_else(unread)?;
+                crate::data::Samples::prepare_span(table, field, &span, coverage, rows, input.rest())
             }
             Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
             Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
@@ -278,16 +270,25 @@ impl Job {
         Job(out.0)
     }
 
-    /// A job reading span `run` of field `field` of `table`, with `rows` rows, from the patch in
-    /// `bytes`, as [`Samples::prepare_span`](crate::data::Samples::prepare_span) does.
-    pub(crate) fn time_span(table: &str, field: &str, run: &crate::data::Run, rows: usize, bytes: &[u8]) -> Job {
+    /// A job reading the entries of field `field` of `table` that time span `span` holds, with
+    /// `rows` rows, from the patch in `bytes`, as
+    /// [`Samples::prepare_span`](crate::data::Samples::prepare_span) does.
+    pub(crate) fn time_span(
+        table: &str,
+        field: &str,
+        span: &Run,
+        coverage: SpanCoverage,
+        rows: usize,
+        bytes: &[u8],
+    ) -> Job {
         let mut out = job(Kind::TimeSpan, 64 + bytes.len());
         out.str(table);
         out.str(field);
-        out.u32(run.level);
+        out.u32(span.level);
         out.len(rows);
-        out.u64(run.entries.start);
-        out.u64(run.entries.end);
+        out.u64(span.entries.start);
+        out.u64(span.entries.end);
+        out.u32(coverage.code());
         out.bytes(bytes);
         Job(out.0)
     }

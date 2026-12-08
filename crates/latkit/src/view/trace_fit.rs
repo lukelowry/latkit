@@ -312,13 +312,14 @@ pub(super) struct RowFit {
 impl RowFit {
     pub(super) fn for_mark(mark: &Mark, all: &[Snapshot]) -> Option<Self> {
         let Mark::Lines(lines) = mark else { return None };
-        let trace = lines.trace.as_ref()?;
-        if (!trace.by_row() && lines.fill.is_none()) || !matches!(*mark.style().visible.0, Node::Bool(true)) {
+        // It fits the values each row draws up the plot.
+        let traced = &lines.trace.as_ref()?.y;
+        if (!traced.by_row() && lines.fill.is_none()) || !matches!(*mark.style().visible.0, Node::Bool(true)) {
             return None;
         }
         let style = mark.style();
         let table = all.iter().find(|s| s.name() == &style.data)?.table(&style.table)?;
-        let [gain, offset] = trace.terms()?;
+        let [gain, offset] = traced.terms()?;
         let mut fields = Vec::new();
         let terms = [Term::compile(gain, table, &mut fields)?, Term::compile(offset, table, &mut fields)?];
         Some(Self { fields, terms, blocks: Vec::new(), layout: None, versions: Vec::new(), cached: None })
@@ -363,7 +364,9 @@ impl RowFit {
         {
             return result;
         }
-        let aligned = drawing.fill != wgsl::NONE && drawing.fill != drawing.trace && tables.fill_layout(0).is_some();
+        let aligned = drawing.fill != wgsl::NONE
+            && drawing.fill != drawing.trace
+            && tables.ring(0, drawing.trace, drawing.fill).is_some();
         let fill = if aligned { tables.fit_reads(drawing.fill).map(|(reads, _, _)| reads) } else { None };
         let constant = drawing.fill_value.map(|v| v as f32);
         let filled = fill.is_some() || constant.is_some();

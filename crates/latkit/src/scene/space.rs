@@ -169,10 +169,10 @@ pub enum Vertical {
 /// or `{ lines | dots: { step } }`. It draws in the theme's `grid` look.
 ///
 /// Lines lie at multiples of a step, in position units (degrees of longitude and latitude on the
-/// earth). The camera's zoom alone picks the step: the finest of `step` times 1, 2, or 5 and a
-/// power of ten that keeps lines the theme's `grid.spacing` apart on screen. On the earth the
-/// steps are those of degrees, with 30° and 90° past 10°. Turning or tilting the view moves no
-/// line, and lines run on to the horizon.
+/// earth). The camera's zoom alone picks the step: the finest that keeps lines the theme's
+/// `grid.spacing` apart on screen, of `step` doubled, or on the earth of 90° halved, none finer
+/// than `step`. Each step is twice the one before, so a finer step fades in between the lines of
+/// the coarser. Turning or tilting the view moves no line, and lines run on to the horizon.
 #[derive(Clone, Copy, PartialEq, Debug, Deserialize, JsonSchema)]
 #[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = preset_schema::<Grid>)]
@@ -181,12 +181,12 @@ pub enum Grid {
     Off,
     /// Lines along both axes.
     Lines {
-        /// The finest step between lines. Defaults to 10 on a plane and to 0.01° on the earth.
+        /// No step between lines is finer. Defaults to 10 on a plane and to 0.01° on the earth.
         step: Option<f64>,
     },
     /// Dots where lines would cross.
     Dots {
-        /// The finest step between dots. Defaults to 10 on a plane and to 0.01° on the earth.
+        /// No step between dots is finer. Defaults to 10 on a plane and to 0.01° on the earth.
         step: Option<f64>,
     },
 }
@@ -204,7 +204,7 @@ impl Grid {
         Grid::Dots { step: None }
     }
 
-    /// This grid with `step` as its finest step, in position units.
+    /// This grid with no step finer than `step`, in position units.
     #[must_use]
     pub fn step(self, step: f64) -> Grid {
         match self {
@@ -225,7 +225,7 @@ pub struct Plot {
     pub y: Axis,
     /// Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.
     /// With `false` they draw only up to it, so a playhead that moves across the plot draws them in
-    /// from the left.
+    /// from the left. Lines that trace `[x, y]` draw only their samples up to it.
     pub ahead: bool,
 }
 

@@ -33,6 +33,18 @@ pub(crate) const LEVELS: u32 = 6;
 /// The highest level the format allows: a bucket of `8^21 = 2^63` frames still fits a `u64`.
 pub(crate) const MAX_LEVEL: u32 = 21;
 
+/// Whether a fetched span may have gaps in the entries it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpanCoverage {
+    Sparse,
+    Complete,
+}
+
+/// Each prepared run starts with f64 coordinates, even after an odd number of f32 values.
+fn coordinate_padding(offset: usize) -> usize {
+    (8 - offset % 8) % 8
+}
+
 /// An extent holding no value: least above greatest, so widening it by any value gives that value.
 pub(crate) const NO_EXTENT: [f32; 2] = [f32::INFINITY, f32::NEG_INFINITY];
 
@@ -80,6 +92,15 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    /// A nonempty range whose frames are representable in the wire format.
+    pub(crate) fn checked(level: u32, entries: Range<u64>) -> Option<Self> {
+        if level > MAX_LEVEL || entries.is_empty() {
+            return None;
+        }
+        entries.end.checked_mul(bucket_frames(level))?;
+        Some(Self { level, entries })
+    }
+
     /// The number of entries. A run held in memory always fits in `usize`.
     pub(crate) fn len(&self) -> usize {
         usize::try_from(self.entries.end - self.entries.start).expect("run fits in memory")
@@ -864,35 +885,52 @@ impl Samples {
         Some(())
     }
 
-    /// Decodes span `run` of field `field` of `table`, with `rows` rows, from the patch in `bytes`,
-    /// and writes it for [`prepared_span`](Samples::prepared_span). A worker does this once for
-    /// every view. Fails unless the patch holds exactly the span.
-    pub(crate) fn prepare_span(table: &str, field: &str, run: &Run, rows: usize, bytes: &[u8]) -> Result<Vec<u8>> {
-        let mut samples = Self::over(run.frames());
+    /// Decodes the entries of field `field` of `table` that time span `span` holds, with `rows`
+    /// rows, from the patch in `bytes`, and writes them for
+    /// [`prepared_span`](Samples::prepared_span). The result is shared by all views. Fails if an
+    /// entry lies outside the span or a complete span has gaps.
+    pub(crate) fn prepare_span(
+        table: &str,
+        field: &str,
+        span: &Run,
+        coverage: SpanCoverage,
+        rows: usize,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>> {
+        let mut samples = Self::over(span.frames());
         let patch = super::patch::Patch::from_bytes(bytes)?;
         for op in patch.ops {
             let super::patch::Op::Frames { table: t, field: f, run: part, at, values } = op else {
-                return Err(Error::invalid("invalid archive operation"));
+                return Err(Error::invalid("a time span holds only frames"));
             };
             if t.as_ref() != table
                 || f.as_ref() != field
-                || part.level != run.level
-                || part.entries.start < run.entries.start
-                || part.entries.end > run.entries.end
+                || part.level != span.level
+                || part.entries.start < span.entries.start
+                || part.entries.end > span.entries.end
             {
-                return Err(Error::invalid("entries outside the requested archive span"));
+                return Err(Error::invalid("entries outside the requested time span"));
             }
             samples.insert(&part, &at, &values, rows)?;
         }
-        if !samples.contains_run(run) {
+        if coverage == SpanCoverage::Complete && !samples.contains_run(span) {
             return Err(Error::invalid("incomplete archive span"));
         }
+        let runs = samples.runs();
         let mut out = crate::wire::Out::default();
-        out.u32(run.level);
+        out.u32(span.level);
         out.len(rows);
-        out.u64(run.entries.start);
-        out.u64(run.entries.end);
-        samples.write_level(run, &mut out);
+        out.u64(span.entries.start);
+        out.u64(span.entries.end);
+        out.len(runs.len());
+        for run in &runs {
+            out.u64(run.entries.start);
+            out.u64(run.entries.end);
+        }
+        for run in &runs {
+            out.bytes(&[0; 7][..coordinate_padding(out.0.len())]);
+            samples.write_level(run, &mut out);
+        }
         Ok(out.0)
     }
 
@@ -902,19 +940,35 @@ impl Samples {
         let mut input = crate::wire::In::new(bytes);
         let level = input.u32()?;
         let rows = input.u32()? as usize;
-        let run = Run { level, entries: input.u64()?..input.u64()? };
-        if level > LEVELS || run.entries.is_empty() || run.entries.end.checked_mul(bucket_frames(level)).is_none() {
+        let span = Run::checked(level, input.u64()?..input.u64()?)?;
+        let count = input.u32()? as usize;
+        let mut directory = crate::wire::In::new(input.bytes(count.checked_mul(16)?)?);
+        // Check each run and locate its payload before allocating pages.
+        let mut runs = Vec::new();
+        let mut from = span.entries.start;
+        while !directory.is_empty() {
+            let run = Run::checked(level, directory.u64()?..directory.u64()?)?;
+            if run.entries.start < from || run.entries.end > span.entries.end {
+                return None;
+            }
+            from = run.entries.end;
+            let (axis, values) = run.sizes(rows)?;
+            let extents = run.len().checked_mul(rows.div_ceil(PAGE_ROWS))?.checked_mul(sides(level))?.checked_mul(8)?;
+            let size = axis.checked_mul(8)?.checked_add(values.checked_mul(4)?)?.checked_add(extents)?;
+            input.bytes(coordinate_padding(bytes.len() - input.rest().len()))?;
+            runs.push((run, input.bytes(size)?));
+        }
+        if !input.is_empty() {
             return None;
         }
-        let (axis, values) = run.sizes(rows)?;
-        let extents = run.len().checked_mul(rows.div_ceil(PAGE_ROWS))?.checked_mul(sides(level))?.checked_mul(8)?;
-        if axis.checked_mul(8)?.checked_add(values.checked_mul(4)?)?.checked_add(extents)? != input.rest().len() {
-            return None;
+        let mut samples = Self::over(span.frames());
+        if !runs.is_empty() {
+            let mut logs = samples.logs_at(rows.div_ceil(PAGE_ROWS), level);
+            for (run, payload) in runs {
+                Self::install_level(&mut logs, &run, rows, &mut crate::wire::In::new(payload), false)?;
+            }
+            samples.keep(logs);
         }
-        let mut samples = Self::over(run.frames());
-        let mut logs = samples.logs_at(rows.div_ceil(PAGE_ROWS), level);
-        Self::install_level(&mut logs, &run, rows, &mut input, false)?;
-        samples.keep(logs);
         samples.branch();
         Some(samples)
     }
@@ -1388,7 +1442,10 @@ impl Samples {
     /// needed. The entries left hold what they held, so the lineage stays: whoever inserts the
     /// entries again with values that may differ takes a new one first (see [`branch`](Samples::branch)).
     pub(crate) fn remove(&mut self, run: &Run) {
-        let mut logs = self.logs(0);
+        if self.axes.get(run.level as usize).is_none() {
+            return;
+        }
+        let mut logs = self.logs_at(0, run.level);
         take_out(&mut logs.axes[run.level as usize], &run.entries);
         for block in &mut logs.blocks {
             for side in 0..sides(run.level) {
@@ -1670,6 +1727,12 @@ impl Samples {
         let first = self.position(x0).map_or(self.start, |a| (a.floor() as u64).saturating_sub(1).max(self.start));
         let last = self.position(x1).map_or(self.end, |b| (b.ceil() as u64).saturating_add(1).min(self.end));
         first..last.max(first)
+    }
+
+    /// One past the last frame at or before coordinate `at`, as precisely as the present levels
+    /// allow, and the end where they cannot tell.
+    pub(crate) fn through(&self, at: f64) -> u64 {
+        self.position(at).map_or(self.end, |n| (n.floor() as u64).clamp(self.start, self.end))
     }
 
     /// The first frame from `frame` on that any level has present, which is where a gap ends.
@@ -2054,6 +2117,27 @@ fn read_bucket(logs: &Logs, level: u32, children: &Range<u64>) -> Vec<[Vec<f32>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_span_payloads_align_each_coordinate_run() {
+        let span = Run { level: 0, entries: 0..8 };
+        let patch = crate::Patch::new().frames("t", "v", 0, 1, [1.25], [2.5]).frames("t", "v", 0, 6, [6.75], [7.5]);
+        let bytes = Samples::prepare_span("t", "v", &span, SpanCoverage::Sparse, 1, &patch.to_bytes()).unwrap();
+        // The directory ends at byte 60. Each one-entry payload has an f64 coordinate, an f32
+        // value and two f32 extent bounds, so both runs need four bytes of padding.
+        assert_eq!(&bytes[64..72], &1.25_f64.to_le_bytes());
+        assert_eq!(&bytes[88..96], &6.75_f64.to_le_bytes());
+        let mut unaligned = vec![0];
+        unaligned.extend_from_slice(&bytes);
+        for encoded in [&bytes[..], &unaligned[1..]] {
+            let decoded = Samples::prepared_span(encoded).unwrap();
+            assert_eq!(decoded.value(0, 1), Some(2.5));
+            assert_eq!(decoded.at(5), None);
+            assert_eq!(decoded.value(0, 6), Some(7.5));
+        }
+        assert!(Samples::prepared_span(&bytes[..bytes.len() - 1]).is_none());
+        assert!(Samples::prepare_span("t", "v", &span, SpanCoverage::Complete, 1, &patch.to_bytes()).is_err());
+    }
 
     #[test]
     fn levels_keep_each_buckets_least_and_greatest() {

@@ -1512,11 +1512,12 @@ impl View {
 
     /// How far across a plot that draws nothing ahead draws its marks, in CSS pixels from the left:
     /// where the shown coordinate lies. `None` on any other plot, or while the view shows no
-    /// coordinate, and then marks draw wherever they lie.
+    /// coordinate, and then marks draw wherever they lie. A plot whose lines trace a field across
+    /// it leaves out the samples ahead instead (see `View::trace_window`).
     pub(super) fn drawn_to(&self) -> Option<f64> {
         let Space::Plot(plot) = &self.scene.space else { return None };
         let Camera::Plot { x, .. } = self.camera else { return None };
-        if plot.ahead || !self.at.is_finite() {
+        if plot.ahead || !self.at.is_finite() || self.scene.traces_x() {
             return None;
         }
         let [left, _, right, _] = self.edges();

@@ -61,7 +61,9 @@ pub(crate) use {
     json::{geojson, geojson_name, read_own},
     name::{PageId, Version},
     patch::Op,
-    samples::{FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, bucket_frames, detail, sides, widen},
+    samples::{
+        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, SpanCoverage, bucket_frames, detail, sides, widen,
+    },
     table::{Inverse, UNWIRED},
 };
 

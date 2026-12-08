@@ -18,7 +18,7 @@ HTTPS or localhost.
 
 - `latkit/wasm` renders scenes and includes the shaders for WebGL2.
 - `latkit/jobs` handles layouts, edge lanes, triangulation, tile pyramids, and decoding
-  vector tiles and GeoJSON. It loads on the first job.
+  vector tiles, time tiles, and GeoJSON. It loads on the first job.
 - `latkit/worker` runs jobs in a classic web worker.
 
 By default, `load()` finds the assets beside the installed modules. With Vite or another

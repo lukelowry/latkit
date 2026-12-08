@@ -641,12 +641,12 @@ impl View {
                 self.gestures.now = Gesture::Drag { pointer, probed, grab, from: held };
                 self.drag(Phase::Start, trigger);
             }
-            _ if action == Action::Scrub && self.plots() => {
+            _ if action == Action::Scrub && self.scrubs() => {
                 self.gestures.now = Gesture::Scrub { pointer };
                 self.seek(to);
             }
-            // Every other action pans here: a turn where the camera cannot turn, a scrub off a
-            // plot, and a connection from nothing that connects.
+            // Every other action pans here: a turn where the camera cannot turn, a scrub where it
+            // cannot scrub, and a connection from nothing that connects.
             _ if action != Action::None => {
                 self.gestures.now = Gesture::Pan { pointer, last: from };
                 self.moved(pointer, to);
@@ -656,14 +656,13 @@ impl View {
     }
 
     /// A press released where it began: a click, a menu for the secondary button, and nothing for
-    /// the middle button, which only drags. On a plot where the click's input scrubs, it also
-    /// seeks.
+    /// the middle button, which only drags. Where the click's input scrubs, it also seeks.
     fn tap(&mut self, button: Button, hit: Option<Probed>, trigger: Trigger) {
         match button {
             Button::Secondary => self.menu(trigger),
             Button::Middle => {}
             Button::Primary => {
-                if self.plots()
+                if self.scrubs()
                     && self.scene.controls.gestures.get(Control::Primary, trigger.modifiers) == Action::Scrub
                 {
                     self.seek(trigger.point);
@@ -802,9 +801,10 @@ impl View {
         }
     }
 
-    /// Whether the view shows a plot, where scrubbing moves the coordinate shown.
-    fn plots(&self) -> bool {
-        matches!(self.scene.space, Space::Plot(_))
+    /// Whether scrubbing moves the coordinate shown: on a plot whose x axis is the axis coordinate,
+    /// not one whose lines trace a field across it.
+    fn scrubs(&self) -> bool {
+        matches!(self.scene.space, Space::Plot(_)) && !self.scene.traces_x()
     }
 
     /// Whether any input connects, so a press on an edge's end connects too.

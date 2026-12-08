@@ -926,7 +926,7 @@ impl JsonSchema for Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{field, selected, when};
+    use crate::{coordinate, field, selected, when};
 
     fn parse(json: &str) -> Expr {
         serde_json::from_str(json).expect("an expression")
@@ -948,6 +948,7 @@ mod tests {
             parse(r##"{"when": [[{"state": "selected"}, "#ff0000"]], "otherwise": "$c"}"##),
             when(selected()).then(Color::rgb(1.0, 0.0, 0.0)).otherwise(field("c"))
         );
+        assert_eq!(parse(r#"{"sub": [{"state": "coordinate"}, 10]}"#), coordinate() - 10.0);
         assert_eq!(
             parse(r#"{"when": [["$on", "$name"]], "otherwise": null}"#),
             when(field("on")).then(field("name")).otherwise(Expr::missing()),
