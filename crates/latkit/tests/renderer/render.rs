@@ -804,7 +804,15 @@ fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
     assert_eq!(view.domains(), vec![Some([-2.0, 3.0])]);
     base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![2.0, 1.0])).expect("valid");
     frame(&gpu, &mut view);
-    assert_eq!(view.domains(), vec![Some([0.0, 6.0])], "a new joined scale");
+    assert_eq!(domains(&mut view).0, vec![Some([0.0, 6.0])], "a new joined scale");
+    base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![f64::NAN; 2])).expect("missing scales");
+    frame(&gpu, &mut view);
+    assert_eq!(domains(&mut view), (vec![Some([0.0, 1.0])], Some(vec![Some([0.0, 1.0])])), "empty history resets");
+    frame(&gpu, &mut view);
+    assert_eq!(domains(&mut view).1, None, "the reset is reported once");
+    base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![-1.0, f64::NAN])).expect("one valid scale");
+    frame(&gpu, &mut view);
+    assert_eq!(domains(&mut view), (vec![Some([-3.0, 0.0])], Some(vec![Some([-3.0, 0.0])])), "history recovers");
 }
 
 #[test]

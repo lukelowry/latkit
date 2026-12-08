@@ -33,6 +33,8 @@ impl FieldReads {
 #[derive(Clone, PartialEq, Default)]
 pub(crate) struct Reading {
     pub(crate) across: Option<[f64; 2]>,
+    /// A parametric trace needs exact timestamps and per-row continuity through this coordinate.
+    pub(crate) until: Option<f64>,
     pub(crate) columns: u32,
     pub(crate) most: u64,
     pub(crate) at: f64,

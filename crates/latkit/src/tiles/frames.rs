@@ -440,7 +440,7 @@ fn wanted(
     if reads.trace {
         // Frames past those held may lie in view, where the samples cannot place the window, so
         // there it runs on to the field's first or last frame.
-        let window = match (held, reading.across) {
+        let mut window = match (held, reading.across) {
             (Some(samples), Some(across)) => {
                 let window = samples.across(across);
                 let start = if window.start <= samples.start() { frames.start } else { window.start };
@@ -449,10 +449,27 @@ fn wanted(
             }
             _ => frames.clone(),
         };
+        if let Some(until) = reading.until.filter(|t| t.is_finite()) {
+            let end = held.and_then(|s| held_at(frames, s, until)).map(|frame| frame + 1).or_else(|| {
+                let index = index?;
+                let next = index.anchors.partition_point(|&t| t <= until);
+                (next < index.anchors.len()).then(|| (next as u64 * index.stride).saturating_mul(chunk))
+            });
+            window.end = end.unwrap_or(window.end).clamp(window.start, window.end);
+            // Keep the successor when it starts a new tile so a warm lookup stays exact.
+            if !window.is_empty() && window.end < frames.end && window.end.is_multiple_of(chunk) {
+                wanted.push(Span { level: 0, index: window.end / chunk });
+            }
+        }
         // A trace draws from one level: the one whose entries fit a pixel column, or a coarser one
         // when the trace may not hold that many. Fine spans between coarse placeholders would
         // break the line where they overlap.
         let level = detail(window.end - window.start, reading.columns, reading.most).min(top);
+        // Summary tiles store extrema. Raw tiles establish timestamp alignment and which rows
+        // stay present throughout a box, even when its GPU representation is coarse.
+        if reading.until.is_some() && level > 0 {
+            wanted.extend(spans(0, &window));
+        }
         let mut runs = Vec::new();
         covering(frames, window, level, &mut runs);
         for run in &runs {
@@ -740,6 +757,21 @@ mod tests {
         // A trace that may hold only 512 entries draws from level 3 across the whole window,
         // rather than a middle of level 2 between coarse placeholders.
         assert_eq!(traced(512, 3), 4);
+    }
+
+    #[test]
+    fn an_xy_trace_fetches_raw_evidence_through_the_playhead() {
+        let index = FieldIndex { domain: None, anchors: vec![0., 8., 16., 24.], stride: 1, last: Some(31.) };
+        let raw = |at| {
+            let reading = Reading { until: Some(at), columns: u32::MAX, most: 1, ..Reading::default() };
+            let spans = wanted(&(0..32), None, FieldReads::TRACE, &reading, &[], 8, 1, Some(&index));
+            let mut raw: Vec<_> = spans.into_iter().filter(|s| s.level == 0).map(|s| s.index).collect();
+            raw.sort_unstable();
+            raw
+        };
+        assert_eq!(raw(-1.), Vec::<u64>::new());
+        assert_eq!(raw(7.), [0, 1]);
+        assert_eq!(raw(f64::INFINITY), [0, 1, 2, 3]);
     }
 
     #[test]

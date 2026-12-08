@@ -440,6 +440,68 @@ impl Host for ServingFiles {
 }
 
 #[test]
+fn tiled_parametric_lines_stay_visible_at_a_coarse_budget() {
+    let gpu = gpu();
+    gpu.set_budget(latkit::Budget { bytes: Some(8 << 20), ..gpu.budget() });
+    let data = Data::new("grid");
+    let (rows, frames) = (1024, 2048);
+    data.apply(Patch::new().axis("time", "s").replace(Table::new("Bus", Ids::count(rows)))).unwrap();
+    let times: Vec<_> = (0..frames).map(f64::from).collect();
+    let channel = |coordinate: fn(f64) -> f64| {
+        times
+            .iter()
+            .flat_map(|t| {
+                let angle = t * std::f64::consts::TAU / f64::from(frames);
+                std::iter::repeat_n(0.8 * coordinate(angle), rows as usize)
+            })
+            .collect::<Vec<_>>()
+    };
+    data.apply(Patch::new().append("Bus", &times, [("x", channel(f64::cos)), ("y", channel(f64::sin))])).unwrap();
+    let mut files = BTreeMap::new();
+    data.snapshot()
+        .to_tiles(64, |path, bytes| {
+            files.insert(path.to_owned(), bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    let served = ServingFiles(Arc::new(Files { files, asked: Mutex::default() }));
+    let tiles = Tiles::new("grid", "frames.json").fetch(move |request| served.fetch(request));
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ahead: true })
+        .theme(plain_theme())
+        .draw(Lines::of("grid", "Bus").trace((latkit::field("x"), latkit::field("y"))).color(Color::WHITE).width(4.0));
+    let mut reference = None;
+    for source in [Source::from(&data), tiles.into()] {
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_camera(Camera::Plot { x: [-1., 1.], y: Some([-1., 1.]), follow: None });
+        view.set_sources([source]).unwrap();
+        let pixels = common::settle(&gpu, &mut view).pixels();
+        // Each quadrant keeps its arc, allowing small differences in tessellation.
+        let mut quadrants = [0_i32; 4];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if at(&pixels, x, y)[0] > 128 {
+                    quadrants[usize::from(x >= C) + 2 * usize::from(y >= C)] += 1;
+                }
+            }
+        }
+        assert!(quadrants.iter().all(|&lit| lit > 100), "missing arc: {quadrants:?}");
+        assert!(at(&pixels, C, C)[0] < 128, "unexpected line through the center");
+        if let Some(expected) = reference {
+            for (lit, original) in quadrants.into_iter().zip::<[i32; 4]>(expected) {
+                assert!(
+                    (lit - original).abs() < original / 4,
+                    "tiled arc covers {lit} pixels, expected about {original}"
+                );
+            }
+        }
+        reference = Some(quadrants);
+        let reported = errors(&mut view);
+        assert!(reported.is_empty(), "{reported:?}");
+    }
+}
+
+#[test]
 fn time_tiles_draw_the_spans_a_plot_window_needs() {
     let gpu = gpu();
     let data = Data::new("signals");

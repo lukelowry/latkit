@@ -4,7 +4,7 @@
 //! its box's diagonal, from both fields' least to their greatest (see `Shape::Boxes`), which is
 //! within a pixel of each of its frames. Elsewhere it draws as its eight entries below, down to
 //! frames. The budget may draw wider buckets. A bucket with a gap descends to finer entries,
-//! or leaves a gap when the budget requires that level.
+//! or leaves a gap in each interrupted row when the budget requires that level.
 //!
 //! An unchanged window shares its run list. Appends reuse the prefix before the first newly
 //! completed bucket. Replacing or evicting pages invalidates the cached choices.
@@ -13,7 +13,14 @@ use std::{ops::Range, sync::Arc};
 
 use rustc_hash::FxHashMap;
 
-use crate::data::{PAGE_ROWS, RowMix, Run, Samples, bucket_frames, join};
+use crate::data::{FramePage, PAGE_ROWS, RowMix, Run, Samples, bucket_frames, join};
+
+/// The shared XY runs and the budget floor that chose them for both coordinates.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Plan {
+    pub(crate) runs: Arc<[Run]>,
+    pub(crate) floor: u32,
+}
 
 /// The last plan and the spread and continuity of the buckets considered for this line.
 #[derive(Default)]
@@ -39,7 +46,7 @@ impl Quiet {
     /// The runs a line of fields `[x, y]` draws over `frames`, left to right: each bucket whose
     /// frames spread at most `within` across and up in every row, as its box, where the bucket is
     /// whole within `frames`; else its entries below, down to frames. Buckets of level `floor`,
-    /// the finest the budget allows, may draw at any spread if their rows are continuous.
+    /// the finest the budget allows, draw continuous rows at any spread.
     pub(crate) fn runs(
         &mut self,
         fields: [&Samples; 2],
@@ -124,7 +131,10 @@ impl Quiet {
                     let spread = bucket.spread.get_or_insert_with(|| fields.map(|s| s.widest(level, entry)));
                     spread[0] <= within[0] && spread[1] <= within[1]
                 });
-            if fits && *bucket.continuous.get_or_insert_with(|| continuous(fields, level, entry, covers.clone())) {
+            if fits
+                && (level == choice.floor
+                    || *bucket.continuous.get_or_insert_with(|| continuous(fields, level, entry, covers.clone())))
+            {
                 join(runs, Run { level, entries: entry..entry + 1 });
                 return;
             }
@@ -159,19 +169,78 @@ fn continuous(fields: [&Samples; 2], level: u32, entry: u64, frames: Range<u64>)
         // A mixed row can only draw a box if its other field is absent throughout.
         mix.iter().enumerate().all(|(i, m)| {
             let RowMix::Mixed(bits) = m else { return true };
-            bits.iter().enumerate().all(|(word, &bits)| {
-                let mut remaining = bits;
-                while remaining != 0 {
-                    let row = block * PAGE_ROWS + word * 64 + remaining.trailing_zeros() as usize;
-                    if fields[1 - i].entry(row, level, 0, entry).is_some() {
-                        return false;
-                    }
-                    remaining &= remaining - 1;
-                }
-                true
-            })
+            mixed_rows(bits).all(|row| fields[1 - i].entry(block * PAGE_ROWS + row, level, 0, entry).is_none())
         })
     })
+}
+
+fn mixed_rows(bits: &[u64]) -> impl Iterator<Item = usize> {
+    bits.iter().enumerate().flat_map(|(word, &bits)| {
+        let mut remaining = bits;
+        std::iter::from_fn(move || {
+            if remaining == 0 {
+                return None;
+            }
+            let row = word * 64 + remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            Some(row)
+        })
+    })
+}
+
+/// Preserve complete rows at the budget floor. Both extrema use the same continuity evidence.
+/// Pages with no interrupted rows remain shared with other views.
+pub(super) fn box_pages(samples: &Samples, block: usize, run: &Run) -> [Vec<(FramePage, Range<u64>)>; 2] {
+    let mut sides: [_; 2] = std::array::from_fn(|side| samples.pages(block, run.level, side, run.entries.clone()));
+    let span = bucket_frames(run.level);
+    let mut exceptions = Vec::new();
+    for (page, held) in &sides[0] {
+        for entry in held.clone() {
+            let bits = match samples.row_mix(block, run.level, entry) {
+                RowMix::Uniform => continue,
+                RowMix::Mixed(bits) => bits,
+                RowMix::Unknown => {
+                    let rows = coverage(samples, block, entry * span..(entry + 1) * span);
+                    let width = page.per as usize;
+                    let mut bits = Vec::new();
+                    for row in 0..width {
+                        if rows.get(row) != Some(&PRESENT) {
+                            bits.resize(row / 64 + 1, 0_u64);
+                            bits[row / 64] |= 1 << (row % 64);
+                        }
+                    }
+                    if bits.is_empty() {
+                        continue;
+                    }
+                    bits.into()
+                }
+            };
+            exceptions.push((entry, bits));
+        }
+    }
+    if exceptions.is_empty() {
+        return sides;
+    }
+    for pages in &mut sides {
+        for (page, held) in pages {
+            let first = exceptions.partition_point(|(entry, _)| *entry < held.start);
+            let last = exceptions.partition_point(|(entry, _)| *entry < held.end);
+            if first == last {
+                continue;
+            }
+            let width = page.per as usize;
+            let offset = |entry| (entry - page.first) as usize * width;
+            let mut values = page.read(|v| v[offset(held.start)..offset(held.end)].to_vec());
+            for (entry, bits) in &exceptions[first..last] {
+                let start = (*entry - held.start) as usize * width;
+                for row in mixed_rows(bits).take_while(|&row| row < width) {
+                    values[start + row] = f32::NAN;
+                }
+            }
+            *page = FramePage::masked(held.start, width, values);
+        }
+    }
+    sides
 }
 
 const PRESENT: u8 = 1;
@@ -284,7 +353,20 @@ mod tests {
             [Run { level: 1, entries: 0..1 }, Run { level: 0, entries: 8..16 }, Run { level: 1, entries: 2..3 },]
         );
         let runs = quiet.runs([&x, &y], 0..24, [1.0; 2], 1);
-        assert_eq!(runs.as_ref(), [Run { level: 1, entries: 0..1 }, Run { level: 1, entries: 2..3 }]);
+        assert_eq!(runs.as_ref(), [Run { level: 1, entries: 0..3 }]);
+        for (field, value) in [(&x, 1.0), (&y, 2.0)] {
+            for pages in box_pages(field, 0, &runs[0]) {
+                for (page, held) in pages {
+                    for entry in held {
+                        let i = (entry - page.first) as usize * 2;
+                        page.read(|v| {
+                            assert_eq!(v[i], value);
+                            assert_eq!(v[i + 1].is_nan(), entry == 1);
+                        });
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -300,7 +382,11 @@ mod tests {
             let raw: Vec<_> = (0..8).map(|k| if k % 2 == i { 1.0 } else { f32::NAN }).collect();
             f.insert(&Run { level: 0, entries: 0..8 }, &(0..8).map(f64::from).collect::<Vec<_>>(), &raw, 1).unwrap();
         }
-        assert!(quiet.runs([&x, &y], 0..8, [1.0; 2], 1).is_empty());
+        let runs = quiet.runs([&x, &y], 0..8, [1.0; 2], 1);
+        assert_eq!(runs.as_ref(), [Run { level: 1, entries: 0..1 }]);
+        for field in [&x, &y] {
+            assert!(box_pages(field, 0, &runs[0])[0][0].0.read(|values| values[0].is_nan()));
+        }
         assert_eq!(quiet.runs([&x, &y], 0..8, [1.0; 2], 0).as_ref(), [Run { level: 0, entries: 0..8 }]);
     }
 

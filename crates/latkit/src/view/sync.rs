@@ -94,7 +94,7 @@ pub(crate) enum Frames {
     /// Each frame at or before an axis coordinate. A line of `[x, y]` draws them wherever its
     /// fields' values lie, so no pixel column holds any. It draws the runs its rows' spread chose
     /// (see `view/quiet.rs`), or where it has none, each frame, coarsened only by its budget.
-    Until(f64, Option<Arc<[Run]>>),
+    Until(f64, Option<super::quiet::Plan>),
 }
 
 /// What of a plot window sets how a trace draws its samples: the frames in view, the level of
@@ -126,7 +126,7 @@ impl TraceWindow {
         let (frames, span, quiet) = match &window.frames {
             Frames::Across(across) => (axis.across(*across), Some(*across), None),
             Frames::All => (axis.start()..axis.end(), axis.span(), None),
-            Frames::Until(at, quiet) => (axis.start()..axis.through(*at), None, quiet.clone()),
+            Frames::Until(at, quiet) => (axis.start()..axis.through(*at), None, quiet.as_ref()),
         };
         let count = frames.end - frames.start;
         let columns = u64::from(window.columns.max(1));
@@ -140,11 +140,11 @@ impl TraceWindow {
         let width = span.map_or(0., |[a, b]| f64::from(((b - a) / columns as f64) as f32));
         Self {
             frames,
-            level: detail(count, window.columns, window.most),
+            level: quiet.map_or_else(|| detail(count, window.columns, window.most), |plan| plan.floor),
             lines,
             width: width.max(0.),
             steps: window.steps,
-            quiet,
+            quiet: quiet.map(|plan| plan.runs.clone()),
         }
     }
 }
@@ -2448,12 +2448,22 @@ impl<'g> Builder<'g> {
             let run = drawn.coordinates(axis, start, changed, &mut across[start - first..end - first]);
             let stored = sides(run.level);
             for (b, (samples, block)) in blocks.iter().enumerate() {
-                if self.measure_values {
+                let mask = window.quiet.is_some() && run.level > 0 && run.level == window.level;
+                if self.measure_values && !mask {
                     let extent = samples.extent(*block, run.level, run.entries.clone());
                     self.values = crate::data::widen(self.values, extent);
                 }
+                let mut masked = mask.then(|| super::quiet::box_pages(samples, *block, &run).into_iter());
                 for side in 0..stored {
-                    let pages = samples.pages(*block, run.level, side, run.entries.clone());
+                    let pages = masked
+                        .as_mut()
+                        .and_then(Iterator::next)
+                        .unwrap_or_else(|| samples.pages(*block, run.level, side, run.entries.clone()));
+                    if mask && self.measure_values {
+                        for (page, held) in &pages {
+                            self.values = crate::data::widen(self.values, page.extent(held.clone()));
+                        }
+                    }
                     let sources: Vec<_> = pages.iter().map(|(page, held)| self.trace_page(page, held.end)).collect();
                     let mut page_index = 0;
                     for (j, mapped) in changed.iter().enumerate() {

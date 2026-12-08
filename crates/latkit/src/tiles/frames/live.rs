@@ -68,7 +68,10 @@ impl Drawing {
                     continue;
                 }
                 let bounds = before.at(0).zip(recording.last_at(i));
-                if reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
+                if reading
+                    .until
+                    .is_none_or(|until| until == f64::INFINITY || bounds.is_some_and(|(_, last)| last <= until))
+                    && reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
                     && detail(listed.frames.end, reading.columns, reading.most) == 0
                     && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels)
                 {

@@ -284,6 +284,12 @@ struct PageMix {
 
 #[cfg(feature = "gpu")]
 impl FramePage {
+    /// A compact, immutable page shared by GPU readers with the same masked values.
+    pub(crate) fn masked(first: u64, per: usize, values: Vec<f32>) -> Self {
+        let id = PageId::of_content(crate::stamp::stamp_of(bytemuck::cast_slice::<f32, u8>(&values)));
+        Self { id, ..Self::new(first, per, values, false) }
+    }
+
     fn record_mix(&self, entry: u64, mixed: Option<&[u64]>) {
         let mut page = self.store.mix.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
         if page.known.end != entry {

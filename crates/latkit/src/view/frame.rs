@@ -713,6 +713,7 @@ impl View {
     fn reading(&self) -> crate::tiles::Reading {
         let Window { frames, columns, most, .. } = self.trace_window();
         // Tiles load the frames over a plot's range, and otherwise every frame.
+        let until = if let Frames::Until(at, _) = frames { Some(at) } else { None };
         let across = match frames {
             Frames::Across(across) => Some(across),
             Frames::All | Frames::Until(..) => None,
@@ -748,7 +749,7 @@ impl View {
                 fields.push((data, table, column.name.clone(), reads));
             }
         }
-        let mut reading = crate::tiles::Reading { across, columns, most, at: self.at, fields, lags };
+        let mut reading = crate::tiles::Reading { across, until, columns, most, at: self.at, fields, lags };
         reading.group_fields();
         reading
     }
@@ -1030,7 +1031,7 @@ fn quiet_runs(
     at: f64,
     pixel: [f64; 2],
     most: u64,
-) -> Option<std::sync::Arc<[crate::data::Run]>> {
+) -> Option<super::quiet::Plan> {
     let crate::Mark::Lines(lines) = mark else { return None };
     let trace = lines.trace.as_ref()?;
     let sides = [trace.x.as_ref()?, &trace.y];
@@ -1051,7 +1052,7 @@ fn quiet_runs(
     });
     let frames = fields[1].start()..fields[1].through(at);
     let floor = crate::data::detail(frames.end.saturating_sub(frames.start), u32::MAX, most);
-    Some(quiet.runs(fields, frames, within, floor))
+    Some(super::quiet::Plan { runs: quiet.runs(fields, frames, within, floor), floor })
 }
 
 /// The least and greatest of what `domain` spans, at the scale and offset its input reads them: the
@@ -1093,5 +1094,5 @@ fn spanned<'t>(
     }
     seen.retain(|(c, _)| *c != domain.constant);
     seen.push((domain.constant, versions));
-    rows.history(field, domain.coordinates, &domain.terms)
+    Some(rows.history(field, domain.coordinates, &domain.terms).unwrap_or([0.0, 1.0]))
 }
