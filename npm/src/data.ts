@@ -357,10 +357,9 @@ const tiled = new WeakMap<Tiles, { fetch?: TilesOptions['fetch']; bound?: bindin
  *   field fetches the detail its plot window shows. Other marks fetch the frames around the view's
  *   `at`, and show the frames they showed until those arrive. While a span loads, the coarser
  *   span that contains it shows. The manifest is
- *   `{ data, url, frames: [{ table, field, chunk, levels, frames: [first, end] }] }`. `data` is the
+ *   `{ schema: "latkit.frames.1", data, url, frames: [{ table, field, chunk, levels, frames: [first, end], index }] }`. `levels[k]` lists the occupied half-open entry ranges at that level. `data` is the
  *   dataset without the listed fields' entries: at least the axis and the tables' rows, such as
- *   `new Patch().axis('time', 's').replace('Bus', ids)`. Each span at `url` is a
- *   {@link Patch.frames} patch of the field's `chunk` entries of one level. `url` names `{level}`
+ *   `new Patch().axis('time', 's').replace('Bus', ids)`. Each span at `url` holds up to `chunk` entries of one level in the binary field-span format. `url` names `{level}`
  *   and `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A
  *   span holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot
  *   of a few rows of a large table its own manifest of those rows. {@link Tiles.live} draws a

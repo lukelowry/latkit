@@ -59,8 +59,9 @@ mod wire;
 #[cfg(feature = "gpu")]
 pub use data::Source;
 pub use data::{
-    Appended, Archive, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest, FieldDescription, Id, Ids,
-    Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table, TableDescription, Value, Values,
+    Appended, Archive, BucketInfo, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest,
+    FieldDescription, FrameRun, Id, Ids, Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table,
+    TableDescription, Value, Values,
 };
 pub use data::{Order, Patches, Query, QueryResult, Reading};
 pub use error::{Error, Path, Result, Step};

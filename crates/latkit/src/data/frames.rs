@@ -4,20 +4,16 @@
 //! spans of the level below, as one map tile covers four tiles one zoom level in. While a span
 //! loads, the view draws the nearest coarser span that has arrived.
 //!
-//! | File          | Contents                                                                     |
-//! | ------------- | ---------------------------------------------------------------------------- |
-//! | `frames.json` | the manifest: `data`, `url`, and `frames`, which lists each sampled field's  |
-//! |               | `table`, `field`, `chunk`, `levels` (highest level stored), and `frames`     |
-//! |               | (`[first, end]`)                                                             |
-//! | `base.latk`   | the dataset with each sampled field's frame range but none of its entries    |
-//! | spans         | at `url`, with `{field}` the field's index in `frames`: a patch with one     |
-//! |               | `frames` change per run of the span's entries                                |
+//! The manifest `frames.json` names the base dataset and a URL template for the spans. Each field
+//! lists its table, name, chunk size, entry ranges at each level, frame range, and seek index.
+//! The base contains the tables and their frame ranges. Each LS01 span carries its field's runs.
 
 use std::ops::Range;
 
 use super::name::Name;
-use super::patch::{Op, Patch};
-use super::samples::{LEVELS, NO_EXTENT, Run, Samples, bucket_frames, widen};
+#[cfg(test)]
+use super::patch::Patch;
+use super::samples::{NO_EXTENT, Run, Samples, bucket_frames, widen};
 use super::snapshot::Snapshot;
 use super::table::Field;
 use crate::{Error, Result};
@@ -30,29 +26,86 @@ const BASE: &str = "base.latk";
 const URL: &str = "{field}/{level}/{index}.latk";
 
 /// A sampled field listed in a manifest: its table and name, the entries per span (`chunk`), its
-/// highest stored level, and the frames it covers, written `[first, end]`.
+/// entry ranges per level, and the frames it covers, written `[first, end]`.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Listed {
     pub(crate) table: Name,
     pub(crate) field: Name,
     pub(crate) chunk: u32,
-    pub(crate) levels: u32,
+    pub(crate) levels: Levels,
     #[serde(with = "range")]
     pub(crate) frames: Range<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) index: Option<std::sync::Arc<FieldIndex>>,
+    pub(crate) index: std::sync::Arc<FieldIndex>,
 }
 
+/// Available half-open entry ranges at each level, in order. Dense levels each cost one pair.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Levels(Vec<Vec<[u64; 2]>>);
+
+impl Levels {
+    pub(crate) fn full(frames: &Range<u64>, top: u32) -> Self {
+        Self(
+            (0..=top)
+                .map(|k| {
+                    let width = bucket_frames(k);
+                    let (start, end) = (frames.start.div_ceil(width), frames.end / width);
+                    if start < end { vec![[start, end]] } else { Vec::new() }
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn of(runs: &[Run], top: u32) -> Self {
+        let mut levels = vec![vec![]; top as usize + 1];
+        for run in runs {
+            levels[run.level as usize].push([run.entries.start, run.entries.end]);
+        }
+        Self(levels)
+    }
+
+    pub(crate) fn top(&self) -> u32 {
+        self.0.len().saturating_sub(1) as u32
+    }
+
+    pub(crate) fn at(&self, level: u32) -> &[[u64; 2]] {
+        self.0.get(level as usize).map_or(&[], Vec::as_slice)
+    }
+
+    fn valid(&self, frames: &Range<u64>) -> bool {
+        !self.0.is_empty()
+            && self.0.len() <= super::samples::MAX_LEVEL as usize + 1
+            && self.0.iter().enumerate().all(|(k, ranges)| {
+                let width = bucket_frames(k as u32);
+                ranges.iter().all(|&[start, end]| {
+                    start < end && start >= frames.start.div_ceil(width) && end <= frames.end / width
+                }) && ranges.windows(2).all(|w| w[0][1] < w[1][0])
+            })
+    }
+
+    pub(crate) fn within(&self, level: u32, entries: Range<u64>) -> impl Iterator<Item = Range<u64>> + '_ {
+        let ranges = self.at(level);
+        let first = ranges.partition_point(|r| r[1] <= entries.start);
+        ranges[first..]
+            .iter()
+            .take_while(move |r| r[0] < entries.end)
+            .map(move |r| r[0].max(entries.start)..r[1].min(entries.end))
+    }
+}
+
+/// An absolute frame number and its timestamp. A sparse run may begin inside a tile.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Anchor(pub(crate) u64, #[serde(deserialize_with = "coordinates::at")] pub(crate) f64);
+
 /// Exact whole-field bounds and a bounded directory into the existing pages of timestamps.
-/// Anchor i is the first coordinate of raw tile i * stride. Doubling the stride keeps the
+/// Each occupied stride has its earliest held frame and coordinate. Doubling the stride keeps the
 /// directory bounded for recordings of any duration. The tile pyramid resolves the interval.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FieldIndex {
     pub(crate) domain: Option<[f32; 2]>,
     pub(crate) stride: u64,
-    #[serde(deserialize_with = "coordinates::anchors")]
-    pub(crate) anchors: Vec<f64>,
-    #[serde(default, deserialize_with = "coordinates::last")]
+    pub(crate) anchors: Vec<Anchor>,
+    #[serde(deserialize_with = "coordinates::last")]
     pub(crate) last: Option<f64>,
 }
 
@@ -75,8 +128,8 @@ pub(super) mod coordinates {
         }
     }
 
-    pub(super) fn anchors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f64>, D::Error> {
-        Ok(Vec::<Coordinate>::deserialize(d)?.into_iter().map(|c| c.0).collect())
+    pub(super) fn at<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Coordinate::deserialize(d)?.0)
     }
 
     pub(super) fn last<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
@@ -91,7 +144,7 @@ pub(super) mod coordinates {
 impl FieldIndex {
     const CAP: usize = 128;
 
-    pub(super) fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self { domain: None, stride: 1, anchors: Vec::new(), last: None }
     }
 
@@ -104,94 +157,90 @@ impl FieldIndex {
         let chunk = u64::from(chunk);
         let tiles = end.div_ceil(chunk);
         while tiles.div_ceil(self.stride) > Self::CAP as u64 {
-            let mut take = true;
-            self.anchors.retain(|_| {
-                let kept = take;
-                take = !take;
-                kept
-            });
             self.stride *= 2;
+            self.anchors.dedup_by_key(|a| a.0 / chunk / self.stride);
         }
-        while (self.anchors.len() as u64) < tiles.div_ceil(self.stride) {
-            let at = self.anchors.len() as u64 * self.stride * chunk;
-            self.anchors.push(samples.at(at)?);
+        let step = self.stride.checked_mul(chunk)?;
+        for i in first.div_ceil(step)..end.div_ceil(step) {
+            let frame = i * step;
+            self.anchors.push(Anchor(frame, samples.at(frame)?));
         }
         self.last = Some(samples.at(end - 1)?);
-        self.widen(samples.value_extent(&Run { level: 0, entries: first..end }))
-    }
-
-    /// Widens the field's bounds by `extent`, the bounds of entries added. `None` for bounds
-    /// that are not finite.
-    fn widen(&mut self, extent: [f32; 2]) -> Option<()> {
-        if extent != NO_EXTENT {
-            if !extent.iter().all(|n| n.is_finite()) {
-                return None;
-            }
-            self.domain = Some(self.domain.map_or(extent, |prior| widen(prior, extent)));
-        }
+        self.include(samples, &Run { level: 0, entries: first..end });
         Some(())
     }
 
-    /// The index of a field that joins a recording holding the end of its history: each level's
-    /// entries from a span boundary on. Its anchors come from the entries that begin at their
-    /// frames, at the least stride whose anchors are all held, and its bounds from every entry
-    /// held, which between them cover every frame. `None` when no entry begins at the first frame.
-    pub(super) fn joined(samples: &Samples, chunk: u32) -> Option<Self> {
-        let (end, chunk) = (samples.end(), u64::from(chunk));
-        let tiles = end.div_ceil(chunk);
-        let first = |frame: u64| {
-            let levels = (0..=LEVELS).filter(|&level| frame.is_multiple_of(bucket_frames(level)));
-            levels.into_iter().find_map(|level| samples.coordinate(level, frame / bucket_frames(level), 0))
-        };
-        let mut index = Self::empty();
-        index.stride = tiles.div_ceil(Self::CAP as u64).max(1).next_power_of_two();
-        index.anchors = loop {
-            let anchors = (0..tiles.div_ceil(index.stride)).map(|i| first(i * index.stride * chunk));
-            match anchors.collect::<Option<Vec<f64>>>() {
-                Some(anchors) => break anchors,
-                None if index.stride < tiles => index.stride *= 2,
-                None => return None,
-            }
-        };
-        index.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
-        for run in samples.runs() {
-            index.widen(samples.value_extent(&run))?;
+    fn include(&mut self, samples: &Samples, run: &Run) {
+        let extent = samples.finite_extent(run);
+        if extent != NO_EXTENT {
+            self.domain = Some(self.domain.map_or(extent, |prior| widen(prior, extent)));
         }
-        Some(index)
     }
 
-    pub(super) fn build(samples: &Samples, chunk: u32) -> Option<Self> {
-        if samples.start() != 0
-            || (samples.end() > 0 && !samples.contains_run(&Run { level: 0, entries: 0..samples.end() }))
+    pub(super) fn build(samples: &Samples, chunk: u32) -> Self {
+        if samples.start() == 0
+            && (samples.end() == 0 || samples.contains_run(&Run { level: 0, entries: 0..samples.end() }))
         {
-            return None;
+            let mut index = Self::empty();
+            if index.extend(samples, 0, chunk).is_some() {
+                return index;
+            }
         }
-        let mut index = Self::empty();
-        index.extend(samples, 0, chunk)?;
-        Some(index)
+        // Keep the earliest actual timestamp in each directory slot, including partial tiles.
+        let tiles = samples.end().div_ceil(u64::from(chunk));
+        let stride = tiles.div_ceil(Self::CAP as u64).max(1).next_power_of_two();
+        let mut index = Self { stride, ..Self::empty() };
+        let mut slots = vec![None::<Anchor>; tiles.div_ceil(stride) as usize];
+        let step = stride.saturating_mul(u64::from(chunk));
+        for run in samples.runs() {
+            let span = bucket_frames(run.level);
+            let frames = run.frames();
+            for slot in frames.start / step..frames.end.div_ceil(step) {
+                let entry = run.entries.start.max((slot * step).max(samples.start()).div_ceil(span));
+                if entry >= run.entries.end || entry * span / step != slot {
+                    continue;
+                }
+                let a = Anchor(entry * span, samples.coordinate(run.level, entry, 0).expect("held entry"));
+                let held = &mut slots[slot as usize];
+                if held.is_none_or(|old| a.0 < old.0) {
+                    *held = Some(a);
+                }
+            }
+            index.include(samples, &run);
+        }
+        index.anchors.extend(slots.into_iter().flatten());
+        if !index.anchors.is_empty() {
+            index.last = samples.span().map(|s| s[1]);
+        }
+        index
     }
 
     pub(super) fn valid(&self, frames: &Range<u64>, chunk: u32) -> bool {
-        let tiles = frames.end.div_ceil(u64::from(chunk));
-        frames.start == 0
-            && self.stride.is_power_of_two()
+        let slot = |frame| frame / u64::from(chunk) / self.stride;
+        self.stride.is_power_of_two()
             && self.anchors.len() <= Self::CAP
-            && tiles.div_ceil(self.stride) == self.anchors.len() as u64
-            && self.anchors.iter().all(|t| t.is_finite())
-            && self.anchors.windows(2).all(|w| w[0] <= w[1])
+            && self.anchors.iter().all(|a| frames.contains(&a.0) && a.1.is_finite())
+            && self.anchors.windows(2).all(|w| slot(w[0].0) < slot(w[1].0) && w[0].1 <= w[1].1)
             && match (self.last, self.anchors.last()) {
                 (None, None) => true,
-                (Some(last), Some(&anchor)) => last.is_finite() && last >= anchor,
+                (Some(last), Some(a)) => last.is_finite() && last >= a.1,
                 _ => false,
             }
             && self.domain.is_none_or(|[lo, hi]| lo.is_finite() && hi.is_finite() && lo <= hi)
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FrameSchema {
+    #[serde(rename = "latkit.frames.1")]
+    Current,
+}
+
 /// The contents of `frames.json`: the path of the base dataset (`data`), the span path template
 /// (`url`), and the listed fields.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Manifest {
+    pub(crate) schema: FrameSchema,
     pub(crate) data: String,
     pub(crate) url: String,
     #[serde(rename = "frames")]
@@ -244,11 +293,11 @@ impl Manifest {
                         .at(i)
                         .at("frames"));
                 }
-                if field.index.as_ref().is_some_and(|index| !index.valid(&field.frames, field.chunk)) {
+                if !field.index.valid(&field.frames, field.chunk) {
                     return Err(Error::invalid("invalid recording field index").at(i).at("frames"));
                 }
-                if field.levels > super::samples::MAX_LEVEL {
-                    return Err(Error::invalid("sample levels must be from 0 to 21").at("levels").at(i).at("frames"));
+                if !field.levels.valid(&field.frames) {
+                    return Err(Error::invalid("invalid level coverage").at("levels").at(i).at("frames"));
                 }
             }
             Ok(m)
@@ -276,7 +325,7 @@ impl Snapshot {
     ///
     /// - `frames.json`, the manifest.
     /// - `base.latk`, the dataset with each sampled field's frame range but none of its entries.
-    /// - `{field}/{level}/{index}.latk`, a patch for each span of `chunk` entries, for every level
+    /// - `{field}/{level}/{index}.latk`, a field span for each group of `chunk` entries, for every level
     ///   of every sampled field that has entries there.
     ///
     /// A view given the manifest as [`Tiles`](crate::Tiles) fetches the spans its lines draw, at
@@ -297,22 +346,30 @@ impl Snapshot {
             for (name, field) in &table.fields {
                 let Field::Sampled(samples, _) = field else { continue };
                 let place = fields.len();
+                let runs: Vec<_> = samples
+                    .runs()
+                    .into_iter()
+                    .filter_map(|mut run| {
+                        run.entries.start = run.entries.start.max(samples.start().div_ceil(bucket_frames(run.level)));
+                        (!run.entries.is_empty()).then_some(run)
+                    })
+                    .collect();
                 fields.push(Listed {
                     table: table.name.clone(),
                     field: name.clone(),
                     chunk,
-                    levels: samples.levels(),
+                    levels: Levels::of(&runs, samples.levels()),
                     frames: samples.start()..samples.end(),
-                    index: FieldIndex::build(samples, chunk).map(Into::into),
+                    index: FieldIndex::build(samples, chunk).into(),
                 });
                 // Runs come level by level in entry order, so a span is complete once the next one
                 // begins.
                 let mut span: Option<((u32, u64), Vec<Run>)> = None;
-                let mut emit = |(level, index), runs| {
-                    let bytes = span_bytes(self.name(), &table.name, name, samples, table.len(), runs);
+                let mut emit = |(level, index), runs: Vec<Run>| {
+                    let bytes = samples.span_bytes(&table.name, name, table.len(), &runs);
                     write(&Manifest::span(URL, place, level, index), &bytes)
                 };
-                for run in samples.runs() {
+                for run in runs {
                     for index in run.entries.start / entries_per_span..run.entries.end.div_ceil(entries_per_span) {
                         let entries = run.entries.start.max(index * entries_per_span)
                             ..run.entries.end.min((index + 1).saturating_mul(entries_per_span));
@@ -338,27 +395,9 @@ impl Snapshot {
             });
         }
         write(BASE, &base.to_bytes())?;
-        let manifest = Manifest { data: BASE.to_owned(), url: URL.to_owned(), fields };
+        let manifest = Manifest { schema: FrameSchema::Current, data: BASE.to_owned(), url: URL.to_owned(), fields };
         write(MANIFEST, serde_json::to_string_pretty(&manifest).expect("JSON").as_bytes())
     }
-}
-
-/// The bytes of span `run` of field `field` of `table` in a recording named `name`: a patch of one
-/// `frames` change holding every row, as [`Snapshot::to_tiles`] writes it.
-pub(super) fn span_bytes(
-    name: &Name,
-    table: &Name,
-    field: &Name,
-    samples: &Samples,
-    rows: usize,
-    runs: impl IntoIterator<Item = Run>,
-) -> Vec<u8> {
-    let mut patch = Patch::to(name.clone());
-    for run in runs {
-        let (at, values) = samples.read_all(&run, rows);
-        patch.ops.push(Op::frames(table.clone(), field.clone(), run.level, run.entries.start, at, values));
-    }
-    patch.to_bytes()
 }
 
 #[cfg(test)]
@@ -367,6 +406,15 @@ mod tests {
 
     use super::*;
     use crate::{Data, Ids, Table};
+
+    #[test]
+    fn field_indexes_keep_finite_values_in_batches_with_infinities() {
+        let mut samples = Samples::default();
+        samples
+            .append(&[0., 1., 2., 3.], &super::super::Values::from(vec![f32::INFINITY, -2., 9., f32::NEG_INFINITY]), 1)
+            .unwrap();
+        assert_eq!(FieldIndex::build(&samples, 8).domain, Some([-2., 9.]));
+    }
 
     #[test]
     fn a_history_writes_as_spans_listed_in_a_manifest() {
@@ -387,10 +435,10 @@ mod tests {
         .expect("tiles");
         let manifest = Manifest::from_bytes(&files[MANIFEST]).expect("a manifest").expect("valid");
         let [listed] = &manifest.fields[..] else { panic!("one indexed field") };
-        assert_eq!((&*listed.table, &*listed.field, listed.levels, &listed.frames), ("Bus", "vm", 2, &(0..100)));
-        let index = listed.index.as_ref().unwrap();
+        assert_eq!((&*listed.table, &*listed.field, listed.levels.top(), &listed.frames), ("Bus", "vm", 2, &(0..100)));
+        let index = listed.index.as_ref();
         assert_eq!(index.domain, Some([0., 6.]));
-        assert_eq!(index.anchors, [0., 16., 32., 48., 64., 80., 96.]);
+        assert_eq!(index.anchors.iter().map(|a| a.0).collect::<Vec<_>>(), [0, 16, 32, 48, 64, 80, 96]);
         // 100 frames: 7 spans of 16 at level 0, 12 buckets of 8 in 1 span at level 1, and 1 bucket
         // of 64 at level 2.
         let spans: Vec<&str> = files
@@ -402,17 +450,17 @@ mod tests {
         let back = Data::from(Snapshot::from_bytes(&files[BASE]).expect("the base"));
         assert_eq!(back.snapshot().describe().span, None, "the base holds no entries");
         for path in &spans {
-            back.apply(Patch::from_bytes(&files[*path]).expect("a span")).expect("each span applies once");
+            back.apply(Patch::from_span(&files[*path]).expect("a span")).expect("each span applies once");
         }
         assert_eq!(back.snapshot().to_bytes(), data.to_bytes(), "applying every span rebuilds the history");
         assert!(Manifest::from_bytes(br#"{"tiles": []}"#).is_none(), "TileJSON is not a manifest");
-        let backwards = br#"{"data": "b", "url": "u", "frames": [{"table": "t", "field": "f", "chunk": 16, "levels": 0, "frames": [3, 1]}]}"#;
+        let backwards = br#"{"schema":"latkit.frames.1","data": "b", "url": "u", "frames": [{"table": "t", "field": "f", "chunk": 16, "levels": [[]], "frames": [3, 1]}]}"#;
         let error = Manifest::from_bytes(backwards).expect("a manifest").unwrap_err();
         assert!(error.to_string().starts_with("frames.json.frames[0].frames"), "{error}");
         let listing = |url: &str, fields: usize| {
-            let field = r#"{"table": "t", "field": "f", "chunk": 16, "levels": 0, "frames": [0, 8]}"#;
+            let field = r#"{"table": "t", "field": "f", "chunk": 16, "levels": [[]], "frames": [0, 8], "index":{"anchors":[],"stride":1,"last":null,"domain":null}}"#;
             let fields = vec![field; fields].join(", ");
-            format!(r#"{{"data": "b", "url": "{url}", "frames": [{fields}]}}"#)
+            format!(r#"{{"schema":"latkit.frames.1","data": "b", "url": "{url}", "frames": [{fields}]}}"#)
         };
         let template =
             |url: &str, fields: usize| Manifest::from_bytes(listing(url, fields).as_bytes()).expect("a manifest");

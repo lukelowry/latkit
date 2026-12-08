@@ -1,4 +1,4 @@
-import { load, field, Data, Gpu, Patch, Shot, Tiles, View, type Scene } from 'latkit';
+import { load, field, Data, Gpu, Patch, Shot, TileWriter, Tiles, View, type Scene } from 'latkit';
 import { quickstart } from './quickstart';
 import wasmUrl from 'latkit/wasm?url';
 import jobsUrl from 'latkit/jobs?url';
@@ -258,23 +258,30 @@ async function run(custom: boolean, compiled: boolean) {
 
   // Time tiles fetched through the app: the manifest, the base, and a span.
   const at = Array.from({ length: 8 }, (_, i) => i);
-  const files = new Map<string, Uint8Array>([
-    [
-      'app:history/frames.json',
-      new TextEncoder().encode(
-        JSON.stringify({
-          data: 'base.latk',
-          url: '{level}/{index}.latk',
-          frames: [{ table: 'Signal', field: 'v', chunk: 8, levels: 0, frames: [0, 8] }],
-        }),
-      ),
-    ],
-    ['app:history/base.latk', new Patch().axis('time', 's').replace('Signal', [1]).toBytes()],
-    [
-      'app:history/0/0.latk',
-      new Patch().frames('Signal', 'v', { first: 0, at, values: at.map((t) => t % 2) }).toBytes(),
-    ],
-  ]);
+  const files = new Map<string, Uint8Array>();
+  const save = (path: string, bytes: Uint8Array) => {
+    files.set('app:history/' + path, bytes);
+    return Promise.resolve();
+  };
+  const writer = await TileWriter.create(
+    new Patch('history').axis('time', 's').replace('Signal', [1]).toBytes(),
+    {
+      recording: 'consumer',
+      chunk: 8,
+      store: {
+        put: save,
+        publish: save,
+        read: (path) =>
+          Promise.resolve(files.get('app:history/' + path) ?? new Response(null, { status: 404 })),
+      },
+    },
+  );
+  try {
+    await writer.append(new Patch().append('Signal', at, { v: at.map((t) => t % 2) }));
+    await writer.finish();
+  } finally {
+    writer.destroy();
+  }
   const asked: string[] = [];
   const history = new Tiles('history', 'app:history/frames.json', {
     fetch: (url) => {
@@ -299,7 +306,9 @@ async function run(custom: boolean, compiled: boolean) {
   });
   await plot.done();
   check(
-    asked.includes('app:history/0/0.latk') && plot.stats.tiles > 0 && plot.stats.tilesLoading === 0,
+    asked.includes('app:history/consumer/0/0/0.latk') &&
+      plot.stats.tiles > 0 &&
+      plot.stats.tilesLoading === 0,
     `time tiles draw through the app's fetch: ${asked.join(', ')}`,
   );
   plot.destroy();

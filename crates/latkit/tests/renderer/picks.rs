@@ -479,10 +479,11 @@ fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     data.apply(Patch::new().frames(
         "Signal",
         "v",
-        0,
-        first,
-        (0..=10).map(f64::from).collect::<Vec<_>>(),
-        (0..=10).map(|t| t as f32 / 10.0).collect::<Vec<_>>(),
+        latkit::FrameRun::raw(
+            first,
+            (0..=10).map(f64::from).collect::<Vec<_>>(),
+            (0..=10).map(|t| t as f32 / 10.0).collect::<Vec<_>>(),
+        ),
     ))
     .unwrap();
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };

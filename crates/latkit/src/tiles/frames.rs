@@ -22,8 +22,8 @@ use super::retry::Retry;
 use super::sets::{FieldReads, Reading, Updated};
 use super::tiling::{Decoding, Kept, Pieces, Requested, Tiling};
 use crate::data::{
-    Field, FieldIndex, Listed, MAX_LEVEL, Manifest, Name, Patch, Run, Samples, Snapshot, SpanCoverage, bucket_frames,
-    detail,
+    Field, FieldIndex, Levels, Listed, MAX_LEVEL, Manifest, Name, Patch, Run, Samples, Snapshot, SpanCoverage,
+    bucket_frames, detail,
 };
 use crate::derive::Jobs;
 use crate::host::Request;
@@ -63,7 +63,12 @@ impl Fetched {
     /// The spans of a live recording, `live`, whose span template resolves against `url`.
     pub(super) fn live(url: &str, live: Arc<Mutex<super::Live>>) -> Self {
         let state = live.lock().unwrap_or_else(PoisonError::into_inner);
-        let manifest = Manifest { data: String::new(), url: state.template.clone(), fields: Vec::new() };
+        let manifest = Manifest {
+            schema: crate::data::FrameSchema::Current,
+            data: String::new(),
+            url: state.template.clone(),
+            fields: Vec::new(),
+        };
         let base = Base::Landed(Snapshot::new(state.recording.snapshot().name().clone()));
         let url = crate::url::resolve(url, &state.template);
         drop(state);
@@ -221,7 +226,7 @@ impl Drawing {
             let reads = reading.reads(name, &listed.table, &listed.field);
             let tiling = &mut fields[k];
             let field = (listed.table.clone(), listed.field.clone());
-            if reads == FieldReads::default() && listed.index.is_some() {
+            if reads == FieldReads::default() {
                 if let Some(mut spans) = self.fields.remove(&field) {
                     tiling.release(set);
                     updated.changed |= draw(&mut spans, tiling, &[], listed, data);
@@ -236,8 +241,8 @@ impl Drawing {
             let (mut asked, mut last) = (Vec::new(), None);
             for _ in 0..=MAX_REFINEMENTS {
                 let samples = sampled(data, listed);
-                let seeks = Seeks::of(reading, shown, name, listed, samples);
-                let wanted = listed.wanted(samples, reads, reading, &seeks.all);
+                let seeks = Seeks::of(reading, shown, name, listed);
+                let wanted = listed.wanted(name, samples, reads, reading, &seeks.all);
                 if wanted == asked {
                     break;
                 }
@@ -265,16 +270,9 @@ pub(super) struct Seeks {
 
 impl Seeks {
     /// The seeks of field `listed` of dataset `name`, for a set showing coordinate `shown`.
-    pub(super) fn of(
-        reading: &Reading,
-        shown: Option<f64>,
-        name: &Name,
-        listed: &Listed,
-        samples: Option<&Samples>,
-    ) -> Seeks {
+    pub(super) fn of(reading: &Reading, shown: Option<f64>, name: &Name, listed: &Listed) -> Seeks {
         let lags = reading.lags(name, &listed.table, &listed.field);
-        let last =
-            || listed.index.as_ref().and_then(|i| i.last).or_else(|| samples?.at(listed.frames.end.checked_sub(1)?));
+        let last = || listed.index.last;
         let sampled_at = |at| {
             lags.clone()
                 .map(move |lag| crate::data::SamplePoint::coordinate(Some(at), lag, last).unwrap_or(f64::INFINITY))
@@ -284,10 +282,7 @@ impl Seeks {
         if let Some(shown) = shown.filter(|shown| shown.to_bits() != reading.at.to_bits()) {
             all.extend(sampled_at(shown));
         }
-        if !all.is_empty() && listed.index.is_none() && (reading.at == f64::INFINITY || shown == Some(f64::INFINITY)) {
-            // Without an index, the last frame tells the coordinate the lags count from.
-            all.push(f64::INFINITY);
-        }
+
         Seeks { at, all }
     }
 
@@ -366,14 +361,43 @@ fn sampled<'a>(data: &'a Snapshot, listed: &Listed) -> Option<&'a Samples> {
 }
 
 fn recorded_bounds(listed: &Listed) -> Option<([f64; 2], Option<[f32; 2]>)> {
-    let index = listed.index.as_ref()?;
-    Some(([*index.anchors.first()?, index.last?], index.domain))
+    let index = &listed.index;
+    Some(([index.anchors.first()?.1, index.last?], index.domain))
 }
 
 impl Listed {
     /// The spans a view needs of the field, sampled at each of `seeks` (see [`wanted`]).
-    fn wanted(&self, samples: Option<&Samples>, reads: FieldReads, reading: &Reading, seeks: &[f64]) -> Vec<Span> {
-        wanted(&self.frames, samples, reads, reading, seeks, self.chunk, self.levels, self.index.as_deref())
+    fn wanted(
+        &self,
+        dataset: &Name,
+        samples: Option<&Samples>,
+        reads: FieldReads,
+        reading: &Reading,
+        seeks: &[f64],
+    ) -> Vec<Span> {
+        let mut spans = wanted(&self.frames, samples, reads, reading, seeks, self.chunk, &self.levels, &self.index);
+        if reading.requests.is_empty() {
+            return spans;
+        }
+        let mut seen: FxHashSet<Span> = spans.iter().copied().collect();
+        let chunk = u64::from(self.chunk);
+        for (_, _, _, runs) in
+            reading.requests.iter().filter(|(d, t, f, _)| (d, t, f) == (dataset, &self.table, &self.field))
+        {
+            for run in runs.iter() {
+                for index in self
+                    .levels
+                    .within(run.level, run.entries.clone())
+                    .flat_map(|entries| entries.start / chunk..entries.end.div_ceil(chunk))
+                {
+                    let key = Span { level: run.level as u8, index };
+                    if seen.insert(key) {
+                        spans.push(key);
+                    }
+                }
+            }
+        }
+        spans
     }
 
     /// The entries span `key` covers of the field: `chunk` of its level, up to the last whole
@@ -388,8 +412,7 @@ impl Listed {
 
 /// The spans a view needs of a field covering `frames`, nearest first. A point mark needs the
 /// raw frames around each coordinate of `seeks` it samples the field at. An indexed field supplies
-/// its whole-recording color range and bounds for that seek. A field without an index uses coarser
-/// spans for those bounds.
+/// its whole-recording color range and bounds for that seek.
 /// A trace needs placeholders and the level of detail its window draws at,
 /// middle first, then the finer spans of the frames past that level's whole buckets (see
 /// `covering`). That is what the trace draws, so what is fetched is what is drawn. The window's
@@ -402,39 +425,26 @@ fn wanted(
     reading: &Reading,
     seeks: &[f64],
     chunk: u32,
-    levels: u32,
-    index: Option<&FieldIndex>,
+    levels: &Levels,
+    index: &FieldIndex,
 ) -> Vec<Span> {
     let chunk = u64::from(chunk);
     // The spans holding `level`'s entries `entries`.
     let spans = |level: u32, entries: &Range<u64>| {
         (entries.start / chunk..entries.end.div_ceil(chunk)).map(move |index| Span { level: level as u8, index })
     };
-    // `level`'s whole buckets within frames `window`.
-    let within = |level: u32, window: &Range<u64>| {
-        let (held, span) = (written(frames, level), bucket_frames(level));
-        (window.start / span).max(held.start)..window.end.div_ceil(span).min(held.end)
-    };
-    let top = (0..=levels).rev().find(|&level| !written(frames, level).is_empty()).unwrap_or(0);
+    let top = levels.top();
     // A window draws at most a bucket's eight entries per pixel column, within what a trace holds.
     let drawable = reading.most.min(bucket_frames(1) * u64::from(reading.columns.max(1)));
     let placeholders = usize::try_from(drawable.div_ceil(chunk)).unwrap_or(usize::MAX);
     let mut wanted = Vec::new();
-    if reads.trace || index.is_none() {
-        wanted.extend(spans(top, &within(top, frames)).take(placeholders));
+    if reads.trace {
+        wanted.extend(levels.at(top).iter().flat_map(|&[start, end]| spans(top, &(start..end))).take(placeholders));
     }
     let held = samples.filter(|s| !s.is_empty());
     if reads.sample && !frames.is_empty() {
         for &at in seeks {
-            seek(frames, held, at, chunk, top, index, &mut wanted);
-        }
-    }
-    if reads.history && index.is_none() {
-        // Include incomplete ends at finer levels, even when the cursor is elsewhere.
-        let mut runs = Vec::new();
-        covering(frames, frames.clone(), top, &mut runs);
-        for run in runs {
-            wanted.extend(spans(run.level, &run.entries));
+            seek(frames, held, at, chunk, levels, index, &mut wanted);
         }
     }
     if reads.trace {
@@ -450,10 +460,12 @@ fn wanted(
             _ => frames.clone(),
         };
         if let Some(until) = reading.until.filter(|t| t.is_finite()) {
+            if !frames.is_empty() && index.last.is_some_and(|last| until < last) {
+                seek(frames, held, until, chunk, levels, index, &mut wanted);
+            }
             let end = held.and_then(|s| held_at(frames, s, until)).map(|frame| frame + 1).or_else(|| {
-                let index = index?;
-                let next = index.anchors.partition_point(|&t| t <= until);
-                (next < index.anchors.len()).then(|| (next as u64 * index.stride).saturating_mul(chunk))
+                let next = index.anchors.partition_point(|a| a.1 <= until);
+                index.anchors.get(next).map(|a| a.0)
             });
             window.end = end.unwrap_or(window.end).clamp(window.start, window.end);
             // Keep the successor when it starts a new tile so a warm lookup stays exact.
@@ -464,14 +476,13 @@ fn wanted(
         // A trace draws from one level: the one whose entries fit a pixel column, or a coarser one
         // when the trace may not hold that many. Fine spans between coarse placeholders would
         // break the line where they overlap.
-        let level = detail(window.end - window.start, reading.columns, reading.most).min(top);
-        // Summary tiles store extrema. Raw tiles establish timestamp alignment and which rows
-        // stay present throughout a box, even when its GPU representation is coarse.
-        if reading.until.is_some() && level > 0 {
-            wanted.extend(spans(0, &window));
-        }
+        let level = if reading.until.is_some() {
+            top
+        } else {
+            detail(window.end - window.start, reading.columns, reading.most).min(top)
+        };
         let mut runs = Vec::new();
-        covering(frames, window, level, &mut runs);
+        covering(levels, window, level, &mut runs);
         for run in &runs {
             if run.level != level {
                 continue;
@@ -488,7 +499,10 @@ fn wanted(
         }
     }
     let mut seen = FxHashSet::default();
-    wanted.retain(|span| seen.insert(*span));
+    wanted.retain(|span| {
+        let start = span.index * chunk;
+        seen.insert(*span) && levels.within(u32::from(span.level), start..start.saturating_add(chunk)).next().is_some()
+    });
     wanted
 }
 
@@ -503,11 +517,13 @@ fn seek(
     samples: Option<&Samples>,
     at: f64,
     chunk: u64,
-    top: u32,
-    index: Option<&FieldIndex>,
+    levels: &Levels,
+    index: &FieldIndex,
     wanted: &mut Vec<Span>,
 ) {
-    let last = (frames.end - 1) / chunk;
+    let raw = levels.at(0);
+    let Some(&[_, end]) = raw.last() else { return };
+    let last = (end - 1) / chunk;
     if at == f64::INFINITY {
         wanted.push(Span { level: 0, index: last });
         return;
@@ -520,16 +536,16 @@ fn seek(
         return;
     }
     let (mut lo, mut hi) = (frames.start / chunk, last);
-    if let Some(index) = index {
+    if !index.anchors.is_empty() {
         // Nothing is recorded before the first anchor, so nothing is fetched to show it.
-        if index.anchors.first().is_some_and(|first| at < *first) {
+        if index.anchors.first().is_some_and(|first| at < first.1) {
             return;
         }
-        let anchor = index.anchors.partition_point(|t| *t <= at).saturating_sub(1);
-        lo = anchor as u64 * index.stride;
-        hi = lo.saturating_add(index.stride - 1).min(last);
-        let ends = index.anchors.get(anchor).zip(index.anchors.get(anchor + 1).or(index.last.as_ref()));
-        if let Some((&a, &b)) = ends.filter(|(a, b)| lo < hi && a < b) {
+        let anchor = index.anchors.partition_point(|a| a.1 <= at).saturating_sub(1);
+        lo = index.anchors[anchor].0 / chunk;
+        hi = index.anchors.get(anchor + 1).map_or(last, |a| (a.0 - 1) / chunk).min(last);
+        let ends = Some(index.anchors[anchor].1).zip(index.anchors.get(anchor + 1).map(|a| a.1).or(index.last));
+        if let Some((a, b)) = ends.filter(|(a, b)| lo < hi && a < b) {
             let within = ((at - a) / (b - a)).clamp(0.0, 1.0) * (hi - lo + 1) as f64;
             let guess = lo + (within as u64).min(hi - lo);
             wanted.push(Span { level: 0, index: guess });
@@ -542,13 +558,19 @@ fn seek(
         }
     }
     while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let first = mid * chunk;
-        let level = (1..=top)
+        let probe = (lo + (hi - lo).div_ceil(2)) * chunk;
+        let i = raw.partition_point(|r| r[1] <= probe);
+        let Some(first) = raw.get(i).map(|r| r[0].max(probe)).filter(|&f| f / chunk <= hi) else {
+            let Some(previous) = i.checked_sub(1).and_then(|i| raw.get(i)) else { return };
+            hi = (previous[1] - 1) / chunk;
+            continue;
+        };
+        let mid = first / chunk;
+        let level = (1..=levels.top())
             .rev()
             .find(|&level| {
                 let span = bucket_frames(level);
-                first.is_multiple_of(span) && span <= frames.end - first
+                first.is_multiple_of(span) && levels.within(level, first / span..first / span + 1).next().is_some()
             })
             .unwrap_or(0);
         let entry = first / bucket_frames(level);
@@ -563,34 +585,24 @@ fn seek(
     wanted.extend(around(lo));
 }
 
-/// The entries of `level` a field over `frames` holds: whole buckets only, since a bucket is
-/// written once the eight entries below it are all present.
-fn written(frames: &Range<u64>, level: u32) -> Range<u64> {
-    let span = bucket_frames(level);
-    frames.start.div_ceil(span)..frames.end / span
-}
-
-/// The runs that draw frames `window` of a field over `frames` at `level` once fetched: that
-/// level's whole buckets, and at either end the next finer level for the frames they leave out, as
-/// [`Samples::cover`] draws them.
-fn covering(frames: &Range<u64>, window: Range<u64>, level: u32, runs: &mut Vec<Run>) {
-    let window = window.start.max(frames.start)..window.end.min(frames.end);
+/// Covers the window with recorded runs, descending only through gaps in the selected level.
+fn covering(levels: &Levels, window: Range<u64>, level: u32, runs: &mut Vec<Run>) {
     if window.is_empty() {
         return;
     }
-    if level == 0 {
-        runs.push(Run { level: 0, entries: window });
-        return;
+    let width = bucket_frames(level);
+    let mut next = window.start;
+    for entries in levels.within(level, window.start / width..window.end.div_ceil(width)) {
+        let start = entries.start * width;
+        if level > 0 && next < start {
+            covering(levels, next..start, level - 1, runs);
+        }
+        next = entries.end * width;
+        runs.push(Run { level, entries });
     }
-    let (held, span) = (written(frames, level), bucket_frames(level));
-    let entries = (window.start / span).max(held.start)..window.end.div_ceil(span).min(held.end);
-    if entries.is_empty() {
-        covering(frames, window, level - 1, runs);
-        return;
+    if level > 0 && next < window.end {
+        covering(levels, next..window.end, level - 1, runs);
     }
-    covering(frames, window.start..entries.start * span, level - 1, runs);
-    runs.push(Run { level, entries: entries.clone() });
-    covering(frames, entries.end * span..window.end, level - 1, runs);
 }
 
 /// Locates a field's spans: the spans' URL template and the field's place among the files. Each
@@ -634,24 +646,26 @@ mod tests {
     #[test]
     fn a_lagged_read_of_the_latest_seeks_from_the_fields_last_coordinate() {
         let name = Name::from("d");
-        let mut listed =
-            Listed { table: "t".into(), field: "v".into(), chunk: 8, levels: 0, frames: 0..24, index: None };
+        let listed = Listed {
+            table: "t".into(),
+            field: "v".into(),
+            chunk: 8,
+            levels: Levels::full(&(0..24), 0),
+            frames: 0..24,
+            index: Arc::new(FieldIndex {
+                domain: None,
+                stride: 1,
+                anchors: [0, 8, 16].map(|f| crate::data::Anchor(f, f as f64)).to_vec(),
+                last: Some(23.),
+            }),
+        };
+
         let reading = Reading {
             at: f64::INFINITY,
             lags: vec![(name.clone(), listed.table.clone(), listed.field.clone(), 20_f64.to_bits())],
             ..Reading::default()
         };
-        let samples = FieldReads { sample: true, ..FieldReads::default() };
-        let cold = Seeks::of(&reading, None, &name, &listed, None);
-        assert_eq!(listed.wanted(None, samples, &reading, &cold.all), [Span { level: 0, index: 2 }]);
-        let mut tail = Samples::default();
-        tail.insert(&Run { level: 0, entries: 23..24 }, &[23.], &[0.], 1).unwrap();
-        let warm = Seeks::of(&reading, None, &name, &listed, Some(&tail));
-        assert_eq!(warm.at, [3.]);
-        assert!(warm.all.contains(&f64::INFINITY));
-        listed.index =
-            Some(Arc::new(FieldIndex { domain: None, stride: 1, anchors: vec![0., 8., 16.], last: Some(23.) }));
-        let indexed = Seeks::of(&reading, None, &name, &listed, None);
+        let indexed = Seeks::of(&reading, None, &name, &listed);
         assert_eq!(indexed.all, [3.]);
     }
 
@@ -659,8 +673,25 @@ mod tests {
     fn a_table_only_base_draws_high_level_manifest_spans_and_releases_empty_ones() {
         let end = bucket_frames(12);
         let base = Patch::new().set(crate::Table::new("t", crate::Ids::count(1))).to_bytes();
-        let bucket = Patch::new().frames("t", "v", 12, 0, [10., 20.], [1., 7.]).to_bytes();
-        let listed = Listed { table: "t".into(), field: "v".into(), chunk: 8, levels: 12, frames: 0..end, index: None };
+        let mut samples = Samples::default();
+        let run = Run { level: 12, entries: 0..1 };
+        samples
+            .insert(&run, &[10., 20.], &[1., 7.], 1, &[crate::BucketInfo { signature: [1; 32], mixed: vec![] }])
+            .unwrap();
+        let bucket = samples.span_bytes("t", "v", 1, &[run]);
+        let listed = Listed {
+            table: "t".into(),
+            field: "v".into(),
+            chunk: 8,
+            levels: Levels::full(&(0..end), 12),
+            frames: 0..end,
+            index: Arc::new(FieldIndex {
+                domain: Some([1., 7.]),
+                stride: 1,
+                anchors: vec![crate::data::Anchor(0, 10.)],
+                last: Some(20.),
+            }),
+        };
         for bytes in [bucket, Vec::new()] {
             let empty = bytes.is_empty();
             let fetch: crate::tiles::Fetch = Arc::new({
@@ -676,12 +707,21 @@ mod tests {
             let counters = crate::gpu::work::Counters::default();
             let errors = Arc::default();
             let jobs = Jobs::new(None, std::task::Waker::noop(), &counters, &errors).fetching(Some(&fetch));
-            let manifest =
-                Manifest { data: "base.latk".into(), url: "{level}/{index}.latk".into(), fields: vec![listed.clone()] };
+            let manifest = Manifest {
+                schema: crate::data::FrameSchema::Current,
+                data: "base.latk".into(),
+                url: "{level}/{index}.latk".into(),
+                fields: vec![listed.clone()],
+            };
             let mut fetched = Fetched::open("frames.json", manifest, &jobs);
             let mut drawing = Drawing::new(&fetched);
             let mut data = Snapshot::new("d");
-            let reading = Reading { columns: 1, most: 1, ..Reading::default() };
+            let reading = Reading {
+                columns: 1,
+                most: 1,
+                fields: vec![("d".into(), listed.table.clone(), listed.field.clone(), FieldReads::TRACE)],
+                ..Reading::default()
+            };
             for _ in 0..3 {
                 let updated = drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
                 assert!(updated.failure.is_none());
@@ -748,7 +788,16 @@ mod tests {
     fn a_trace_fetches_the_one_level_it_draws_from() {
         let traced = |most: u64, level: u8| {
             let reading = Reading { columns: 1000, most, ..Reading::default() };
-            let all = wanted(&(0..100_000), None, FieldReads::TRACE, &reading, &[], 64, 5, None);
+            let all = wanted(
+                &(0..100_000),
+                None,
+                FieldReads::TRACE,
+                &reading,
+                &[],
+                64,
+                &Levels::full(&(0..100_000), 5),
+                &FieldIndex::empty(),
+            );
             all.into_iter().filter(|span| span.level == level).count()
         };
         // 100,000 frames over 1,000 columns draw from level 2, whose 1,562 whole buckets of 64
@@ -760,18 +809,12 @@ mod tests {
     }
 
     #[test]
-    fn an_xy_trace_fetches_raw_evidence_through_the_playhead() {
-        let index = FieldIndex { domain: None, anchors: vec![0., 8., 16., 24.], stride: 1, last: Some(31.) };
-        let raw = |at| {
-            let reading = Reading { until: Some(at), columns: u32::MAX, most: 1, ..Reading::default() };
-            let spans = wanted(&(0..32), None, FieldReads::TRACE, &reading, &[], 8, 1, Some(&index));
-            let mut raw: Vec<_> = spans.into_iter().filter(|s| s.level == 0).map(|s| s.index).collect();
-            raw.sort_unstable();
-            raw
-        };
-        assert_eq!(raw(-1.), Vec::<u64>::new());
-        assert_eq!(raw(7.), [0, 1]);
-        assert_eq!(raw(f64::INFINITY), [0, 1, 2, 3]);
+    fn a_sparse_xy_trace_requests_only_occupied_spans_across_large_gaps() {
+        let far = 1 << 42;
+        let levels = Levels::of(&[Run { level: 0, entries: 1..2 }, Run { level: 0, entries: far..far + 1 }], 0);
+        let reading = Reading { columns: 64, most: 1024, until: Some(f64::INFINITY), ..Reading::default() };
+        let spans = wanted(&(0..far + 1), None, FieldReads::TRACE, &reading, &[], 8, &levels, &FieldIndex::empty());
+        assert_eq!(spans, [Span { level: 0, index: 0 }, Span { level: 0, index: far / 8 }]);
     }
 
     #[test]
@@ -779,11 +822,12 @@ mod tests {
         // Five whole buckets of 512 frames, and three frames past them that only finer levels hold.
         let frames = 0..512 * 5 + 3;
         let reading = Reading { columns: 4, most: u64::MAX, ..Reading::default() };
-        let wanted = wanted(&frames, None, FieldReads::TRACE, &reading, &[], 8, 3, None);
+        let levels = Levels::full(&frames, 3);
+        let wanted = wanted(&frames, None, FieldReads::TRACE, &reading, &[], 8, &levels, &FieldIndex::empty());
         for frame in frames.clone() {
             let fetched = wanted.iter().any(|span| {
                 let entry = frame / bucket_frames(u32::from(span.level));
-                written(&frames, u32::from(span.level)).contains(&entry) && entry / 8 == span.index
+                levels.within(u32::from(span.level), entry..entry + 1).next().is_some() && entry / 8 == span.index
             });
             assert!(fetched, "frame {frame} is fetched: {wanted:?}");
         }

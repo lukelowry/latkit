@@ -19,6 +19,7 @@ latkit = { version = "0.18.0", path = "crates/latkit", default-features = false 
 thiserror = "2"
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 rustc-hash = "2"
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 
 # One raster design: native graphics backends and browser WebGL2. Each crate adds the backends and
 # shader languages it needs.
@@ -94,22 +95,45 @@ opt-level = 2
 panic = "abort"
 strip = true
 
-# Keep the shared core compact in both modules. Dependencies retain the profile's speed setting.
+# Keep the browser core optimized for rendering and ingestion.
 [profile.wasm.package.latkit]
 opt-level = "s"
 
 # The browser and worker entry points marshal data between JavaScript and the shared core.
 [profile.wasm.package.latkit-js]
-opt-level = "s"
+opt-level = "z"
 
 [profile.wasm.package.latkit-jobs]
 opt-level = "z"
 
-# Keep manifest parsing and compression compact in the browser distribution.
+# Keep timestamp signatures, manifest parsing, and compression compact in both modules.
+[profile.wasm.package.blake3]
+opt-level = "z"
+
 [profile.wasm.package.serde_json]
 opt-level = "z"
 
+# Size the image and compression codecs independently of the rendering and ingestion loops.
+[profile.wasm.package.image-webp]
+opt-level = "s"
+
+[profile.wasm.package.png]
+opt-level = "s"
+
+[profile.wasm.package.flate2]
+opt-level = "s"
+
+[profile.wasm.package.fdeflate]
+opt-level = "s"
+
 [profile.wasm.package.miniz_oxide]
+opt-level = "z"
+
+# The separately loaded archive worker has its own download budget.
+[profile.wasm-jobs]
+inherits = "wasm"
+
+[profile.wasm-jobs.package.latkit]
 opt-level = "z"
 
 [profile.wasm-dev]

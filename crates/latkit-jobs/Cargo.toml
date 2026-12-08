@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# The bindings' build of latkit, so the two modules compile it once.
+# Match the browser bindings so development builds can share the compiled core.
 latkit = { workspace = true, features = ["gpu", "web"] }
 wasm-bindgen.workspace = true
 js-sys.workspace = true

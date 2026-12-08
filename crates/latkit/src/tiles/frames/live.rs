@@ -53,7 +53,7 @@ impl Drawing {
             let (selected, joined) = self.selection(file, listed, data);
             updated.changed |= joined;
             let reads = reading.reads(name, &listed.table, &listed.field);
-            if reads == FieldReads::default() && listed.index.is_some() {
+            if reads == FieldReads::default() {
                 fetched.fields[file].release(set);
                 selected.clear();
                 updated.changed |= keep_bounds(data, listed);
@@ -62,18 +62,15 @@ impl Drawing {
             let current = sampled(&head, listed).expect("declared");
             let rows = data.table(&listed.table).expect("declared").len();
             let tiling = &mut fetched.fields[file];
-            if !joined && same_window && reads == FieldReads::TRACE {
+            if reading.until.is_none() && !joined && same_window && reads == FieldReads::TRACE {
                 let before = sampled(data, listed).expect("declared");
                 if before.end() == listed.frames.end {
                     continue;
                 }
                 let bounds = before.at(0).zip(recording.last_at(i));
-                if reading
-                    .until
-                    .is_none_or(|until| until == f64::INFINITY || bounds.is_some_and(|(_, last)| last <= until))
-                    && reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
+                if reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
                     && detail(listed.frames.end, reading.columns, reading.most) == 0
-                    && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels)
+                    && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels.top())
                 {
                     replace_samples(data, listed, next);
                     updated.changed = true;
@@ -84,8 +81,8 @@ impl Drawing {
             let mut last_drawn = None;
             for _ in 0..=MAX_REFINEMENTS {
                 let before = sampled(data, listed).expect("declared").clone();
-                let seeks = Seeks::of(reading, shown, name, listed, Some(&before));
-                let keys = listed.wanted(Some(&before), reads, reading, &seeks.all);
+                let seeks = Seeks::of(reading, shown, name, listed);
+                let keys = listed.wanted(name, Some(&before), reads, reading, &seeks.all);
                 if last_wanted.as_ref() == Some(&keys) {
                     break;
                 }
@@ -379,11 +376,11 @@ mod tests {
         let base = Data::new("d");
         base.apply(Table::new("t", Ids::count(1))).unwrap();
         // Room for every entry, then for about half of them.
-        for (limit, kept) in [(1 << 16, true), (1248, false)] {
+        for (limit, kept) in [(1 << 16, true), (4300, false)] {
             let mut recording = Recording::new(base.snapshot(), Some(8), limit).unwrap();
             let tiles = Tiles::live("d", "live.json", (*recording).clone(), "{field}/{level}/{index}".into());
-            // Sixteen publications land before the set draws a frame.
-            for seq in 1..=16 {
+            // Thirty-two publications land before the set draws a frame.
+            for seq in 1..=32 {
                 let at: Vec<_> = ((seq - 1) * 8..seq * 8).map(|frame| frame as f64).collect();
                 let patch = Patch::new().append("t", &at, [("v", at.clone())]);
                 tiles.advance(&recording.append(seq, patch).unwrap()).unwrap();
@@ -401,7 +398,7 @@ mod tests {
             });
             let jobs = Jobs::new(None, Waker::noop(), &counters, &errors).fetching(Some(&fetch));
             let reading = Reading {
-                across: Some([0., 128.]),
+                across: Some([0., 256.]),
                 columns: 1000,
                 most: 1000,
                 fields: vec![("d".into(), "t".into(), "v".into(), FieldReads::TRACE)],
@@ -412,7 +409,7 @@ mod tests {
                 Drawing::new(&fetched).update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
             assert_eq!(updated.standing_in, !kept, "only released spans are fetched");
             assert_eq!(data.get("t", 0_u64, "v", 0.0), kept.then_some(crate::Value::Number(0.0)));
-            assert_eq!(data.get("t", 0_u64, "v", 127.0), Some(crate::Value::Number(127.0)));
+            assert_eq!(data.get("t", 0_u64, "v", 255.0), Some(crate::Value::Number(255.0)));
         }
     }
 }

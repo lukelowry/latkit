@@ -547,6 +547,7 @@ impl View {
         let projected = self.projected();
         let earth = matches!(self.scene.space, crate::Space::Earth(_));
         let sight = derive::sight::Sight { projected: &projected, size: self.size, earth };
+        self.trace_tiles_changed = false;
         let reading = self.reading();
         let asked = crate::tiles::Asked { sight: earth.then_some(&sight), reading: &reading };
         let (waker, counters) = (self.waker.clone(), self.gpu.0.counters.clone());
@@ -718,7 +719,7 @@ impl View {
             Frames::Across(across) => Some(across),
             Frames::All | Frames::Until(..) => None,
         };
-        let (mut fields, mut lags) = (Vec::new(), Vec::new());
+        let (mut fields, mut lags, mut requests) = (Vec::new(), Vec::new(), Vec::new());
         let incoming = self.incoming.iter().flat_map(|incoming| self.incoming_marks(incoming));
         for shown in self.marks.iter().chain(incoming) {
             let style = shown.mark.style();
@@ -732,24 +733,19 @@ impl View {
                 }
                 continue;
             };
-            for (i, column) in compiled.program.columns.iter().enumerate().filter(|(_, c)| !c.derived) {
+            for column in compiled.program.columns.iter().filter(|c| !c.derived) {
                 let (data, table) = column.from.clone().unwrap_or_else(|| (style.data.clone(), style.table.clone()));
-                let reads = crate::tiles::FieldReads {
-                    trace: column.trace,
-                    sample: !column.trace,
-                    history: compiled
-                        .program
-                        .extents
-                        .iter()
-                        .any(|domain| !domain.drawn && !domain.coordinates && domain.column as usize == i),
-                };
+                let reads = crate::tiles::FieldReads { trace: column.trace, sample: !column.trace };
                 if column.sampled && !column.trace {
                     lags.push((data.clone(), table.clone(), column.name.clone(), column.lag));
+                }
+                if reads.trace && until.is_some() && !shown.quiet.requests.is_empty() {
+                    requests.push((data.clone(), table.clone(), column.name.clone(), shown.quiet.requests.clone()));
                 }
                 fields.push((data, table, column.name.clone(), reads));
             }
         }
-        let mut reading = crate::tiles::Reading { across, until, columns, most, at: self.at, fields, lags };
+        let mut reading = crate::tiles::Reading { across, until, columns, most, at: self.at, fields, lags, requests };
         reading.group_fields();
         reading
     }
@@ -778,7 +774,17 @@ impl View {
             let steps = compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER);
             let frames = match &window.frames {
                 Frames::Until(until, _) => {
+                    shown.quiet.tiled =
+                        self.derived.tiles.owns(&style.data)
+                            || compiled.program.columns.iter().any(|c| {
+                                c.trace && c.from.as_ref().is_some_and(|(data, _)| self.derived.tiles.owns(data))
+                            });
+                    let prior = shown.quiet.requests.clone();
                     let quiet = quiet_runs(&mut shown.quiet, &shown.mark, source.table, *until, pixel, window.most);
+                    if !std::sync::Arc::ptr_eq(&prior, &shown.quiet.requests) {
+                        self.trace_tiles_changed = true;
+                        self.signal.ask();
+                    }
                     Frames::Until(*until, quiet)
                 }
                 frames => frames.clone(),

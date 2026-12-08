@@ -29,14 +29,17 @@ pub use bytes::read_table;
 pub use describe::{Description, Envelope, EnvelopeRequest, FieldDescription, TableDescription};
 #[cfg(feature = "gpu")]
 pub(crate) use forms::LocalTable;
+#[cfg(test)]
+pub(crate) use frames::Anchor;
 pub use ids::Ids;
 pub use json::{Patches, Reading};
 pub use live::{Appended, Archive, Recording, RecordingHead};
 pub use name::{Id, Name, Row, Rows};
 #[cfg(feature = "gpu")]
 pub(crate) use name::{Keyed, Named};
-pub use patch::Patch;
+pub use patch::{FrameRun, Patch};
 pub use query::{Order, Query, QueryResult};
+pub use samples::BucketInfo;
 pub use snapshot::Snapshot;
 pub use source::Data;
 #[cfg(feature = "gpu")]
@@ -55,15 +58,15 @@ pub(crate) use {
 pub(crate) use {
     bytes::{read_values, values_bytes},
     column::{Column, PAGE_ROWS, Page, Runs},
-    frames::{FieldIndex, Listed, Manifest},
+    frames::{FieldIndex, FrameSchema, Levels, Listed, Manifest},
     geometry::GeometryBuilder,
     ids::RowIds,
     json::{geojson, geojson_name, read_own},
     name::{PageId, Version},
     patch::Op,
     samples::{
-        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, RawAxis, RowMix, Run, SpanCoverage, bucket_frames,
-        detail, join, sides, widen,
+        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, SpanCoverage, TraceAxis, bucket_frames, detail,
+        join, sides, widen,
     },
     table::{Inverse, UNWIRED},
 };

@@ -677,10 +677,9 @@ window need, and views on one GPU share them. The first bytes at `url` decide th
   field fetches the detail its plot window shows. Other marks fetch the frames around the view's
   `at`, and show the frames they showed until those arrive. While a span loads, the coarser
   span that contains it shows. The manifest is
-  `{ data, url, frames: [{ table, field, chunk, levels, frames: [first, end] }] }`. `data` is the
+  `{ schema: "latkit.frames.1", data, url, frames: [{ table, field, chunk, levels, frames: [first, end], index }] }`. `levels[k]` lists the occupied half-open entry ranges at that level. `data` is the
   dataset without the listed fields' entries: at least the axis and the tables' rows, such as
-  `new Patch().axis('time', 's').replace('Bus', ids)`. Each span at `url` is a
-  [`Patch.frames()`](#patch-frames) patch of the field's `chunk` entries of one level. `url` names `{level}`
+  `new Patch().axis('time', 's').replace('Bus', ids)`. Each span at `url` holds up to `chunk` entries of one level in the binary field-span format. `url` names `{level}`
   and `{index}`, and `{field}`, the field's index in `frames`, when several fields are listed. A
   span holds every row of its table, so choose `chunk` to keep a span near 1 MiB, and give a plot
   of a few rows of a large table its own manifest of those rows. [`Tiles.live()`](#tiles-live) draws a
@@ -956,8 +955,7 @@ const patch = new Patch('grid')
 
 {#patch-frames .member}
 **`frames`**`(table: string, field: string, run:` [`Run`](#run)`): this` [¶](#patch-frames){.headerlink}
-: Stores a run of entries of sampled field `field` in `table`, at one level of detail. This is
-  what a time tile from `latkit tile` holds. At level 0 each entry is a frame. At level `k` each
+: Stores a run of entries of sampled field `field` in `table`, at one level of detail. At level 0 each entry is a frame. At level `k` each
   entry is a bucket of `8^k` frames. A run that covers a level's last entry replaces the entries
   it covers, such as the last bucket while it fills. Entries past the field's last frame extend it.
 
@@ -1029,27 +1027,12 @@ or `Float64Array` of numbers. In a reference, `null` or NaN names no row.
 ### `Run`
 
 {.signature}
-`interface Run`
+`type Run = { first: number; at: Float64Array | readonly number[]; values: Float32Array | readonly number[] } & ({ kind: 'frames' } | { kind: 'buckets'; level: number; buckets: readonly { signature: Uint8Array; mixed: BigUint64Array }[] })`
 
-A run of entries of a sampled field at one level of detail, for [`Patch.frames()`](#patch-frames).
-
-{#run-level .member}
-**`level`**`?: number` [¶](#run-level){.headerlink}
-: The level of detail, from 0 to 21. Defaults to 0.
-
-{#run-first .member}
-**`first`**`: number` [¶](#run-first){.headerlink}
-: The index of the first entry, a safe nonnegative integer.
-
-{#run-at .member}
-**`at`**`: Float64Array | readonly number[]` [¶](#run-at){.headerlink}
-: Each frame's coordinate. At a bucket level, the coordinates of each bucket's first and last
-  frames.
-
-{#run-values .member}
-**`values`**`: Float32Array | readonly number[]` [¶](#run-values){.headerlink}
-: One value per row for each entry, entry by entry. At a bucket level, the per-row minimums of
-  every bucket, then the per-row maximums of every bucket. NaN marks a missing value.
+A run for [`Patch.frames()`](#patch-frames). `first` is its absolute entry index. Frames carry one timestamp
+and one value per row. Buckets carry first and last times, then all per-row minima followed by
+all maxima. Each bucket has a 32-byte time signature and a bitmap of interrupted rows, with
+trailing zero words omitted. NaN represents a missing value.
 
 (values)=
 

@@ -4,7 +4,7 @@
 //! already in the store. The writer, the ingest worker, and every view count entries from the
 //! field's first frame, so each holds the same entries under the same numbers.
 //!
-//! A batch travels as `LR04`, its number, and one section for each field it carries: the field's
+//! A batch travels as `LR05`, its number, and one section for each field it carries: the field's
 //! file, the byte length of the rest, and the field's entries. A section holds either the entries
 //! of every level since the batch before, or with [`HEAD`] set in its file, the field's head: its
 //! table, name, span size, last coordinate, and index, and every entry not yet archived. A reader
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use super::column::PAGE_ROWS;
 use super::frames::{FieldIndex, Listed, Manifest, chunks};
 use super::patch::{Op, Patch};
-use super::samples::{LEVELS, Run, Samples, bucket_frames, sides};
+use super::samples::{LEVELS, Run, Samples, bucket_frames};
 use super::{Field, Name, Snapshot};
 use crate::wire::{In, Out};
 use crate::{Error, Result};
@@ -49,17 +49,14 @@ struct Bootstrap {
     archived: Vec<Vec<String>>,
     #[serde(deserialize_with = "super::frames::coordinates::last_per_field")]
     last: Vec<Option<f64>>,
-    indexes: Vec<Option<Arc<FieldIndex>>>,
+    indexes: Vec<Arc<FieldIndex>>,
     #[serde(rename = "final")]
     finished: bool,
 }
 
 /// `s`, an unsigned 64-bit count written in decimal without leading zeros.
 fn counter(s: &str) -> Result<u64> {
-    s.parse::<u64>()
-        .ok()
-        .filter(|n| n.to_string() == s)
-        .ok_or_else(|| Error::invalid("expected an unsigned decimal counter"))
+    crate::wire::decimal(s).ok_or_else(|| Error::invalid("expected an unsigned decimal counter"))
 }
 
 /// Each count of `rows` (see [`counter`]).
@@ -109,7 +106,7 @@ struct Recorded {
     file: u32,
     /// Entries per span.
     chunk: u32,
-    index: Option<Arc<FieldIndex>>,
+    index: Arc<FieldIndex>,
     /// The coordinate of its last frame, kept after its entries are archived.
     last: Option<f64>,
     /// The end of the entries archived at each level, from level 0.
@@ -139,18 +136,19 @@ pub struct RecordingHead {
 
 /// The bytes of one entry of every level for `rows` rows: what each entry of a span reserves.
 fn entry_bytes(rows: usize) -> u64 {
-    (rows as u64 * 4 + 8).saturating_mul(1 + 2 * u64::from(LEVELS))
+    (0..=LEVELS).map(|level| level_bytes(rows, level)).sum()
 }
 
-/// The bytes of a field's entries from `first`, per level, up to frame `end`, for `rows` rows.
+fn level_bytes(rows: usize, level: u32) -> u64 {
+    let side = rows as u64 * 4 + 8 + rows.div_ceil(PAGE_ROWS) as u64 * 8;
+    if level == 0 { side } else { 2 * side + 36 + rows.div_ceil(64) as u64 * 8 }
+}
+
+/// Upper bound including serialized extents, time signatures, and all interrupted rows.
 fn pending(rows: usize, first: &[u64; STORED], end: u64) -> u64 {
-    let width = rows as u64 * 4 + 8;
     (0..=LEVELS)
-        .map(|l| {
-            (end / bucket_frames(l))
-                .saturating_sub(first[l as usize])
-                .saturating_mul(width)
-                .saturating_mul(sides(l) as u64)
+        .map(|level| {
+            (end / bucket_frames(level)).saturating_sub(first[level as usize]).saturating_mul(level_bytes(rows, level))
         })
         .fold(0, u64::saturating_add)
 }
@@ -229,7 +227,7 @@ impl Appended<'_> {
     /// the batch's number, including one in which none of its fields gained frames.
     pub fn encode_fields(&self, selection: Option<&[u32]>, heads: &[u32]) -> Vec<u8> {
         let mut out = Out::default();
-        out.bytes(b"LR04");
+        out.bytes(b"LR05");
         out.u64(self.head.seq);
         for (i, (field, &since)) in self.head.fields.iter().zip(&self.since).enumerate() {
             let named = |files: &[u32]| files.binary_search(&field.file).is_ok();
@@ -516,7 +514,7 @@ impl RecordingHead {
     pub fn install(&mut self, expected: u64, bytes: &[u8], published: Option<(&[Vec<u64>], bool)>) -> Result<bool> {
         let invalid = || Error::invalid("invalid recording worker response");
         let mut input = In::new(bytes);
-        if input.bytes(4) != Some(b"LR04") {
+        if input.bytes(4) != Some(b"LR05") {
             return Err(invalid());
         }
         let seq = input.u64().ok_or_else(invalid)?;
@@ -611,10 +609,7 @@ impl RecordingHead {
             let (table, field) = (Name::from(body.str()?), Name::from(body.str()?));
             let chunk = body.u32()?;
             let last = Some(body.f64()?).filter(|t| !t.is_nan());
-            let index = match body.str()? {
-                "" => None,
-                json => Some(Arc::new(serde_json::from_str::<FieldIndex>(json).ok()?)),
-            };
+            let index = Arc::new(serde_json::from_str::<FieldIndex>(body.str()?).ok()?);
             let end = body.u64()?;
             let mut archived = [0; STORED];
             for start in &mut archived {
@@ -626,7 +621,8 @@ impl RecordingHead {
                 || held.is_some_and(|i| (&self.fields[i].table, &self.fields[i].field) != (&table, &field))
                 || (end == 0) != last.is_none()
                 || last.is_some_and(|t| !t.is_finite())
-                || index.as_ref().is_some_and(|index| index.last != last || !index.valid(&(0..end), chunk))
+                || index.last != last
+                || !index.valid(&(0..end), chunk)
                 || archived.iter().enumerate().any(|(level, &start)| start > end / bucket_frames(level as u32))
             {
                 return None;
@@ -635,19 +631,14 @@ impl RecordingHead {
             let head = Recorded { table, field, file, chunk, index, last, archived, kept: archived };
             (Some(head), rows, archived, end, None)
         };
-        let width = rows.checked_mul(4)?.checked_add(rows.div_ceil(PAGE_ROWS).checked_mul(8)?)?;
         let entries = body.rest();
-        // Each level's coordinates never go back, and new frames follow the last one held.
         for (level, &start) in starts.iter().enumerate() {
             let level = level as u32;
-            let count = usize::try_from(end / bucket_frames(level) - start).ok()?.checked_mul(sides(level))?;
-            for _ in 0..count {
-                prior = Some(body.f64().filter(|t| t.is_finite() && prior.is_none_or(|p| *t >= p))?);
-            }
-            if level == 0 && count > 0 && head.as_ref().is_some_and(|field| field.last != prior) {
+            let run = Run { level, entries: start..end / bucket_frames(level) };
+            run.check_payload(rows, &mut body, &mut prior)?;
+            if level == 0 && !run.entries.is_empty() && head.as_ref().is_some_and(|field| field.last != prior) {
                 return None;
             }
-            body.bytes(count.checked_mul(width)?)?;
             prior = None;
         }
         body.is_empty().then_some(Section { file, end, head, held, rows, entries })
@@ -664,19 +655,19 @@ impl RecordingHead {
             out.u64(first);
             out.u64(samples.end());
             out.0.reserve(pending(self.rows(field), &[0; STORED], samples.end() - first) as usize);
-            samples.write_from(|level| first / bucket_frames(level), out);
+            samples.write_from(self.rows(field), |level| first / bucket_frames(level), out);
         } else {
-            let index = field.index.as_ref().map(|index| serde_json::to_string(index).expect("an index"));
+            let index = serde_json::to_string(&field.index).expect("an index");
             out.str(&field.table);
             out.str(&field.field);
             out.u32(field.chunk);
             out.f64(field.last.unwrap_or(f64::NAN));
-            out.str(index.as_deref().unwrap_or(""));
+            out.str(&index);
             out.u64(samples.end());
             for start in field.archived {
                 out.u64(start);
             }
-            samples.write_from(|level| field.archived[level as usize], out);
+            samples.write_from(self.rows(field), |level| field.archived[level as usize], out);
         }
         let bytes = (out.0.len() - length - 8) as u64;
         out.0[length..length + 8].copy_from_slice(&bytes.to_le_bytes());
@@ -702,11 +693,9 @@ impl RecordingHead {
         self.head.table(&field.table).expect("declared").len()
     }
 
-    fn index_suffix(index: &mut Option<Arc<FieldIndex>>, samples: &Samples, first: u64, chunk: u32) {
-        if first != samples.end()
-            && index.as_mut().is_some_and(|i| Arc::make_mut(i).extend(samples, first, chunk).is_none())
-        {
-            *index = None;
+    fn index_suffix(index: &mut Arc<FieldIndex>, samples: &Samples, first: u64, chunk: u32) {
+        if first != samples.end() {
+            Arc::make_mut(index).extend(samples, first, chunk);
         }
     }
 
@@ -727,7 +716,7 @@ impl RecordingHead {
         if rows.field_named(field).is_some_and(|f| !matches!(f, Field::Sampled(..))) {
             return Err(Error::invalid("not a sampled field").at(field).at(table));
         }
-        let frame = rows.len() as u64 * 4 + 8;
+        let frame = level_bytes(rows.len(), 0);
         let room = self.limit.saturating_sub(reserved) / entry_bytes(rows.len());
         let chunk = self.chunk.map_or((SPAN_BYTES / frame).clamp(8, 256).min(room) / 8 * 8, u64::from);
         if chunk < 8 || chunk > room {
@@ -741,7 +730,7 @@ impl RecordingHead {
             field: field.clone(),
             file: file as u32,
             chunk,
-            index: FieldIndex::build(samples, chunk).map(Arc::new),
+            index: Arc::new(FieldIndex::build(samples, chunk)),
             last: samples.end().checked_sub(1).and_then(|f| samples.at(f)),
             archived: [0; STORED],
             kept: [0; STORED],
@@ -780,7 +769,7 @@ impl RecordingHead {
         }
         field.kept = field.archived;
         field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
-        field.index = FieldIndex::joined(&samples, field.chunk).map(Arc::new);
+        field.index = Arc::new(FieldIndex::build(&samples, field.chunk));
         Self::whole(field, &samples, field.last)?;
         data.sampled(&field.table, &field.field, |s| {
             *s = samples;
@@ -792,9 +781,7 @@ impl RecordingHead {
     /// Checks that `samples` hold what a head should of `field`, whose last frame is at `last`:
     /// every frame from the first, and the entries of every level not yet archived.
     fn whole(field: &Recorded, samples: &Samples, last: Option<f64>) -> Result<()> {
-        if (field.index.as_ref())
-            .is_some_and(|index| index.last != last || !index.valid(&(0..samples.end()), field.chunk))
-        {
+        if field.index.last != last || !field.index.valid(&(0..samples.end()), field.chunk) {
             return Err(Error::invalid("invalid checkpoint field index"));
         }
         if samples.start() != 0
@@ -876,7 +863,7 @@ impl Recording {
                         batch.ends[i] = end.ok_or_else(|| Error::invalid("too many frames"))?;
                     }
                 }
-                Op::Frames { table, field, run, at, values } if run.level <= LEVELS => {
+                Op::Frames { table, field, run, at, values, .. } if run.level <= LEVELS => {
                     self.place(&mut batch, table, field, true)?;
                     let rows = self.head.head.table(table).expect("placed").len();
                     if run.sizes(rows) != Some((at.len(), values.len())) {
@@ -955,7 +942,7 @@ impl RecordingHead {
             fields: Vec<Declared>,
             archived: Vec<Vec<String>>,
             last: Vec<Option<f64>>,
-            indexes: Vec<&'a Option<Arc<FieldIndex>>>,
+            indexes: Vec<&'a Arc<FieldIndex>>,
             #[serde(rename = "final")]
             finished: bool,
         }
@@ -1023,9 +1010,8 @@ impl Archive {
     pub fn next_bytes(&mut self) -> usize {
         let Some(run) = self.next_run() else { return 0 };
         let field = &self.head.fields[self.field];
-        let (axis, values) = run.sizes(self.head.rows(field)).expect("recording fits in memory");
-        // The LATK framing and one frames operation, including the three string lengths.
-        64 + self.head.head.name().len() + field.table.len() + field.field.len() + axis * 8 + values * 4
+        let payload = (run.len() as u64).saturating_mul(level_bytes(self.head.rows(field), run.level));
+        (64 + field.table.len() + field.field.len()).saturating_add(usize::try_from(payload).unwrap_or(usize::MAX))
     }
 
     /// Skips empty levels and fields. The first nonempty run stays next until it is encoded.
@@ -1058,7 +1044,7 @@ impl Iterator for Archive {
         let index = run.entries.start / u64::from(field.chunk);
         self.start = Some(run.entries.end);
         let (samples, rows) = (self.head.samples(field), self.head.rows(field));
-        let bytes = super::frames::span_bytes(self.head.head.name(), &field.table, &field.field, samples, rows, [run]);
+        let bytes = samples.span_bytes(&field.table, &field.field, rows, &[run]);
         Some((format!("{}/{}/{index}.latk", field.file, self.level), bytes))
     }
 }
@@ -1205,6 +1191,7 @@ impl RecordingHead {
     /// The manifest [`manifest`](RecordingHead::manifest) writes.
     pub(crate) fn listing(&self, base: &str, template: &str) -> Manifest {
         Manifest {
+            schema: super::frames::FrameSchema::Current,
             data: base.into(),
             url: template.into(),
             fields: (self.fields.iter())
@@ -1215,7 +1202,10 @@ impl RecordingHead {
                         field: field.field.clone(),
                         chunk: field.chunk,
                         frames: 0..end,
-                        levels: (end.checked_ilog2().unwrap_or(0) / 3).min(LEVELS),
+                        levels: super::frames::Levels::full(
+                            &(0..end),
+                            (end.checked_ilog2().unwrap_or(0) / 3).min(LEVELS),
+                        ),
                         index: field.index.clone(),
                     }
                 })
@@ -1282,12 +1272,15 @@ mod tests {
             }
             worker.publish(seq, &ends, false).unwrap();
             renderer.publish(seq, &ends, false).unwrap();
-            if end == 70 {
+            if matches!(end, 7 | 70) {
                 let bytes = renderer.snapshot().to_bytes();
                 let mut metadata: serde_json::Value = serde_json::from_str(&renderer.frontier()).unwrap();
                 metadata["chunk"] = 8.into();
                 metadata["maxPendingBytes"] = (32 << 20).into();
                 worker = Recording::open(&bytes, &metadata.to_string()).unwrap();
+                if end == 7 {
+                    continue;
+                }
                 metadata["archived"] = serde_json::json!([vec!["0"; STORED]]);
                 assert!(
                     Recording::open(&bytes, &metadata.to_string()).is_err(),
@@ -1375,19 +1368,16 @@ mod tests {
     fn recording_frames_validate_rows_and_run_boundaries_before_advancing() {
         let mut writer = Recording::new(base(2), Some(8), 1 << 20).unwrap();
         let mut reader = (*writer).clone();
-        let first = Patch::new().frames("Bus", "v", 0, 0, [0., 2.], [1.; 4]);
+        let first = Patch::new().frames("Bus", "v", crate::FrameRun::raw(0, [0., 2.], [1.; 4]));
         reader.install(1, &writer.append(1, first).unwrap().encode(), None).unwrap();
         let before = writer.frontier();
         let snapshot = writer.snapshot().to_bytes();
-        let partial = Patch::new().frames("Bus", "v", 0, 2, [3.], [1.]);
-        let decreasing = Patch::new().frames("Bus", "v", 0, 2, [1., 3.], [1.; 4]);
-        let bucket = Patch::new().frames("Bus", "new", 0, 0, [10., 11., 12., 13.], [1.; 8]).frames(
+        let partial = Patch::new().frames("Bus", "v", crate::FrameRun::raw(2, [3.], [1.]));
+        let decreasing = Patch::new().frames("Bus", "v", crate::FrameRun::raw(2, [1., 3.], [1.; 4]));
+        let bucket = Patch::new().frames("Bus", "new", crate::FrameRun::raw(0, [10., 11., 12., 13.], [1.; 8])).frames(
             "Bus",
             "new",
-            0,
-            4,
-            [0., 1., 2., 3.],
-            [1.; 8],
+            crate::FrameRun::raw(4, [0., 1., 2., 3.], [1.; 8]),
         );
         for invalid in [partial, decreasing, bucket] {
             assert!(writer.append(2, invalid).is_err());
@@ -1395,13 +1385,10 @@ mod tests {
             assert_eq!(writer.snapshot().to_bytes(), snapshot);
         }
         // A retry may give the runs out of entry order, and adjacent coordinates may be equal.
-        let next = Patch::new().frames("Bus", "v", 0, 4, [4., 5., 6., 7.], [1.; 8]).frames(
+        let next = Patch::new().frames("Bus", "v", crate::FrameRun::raw(4, [4., 5., 6., 7.], [1.; 8])).frames(
             "Bus",
             "v",
-            0,
-            2,
-            [2., 3.],
-            [1.; 4],
+            crate::FrameRun::raw(2, [2., 3.], [1.; 4]),
         );
         reader.install(2, &writer.append(2, next).unwrap().encode(), None).unwrap();
         assert_eq!(reader.snapshot().to_bytes(), writer.snapshot().to_bytes());
@@ -1433,15 +1420,29 @@ mod tests {
         let ending = |held: &Recording, runs: &[Run]| {
             runs.iter().fold(Patch::new(), |patch, run| {
                 let (at, values) = held.samples(&held.fields[0]).read_all(run, rows as usize);
-                patch.frames("Bus", "v", run.level, run.entries.start, at, values)
+                {
+                    let input = if let Some(level) = std::num::NonZeroU32::new(run.level) {
+                        crate::FrameRun::Buckets {
+                            level,
+                            first: run.entries.start,
+                            at,
+                            values,
+                            buckets: held.samples(&held.fields[0]).bucket_infos(run),
+                        }
+                    } else {
+                        crate::FrameRun::raw(run.entries.start, at, values)
+                    };
+                    patch.frames("Bus", "v", input)
+                }
             })
         };
-        let index = |held: &RecordingHead| held.fields[0].index.clone().expect("an index");
-        let placed = |anchors: &[f64], last| FieldIndex {
-            domain: Some([0.0, 12.0]),
-            stride: 64,
-            anchors: anchors.to_vec(),
-            last: Some(last),
+        let index = |held: &RecordingHead| held.fields[0].index.clone();
+        let check_index = |index: &FieldIndex, end: u64| {
+            assert!(index.valid(&(0..end), CHUNK));
+            assert_eq!(index.domain, Some([0., 12.]));
+            assert_eq!(index.anchors[0].0, 0);
+            assert!(index.anchors.iter().all(|a| a.1 == a.0 as f64 / 4.));
+            assert_eq!(index.last, Some((end - 1) as f64 / 4.));
         };
         // One recording takes the field from its first frame, and archives its whole spans.
         let (mut whole, mut store) = (recording(), BTreeMap::new());
@@ -1462,7 +1463,7 @@ mod tests {
         reader.install(1, &batch, None).unwrap();
         let mut behind = archive(&mut late, 1, &mut written);
         // Its index places coordinates by the entries held, bounds every value, and goes on.
-        assert_eq!(*index(&late), placed(&[0.0, 128.0], 250.5));
+        check_index(&index(&late), 1003);
         // From there both take the same appends and write the same files, and frames given again
         // move it past the appends it did not take.
         let batches = [(2, 1003..1100, true), (3, 1100..1300, true), (4, 1300..2500, false), (5, 2500..2600, true)];
@@ -1486,15 +1487,15 @@ mod tests {
         assert_eq!(reader.snapshot().to_bytes(), whole.snapshot().to_bytes());
         assert_eq!((reader.archived(), reader.last()), (whole.archived(), whole.last()));
         for held in [&*late, &reader] {
-            assert_eq!(*index(held), placed(&[0.0, 128.0, 256.0, 384.0, 512.0, 640.0], 649.75));
+            check_index(&index(held), 2600);
         }
         assert_eq!(late.base_bytes(), whole.base_bytes());
-        let both = appended(2600..2601).frames("Bus", "v", 0, 2601, [650.25], [0.0; 3]);
+        let both = appended(2600..2601).frames("Bus", "v", crate::FrameRun::raw(2601, [650.25], [0.0; 3]));
         assert!(late.append(6, both).is_err(), "a batch gives a field appends or frames");
         // Frames alone join a short history: the buckets they make whole are derived.
         let (at, values) = frames(0..20);
         let (mut short, mut same) = (recording(), recording());
-        short.append(1, Patch::new().frames("Bus", "v", 0, 0, at, values)).unwrap();
+        short.append(1, Patch::new().frames("Bus", "v", crate::FrameRun::raw(0, at, values))).unwrap();
         same.append(1, appended(0..20)).unwrap();
         assert_eq!(short.snapshot().to_bytes(), same.snapshot().to_bytes());
         assert_eq!(short.frontier(), same.frontier());
@@ -1530,11 +1531,11 @@ mod tests {
         }
         assert_eq!(rec.samples(&rec.fields[0]).end(), 60_000);
         assert_eq!(rec.last(), [Some(599.99)]);
-        let index = rec.fields[0].index.as_ref().unwrap();
+        let index = rec.fields[0].index.as_ref();
         assert!(index.valid(&(0..60_000), CHUNK as u32));
         assert_eq!(index.stride, 8);
         for (i, &at) in index.anchors.iter().enumerate() {
-            assert_eq!(at, (i as u64 * index.stride * CHUNK) as f64 / 100.);
+            assert_eq!(at.1, (i as u64 * index.stride * CHUNK) as f64 / 100.);
         }
     }
 

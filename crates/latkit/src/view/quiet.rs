@@ -13,7 +13,7 @@ use std::{ops::Range, sync::Arc};
 
 use rustc_hash::FxHashMap;
 
-use crate::data::{FramePage, PAGE_ROWS, RowMix, Run, Samples, bucket_frames, join};
+use crate::data::{FramePage, PAGE_ROWS, Run, Samples, bucket_frames, join};
 
 /// The shared XY runs and the budget floor that chose them for both coordinates.
 #[derive(Clone, PartialEq, Debug)]
@@ -27,6 +27,9 @@ pub(crate) struct Plan {
 pub(crate) struct Quiet {
     buckets: FxHashMap<(u32, u64), Bucket>,
     last: Option<(PlanKey, Arc<[Run]>)>,
+    pub(super) tiled: bool,
+    pub(super) requests: Arc<[Run]>,
+    needed: Vec<Run>,
 }
 
 #[derive(PartialEq)]
@@ -34,6 +37,7 @@ struct PlanKey {
     history: [u64; 2],
     frames: Range<u64>,
     choice: Choice,
+    tiled: bool,
 }
 
 #[derive(Default)]
@@ -59,27 +63,42 @@ impl Quiet {
             history: fields.map(Samples::append_history),
             frames,
             choice: Choice { within: within.into(), floor },
+            tiled: self.tiled,
         };
         if let Some((old, runs)) = &self.last
             && *old == key
         {
             return runs.clone();
         }
-        let top =
-            if key.choice.within.is_some() { floor.max(fields[0].levels().min(fields[1].levels())) } else { floor };
+        self.needed.clear();
+        let top = if self.tiled || key.choice.within.is_some() {
+            floor.max(fields[0].levels().min(fields[1].levels()))
+        } else {
+            floor
+        };
         let span = bucket_frames(top);
         let mut runs = Vec::new();
         let mut start = key.frames.start;
         if let Some((old, prior)) = &self.last {
             if old.history != key.history {
                 self.buckets.clear();
-            } else if old.frames.start == start && old.frames.end <= key.frames.end && old.choice == key.choice {
+            } else if old.tiled == key.tiled
+                && old.frames.start == start
+                && old.frames.end <= key.frames.end
+                && old.choice == key.choice
+            {
                 start = old.frames.end.max(start);
                 // A newly completed ancestor can replace a suffix of the previous plan.
                 for level in 1..=top {
                     let width = bucket_frames(level);
                     if old.frames.end / width < key.frames.end / width {
                         start = start.min(old.frames.end / width * width).max(key.frames.start);
+                    }
+                }
+                if self.tiled {
+                    for r in self.requests.iter().filter(|r| r.frames().start < start) {
+                        let end = r.entries.end.min(start.div_ceil(bucket_frames(r.level)));
+                        self.needed.push(Run { level: r.level, entries: r.entries.start..end });
                     }
                 }
                 for r in prior.iter().take_while(|r| r.frames().start < start) {
@@ -90,14 +109,42 @@ impl Quiet {
                 }
             }
         }
-        let [x, y] = fields.map(Samples::raw_axis);
-        for raw in x.shared_frames(&y, start..key.frames.end) {
-            if top == 0 {
-                join(&mut runs, raw);
-                continue;
+        let window = start..key.frames.end;
+        if self.tiled && fields[0].levels().min(fields[1].levels()) == 0 && fields[0].levels() != fields[1].levels() {
+            // The raw-only coordinate determines which matching entries the other field needs.
+            let raw = if fields[0].levels() == 0 { fields[0] } else { fields[1] };
+            for (_, entries) in raw.axis_pages(0, window.clone()) {
+                join(&mut self.needed, Run { level: 0, entries });
             }
-            for entry in raw.entries.start / span..raw.entries.end.div_ceil(span) {
-                self.visit(fields, (top, entry), &raw.entries, key.choice, &mut runs);
+        }
+        // Visit only occupied ranges. Sparse archives can start billions of frames into a recording.
+        for occupied in fields[0].coverage(top, window.clone()) {
+            if top == 0 {
+                for run in fields[0].trace_axis().shared_frames(&fields[1].trace_axis(), occupied) {
+                    join(&mut runs, run);
+                }
+            } else {
+                for entry in occupied.start / span..occupied.end.div_ceil(span) {
+                    self.visit(fields, (top, entry), &occupied, key.choice, &mut runs);
+                }
+            }
+        }
+        if self.tiled {
+            self.needed.extend(runs.iter().cloned());
+            self.needed.sort_unstable_by_key(|r| (r.level, r.entries.start));
+            let mut requests: Vec<Run> = Vec::new();
+            for r in self.needed.drain(..) {
+                if let Some(last) = requests.last_mut()
+                    && last.level == r.level
+                    && last.entries.end >= r.entries.start
+                {
+                    last.entries.end = last.entries.end.max(r.entries.end);
+                } else {
+                    requests.push(r);
+                }
+            }
+            if *self.requests != requests {
+                self.requests = requests.into();
             }
         }
         let runs: Arc<[Run]> = runs.into();
@@ -120,7 +167,9 @@ impl Quiet {
         }
         let held = |level: u32, entry: u64| fields.iter().all(|samples| samples.held(level, entry));
         if level == 0 {
-            join(runs, Run { level, entries: entry..entry + 1 });
+            if held(0, entry) {
+                join(runs, Run { level, entries: entry..entry + 1 });
+            }
             return;
         }
         let whole = covers.start >= frames.start && covers.end <= frames.end;
@@ -132,17 +181,27 @@ impl Quiet {
                     spread[0] <= within[0] && spread[1] <= within[1]
                 });
             if fits
-                && (level == choice.floor
-                    || *bucket.continuous.get_or_insert_with(|| continuous(fields, level, entry, covers.clone())))
+                && (level <= choice.floor || *bucket.continuous.get_or_insert_with(|| continuous(fields, level, entry)))
             {
                 join(runs, Run { level, entries: entry..entry + 1 });
                 return;
             }
         }
-        if level <= choice.floor {
-            return;
-        }
         let first = entry * 8;
+        if whole && !held(level, entry) {
+            if self.tiled && fields.iter().any(|s| s.held(level, entry)) {
+                self.needed.push(Run { level, entries: entry..entry + 1 });
+            }
+            // An absent summary may cover sparse raw runs. Only visit branches that both axes hold.
+            if !fields.iter().all(|s| s.has_below(level, &covers)) {
+                return;
+            }
+        }
+        if self.tiled {
+            let width = span / 8;
+            let children = first.max(frames.start / width)..(first + 8).min(frames.end.div_ceil(width));
+            self.needed.push(Run { level: level - 1, entries: children });
+        }
         for below in first..first.saturating_add(8) {
             self.visit(fields, (level - 1, below), frames, choice, runs);
         }
@@ -159,18 +218,13 @@ struct Choice {
 
 /// A box can represent a row when both fields are present throughout, or either is absent
 /// throughout. An extrema-only tile cannot establish that two values occurred together.
-fn continuous(fields: [&Samples; 2], level: u32, entry: u64, frames: Range<u64>) -> bool {
-    (0..fields[0].blocks().max(fields[1].blocks())).all(|block| {
-        let mix = fields.map(|s| s.row_mix(block, level, entry));
-        if mix.iter().any(|m| matches!(m, RowMix::Unknown)) {
-            let [x, y] = fields.map(|s| coverage(s, block, frames.clone()));
-            return x.iter().zip(y).all(|(&a, b)| a == ABSENT || b == ABSENT || (a == PRESENT && b == PRESENT));
-        }
-        // A mixed row can only draw a box if its other field is absent throughout.
-        mix.iter().enumerate().all(|(i, m)| {
-            let RowMix::Mixed(bits) = m else { return true };
-            mixed_rows(bits).all(|row| fields[1 - i].entry(block * PAGE_ROWS + row, level, 0, entry).is_none())
-        })
+fn continuous(fields: [&Samples; 2], level: u32, entry: u64) -> bool {
+    fields.iter().enumerate().all(|(i, field)| {
+        field
+            .bucket(level, entry, |info| {
+                mixed_rows(&info.mixed).all(|row| fields[1 - i].entry(row, level, 0, entry).is_none())
+            })
+            .unwrap_or(false)
     })
 }
 
@@ -192,30 +246,16 @@ fn mixed_rows(bits: &[u64]) -> impl Iterator<Item = usize> {
 /// Pages with no interrupted rows remain shared with other views.
 pub(super) fn box_pages(samples: &Samples, block: usize, run: &Run) -> [Vec<(FramePage, Range<u64>)>; 2] {
     let mut sides: [_; 2] = std::array::from_fn(|side| samples.pages(block, run.level, side, run.entries.clone()));
-    let span = bucket_frames(run.level);
     let mut exceptions = Vec::new();
-    for (page, held) in &sides[0] {
+    for (_, held) in &sides[0] {
         for entry in held.clone() {
-            let bits = match samples.row_mix(block, run.level, entry) {
-                RowMix::Uniform => continue,
-                RowMix::Mixed(bits) => bits,
-                RowMix::Unknown => {
-                    let rows = coverage(samples, block, entry * span..(entry + 1) * span);
-                    let width = page.per as usize;
-                    let mut bits = Vec::new();
-                    for row in 0..width {
-                        if rows.get(row) != Some(&PRESENT) {
-                            bits.resize(row / 64 + 1, 0_u64);
-                            bits[row / 64] |= 1 << (row % 64);
-                        }
-                    }
-                    if bits.is_empty() {
-                        continue;
-                    }
-                    bits.into()
+            samples.bucket(run.level, entry, |info| {
+                let words = info.mixed.get(block * PAGE_ROWS / 64..).unwrap_or_default();
+                let bits = &words[..words.len().min(PAGE_ROWS / 64)];
+                if bits.iter().any(|&word| word != 0) {
+                    exceptions.push((entry, bits.to_vec()));
                 }
-            };
-            exceptions.push((entry, bits));
+            });
         }
     }
     if exceptions.is_empty() {
@@ -241,46 +281,6 @@ pub(super) fn box_pages(samples: &Samples, block: usize, run: &Run) -> [Vec<(Fra
         }
     }
     sides
-}
-
-const PRESENT: u8 = 1;
-const ABSENT: u8 = 2;
-
-fn coverage(samples: &Samples, block: usize, frames: Range<u64>) -> Vec<u8> {
-    let mut rows = Vec::new();
-    let mut next = frames.start;
-    for (page, held) in samples.pages(block, 0, 0, frames.clone()) {
-        let width = page.per as usize;
-        if width == 0 {
-            continue;
-        }
-        if held.start > next {
-            for row in &mut rows {
-                *row |= ABSENT;
-            }
-        }
-        if width > rows.len() {
-            rows.resize(width, if held.start > frames.start { ABSENT } else { 0 });
-        }
-        let offset = |frame| (frame - page.first) as usize * width;
-        page.read(|v| {
-            for values in v[offset(held.start)..offset(held.end)].chunks_exact(width) {
-                for (row, value) in rows.iter_mut().zip(values) {
-                    *row |= if value.is_nan() { ABSENT } else { PRESENT };
-                }
-            }
-        });
-        for row in &mut rows[width..] {
-            *row |= ABSENT;
-        }
-        next = held.end;
-    }
-    if next < frames.end {
-        for row in &mut rows {
-            *row |= ABSENT;
-        }
-    }
-    rows
 }
 
 #[cfg(test)]
@@ -370,27 +370,6 @@ mod tests {
     }
 
     #[test]
-    fn decoded_extrema_need_raw_evidence_and_preserve_missing_rows() {
-        let mut x = Samples::default();
-        let mut y = Samples::default();
-        for f in [&mut x, &mut y] {
-            f.insert(&Run { level: 1, entries: 0..1 }, &[0.0, 7.0], &[1.0, 1.0], 1).unwrap();
-        }
-        let mut quiet = Quiet::default();
-        assert!(quiet.runs([&x, &y], 0..8, [1.0; 2], 1).is_empty());
-        for (i, f) in [&mut x, &mut y].into_iter().enumerate() {
-            let raw: Vec<_> = (0..8).map(|k| if k % 2 == i { 1.0 } else { f32::NAN }).collect();
-            f.insert(&Run { level: 0, entries: 0..8 }, &(0..8).map(f64::from).collect::<Vec<_>>(), &raw, 1).unwrap();
-        }
-        let runs = quiet.runs([&x, &y], 0..8, [1.0; 2], 1);
-        assert_eq!(runs.as_ref(), [Run { level: 1, entries: 0..1 }]);
-        for field in [&x, &y] {
-            assert!(box_pages(field, 0, &runs[0])[0][0].0.read(|values| values[0].is_nan()));
-        }
-        assert_eq!(quiet.runs([&x, &y], 0..8, [1.0; 2], 0).as_ref(), [Run { level: 0, entries: 0..8 }]);
-    }
-
-    #[test]
     fn repeated_draws_share_the_plan_and_appends_match_a_cold_plan() {
         let mut x = field(1, 61, |_, _| 1.0);
         let mut quiet = Quiet::default();
@@ -412,9 +391,9 @@ mod tests {
         assert!(!quiet.runs([&x, &x], 0..64, [1.0; 2], 0).is_empty());
         x.clear_levels(1);
         assert_eq!(x.lineage(), lineage);
-        assert!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0).is_empty());
+        assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0).as_ref(), [Run { level: 2, entries: 0..1 }]);
         let at: Vec<_> = (0..64).map(f64::from).collect();
-        x.insert(&Run { level: 0, entries: 0..64 }, &at, &[1.0; 64], 1).unwrap();
+        x.insert(&Run { level: 0, entries: 0..64 }, &at, &[1.0; 64], 1, &[]).unwrap();
         assert_eq!(x.lineage(), lineage);
         assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0).as_ref(), [Run { level: 2, entries: 0..1 }]);
     }

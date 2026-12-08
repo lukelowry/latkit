@@ -4090,11 +4090,6 @@
                 "field": {
                   "type": "string"
                 },
-                "level": {
-                  "type": "integer",
-                  "format": "uint32",
-                  "minimum": 0
-                },
                 "first": {
                   "type": "integer",
                   "format": "uint64",
@@ -4132,7 +4127,71 @@
             "frames"
           ],
           "additionalProperties": false,
-          "description": "Inserts a run of entries of sampled field `field` at level `level`, numbered from `first`,\nin the form time tiles store them. At level 0 each entry is a frame, with one coordinate in\n`at` and one value per row in `values`. At level `k` each entry is a bucket of `8^k` frames.\n`at` holds the coordinates of each bucket's first and last frame. `values` holds every\nbucket's least value per row, followed by every bucket's greatest. Null is missing."
+          "description": "Inserts raw frames numbered from first, with one coordinate and one value per row per frame."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "buckets": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 1
+                },
+                "first": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  }
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "format": "double"
+                  }
+                },
+                "buckets": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/BucketInfo"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "table",
+                "field",
+                "level",
+                "first",
+                "at",
+                "values",
+                "buckets"
+              ]
+            }
+          },
+          "required": [
+            "buckets"
+          ],
+          "additionalProperties": false,
+          "description": "Inserts complete buckets with two coordinates, per-row extrema, a time signature and row interruption mask."
         }
       ],
       "description": "One change in a patch, keyed by the name of the `Patch` method that makes it."
@@ -4169,6 +4228,36 @@
         "bool"
       ],
       "description": "The value type of a slice's bytes. Numbers are little endian. `bool` is one byte each, nonzero\nmeaning true."
+    },
+    "BucketInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "signature": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "minItems": 32,
+          "maxItems": 32,
+          "description": "BLAKE3 of the canonical timestamps or eight ordered child signatures."
+        },
+        "mixed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Row interruption bitmap. JSON spells each word as an unsigned decimal string."
+        }
+      },
+      "required": [
+        "signature",
+        "mixed"
+      ],
+      "description": "The ordered time signature and interrupted rows of one complete eight-way pyramid bucket.\nInterruption bits are in table row order, least significant bit first. Trailing zero words are omitted."
     },
     "Patch": {
       "type": "array",

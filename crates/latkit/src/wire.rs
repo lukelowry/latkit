@@ -5,6 +5,14 @@
 #[cfg(target_endian = "big")]
 compile_error!("latkit's byte formats require a little-endian target");
 
+/// An unsigned decimal word in its canonical JSON spelling.
+pub(crate) fn decimal(s: &str) -> Option<u64> {
+    if s.is_empty() || (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Bytes being written.
 #[derive(Default)]
 pub(crate) struct Out(pub(crate) Vec<u8>);

@@ -194,7 +194,7 @@ latkit tile history.latk -o history/
 view.sources = [new Tiles('grid', 'history/frames.json')]; // in place of the dataset named grid
 ```
 
-A plot fetches tiles for its visible interval and resolution. Other marks fetch the frames
+A time plot fetches tiles for its visible interval and resolution. A trace of `[x, y]` starts with coarse tiles from both fields and requests finer buckets where the line needs them. Each bucket records the order of its timestamps and which rows contain gaps. Other marks fetch the frames
 around `view.at`. While a tile loads, the view draws the coarser tile that covers it.
 
 In Rust, `Snapshot::to_tiles` writes a dataset as time tiles. Supply `{ fetch }` to the `Tiles`

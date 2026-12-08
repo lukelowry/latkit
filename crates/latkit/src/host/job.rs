@@ -187,7 +187,14 @@ impl Job {
                 let entries = input.u64().ok_or_else(unread)?..input.u64().ok_or_else(unread)?;
                 let span = Run::checked(level, entries).ok_or_else(unread)?;
                 let coverage = input.u32().and_then(SpanCoverage::from_code).ok_or_else(unread)?;
-                crate::data::Samples::prepare_span(table, field, &span, coverage, rows, input.rest())
+                let payload = input.rest();
+                crate::data::Samples::check_span(table, field, &span, coverage, rows, payload)?;
+                let len = payload.len();
+                let mut bytes = self.0;
+                let start = bytes.len() - len;
+                bytes.copy_within(start.., 0);
+                bytes.truncate(len);
+                Ok(bytes)
             }
             Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
             Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
@@ -272,7 +279,7 @@ impl Job {
 
     /// A job reading the entries of field `field` of `table` that time span `span` holds, with
     /// `rows` rows, from the patch in `bytes`, as
-    /// [`Samples::prepare_span`](crate::data::Samples::prepare_span) does.
+    /// [`Samples::check_span`](crate::data::Samples::check_span) does.
     pub(crate) fn time_span(
         table: &str,
         field: &str,

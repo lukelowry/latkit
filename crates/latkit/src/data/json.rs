@@ -44,7 +44,7 @@ impl Patch {
     ///
     /// - `replace` and `set` take `{table, ids, fields}`. `remove` takes `{table, ids}`. `append`
     ///   takes `{table, at, fields, ids?}`. `forget` takes `{before}`. `axis` takes
-    ///   `{name, unit}`. `frames` takes `{table, field, level?, first, at, values}`, like
+    ///   `{name, unit}`. `frames` takes `{table, field, first, at, values}` and `buckets` adds `level` and `buckets`, like
     ///   [`Patch::frames`].
     /// - `ids` is `{"count": n}` for rows `0..n`, or a list of numbers or texts. `null` leaves a
     ///   reference unwired.
@@ -68,7 +68,7 @@ impl Patch {
     /// # Ok(()) }
     /// ```
     pub async fn read(bytes: &[u8], reading: Reading<'_>) -> Result<Patch> {
-        if bytes.starts_with(b"LATK") {
+        if bytes.starts_with(b"LTP1") {
             return Patch::from_bytes(bytes);
         }
         let ops: Vec<OpForm> = crate::from_json(text(bytes, "a patch must be latkit's bytes or JSON")?)?;
@@ -116,7 +116,7 @@ pub(crate) fn geojson_name(name: Option<&str>) -> Result<&str> {
 /// document, as [`Data::read`] does. GeoJSON is read apart, so a caller that parses it in a job
 /// links no GeoJSON reader.
 pub(crate) async fn read_own(bytes: &[u8], reading: Reading<'_>) -> Result<Data> {
-    let read = if bytes.starts_with(b"LATK") {
+    let read = if bytes.starts_with(b"LTP1") {
         Snapshot::from_bytes(bytes)?
     } else {
         let form: DataForm =
@@ -288,7 +288,7 @@ mod tests {
     fn the_format_is_detected_from_the_first_bytes() {
         let bytes = br#"{"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [1, 2]}}"#;
         assert!(geojson(bytes) && geojson(b" {\"features\": []}") && geojson(&[0x1f, 0x8b, 8]));
-        assert!(!geojson(br#"{"name": "grid", "patch": []}"#) && !geojson(b"[]") && !geojson(b"LATK"));
+        assert!(!geojson(br#"{"name": "grid", "patch": []}"#) && !geojson(b"[]") && !geojson(b"LTP1"));
         let named = |name| Reading { name, ..Reading::default() };
         let error = pollster::block_on(Data::read(bytes, named(None))).unwrap_err();
         assert_eq!(error.to_string(), "name: GeoJSON needs a dataset name");

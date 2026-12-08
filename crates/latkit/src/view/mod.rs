@@ -236,6 +236,7 @@ pub struct View {
     planning: plan::Planning,
     /// The most entries a trace may hold, set by the plan.
     trace_entries: u64,
+    trace_tiles_changed: bool,
     stats: Stats,
 }
 
@@ -363,6 +364,7 @@ impl View {
             pixel_ratio: 1.0,
             planning: plan::Planning::default(),
             trace_entries: u64::MAX,
+            trace_tiles_changed: false,
             stats: Stats::default(),
         };
         view.set_scene(scene);
@@ -1326,7 +1328,7 @@ impl View {
     /// on wakes it.
     pub fn needs_render(&self) -> bool {
         let (comets, other) = self.own_motion();
-        self.changes() || self.played || comets || other
+        self.trace_tiles_changed || self.changes() || self.played || comets || other
     }
 
     /// Whether the only difference a new frame would show is motion: what the view makes on its
@@ -1459,7 +1461,7 @@ impl View {
             data: !self.marks.iter().all(given)
                 || marks().any(|m| !m.tables.synced())
                 || self.staged.values().any(|s| !s.is_empty()),
-            derived: !self.derived.complete(),
+            derived: self.trace_tiles_changed || !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
             marks: marks().any(|m| m.counting() || m.begin.is_some()) || self.slates_building(),

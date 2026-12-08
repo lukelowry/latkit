@@ -571,7 +571,9 @@ mod tests {
                 assert_eq!(tiling.held[&a].failure.as_ref().unwrap().0.failures(), failures);
                 assert!(tiling.update(2, &[b], 0, &mut pieces, &jobs).failure.is_none());
             }
-            let valid = Patch::new().frames("t", "v", 0, 0, [0.], [7.]).to_bytes();
+            let mut samples = crate::data::Samples::default();
+            samples.append(&[0.], &crate::Values::from(vec![7.]), 1).unwrap();
+            let valid = samples.span_bytes("t", "v", 1, &samples.runs());
             tiling.fetching.insert(a, Pending::ready(Ok(valid)));
             assert!(tiling.update(1, &[a], 0, &mut pieces, &jobs).failure.is_none());
             assert_eq!(tiling.samples(&a).unwrap().value(0, 0), Some(7.));

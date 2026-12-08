@@ -132,7 +132,7 @@ fn check_frames_end_a_history(
 ) {
     // The entries `state` has yet to archive, as frames.
     let ending = |state: &latkit::Recording| {
-        state.archive(true).map(|(_, bytes)| Patch::from_bytes(&bytes).unwrap()).fold(Patch::new(), Patch::extend)
+        state.archive(true).map(|(_, bytes)| Patch::from_span(&bytes).unwrap()).fold(Patch::new(), Patch::extend)
     };
     let mut joined = latkit::Recording::new(base, Some(8), 1 << 20).unwrap();
     let late = live(&joined);
@@ -464,14 +464,15 @@ fn tiled_parametric_lines_stay_visible_at_a_coarse_budget() {
             Ok(())
         })
         .unwrap();
-    let served = ServingFiles(Arc::new(Files { files, asked: Mutex::default() }));
+    let files = Arc::new(Files { files, asked: Mutex::default() });
+    let served = ServingFiles(files.clone());
     let tiles = Tiles::new("grid", "frames.json").fetch(move |request| served.fetch(request));
     let axis = Axis { hidden: true, grid: false, ..Axis::default() };
     let scene = Scene::new(Plot { x: axis.clone(), y: axis, ahead: true })
         .theme(plain_theme())
         .draw(Lines::of("grid", "Bus").trace((latkit::field("x"), latkit::field("y"))).color(Color::WHITE).width(4.0));
     let mut reference = None;
-    for source in [Source::from(&data), tiles.into()] {
+    for source in [Source::from(&data), tiles.clone().into()] {
         let mut view = View::new(&gpu, scene.clone());
         view.set_camera(Camera::Plot { x: [-1., 1.], y: Some([-1., 1.]), follow: None });
         view.set_sources([source]).unwrap();
@@ -495,10 +496,25 @@ fn tiled_parametric_lines_stay_visible_at_a_coarse_budget() {
                 );
             }
         }
+        let point = view.screen([0.0, 0.8, 0.0]).unwrap();
+        let pick = view.pick(point, 5.0);
+        let hits = common::answer(&gpu, &mut view, pick);
+        assert!(hits.iter().any(|hit| hit.sample.is_some()), "the visible arc can be picked");
+        if reference.is_some() {
+            let before = files.asked.lock().unwrap().len();
+            let mut peer = View::new(&gpu, scene.clone());
+            peer.set_camera(Camera::Plot { x: [-1., 1.], y: Some([-1., 1.]), follow: None });
+            peer.set_sources([tiles.clone()]).unwrap();
+            let peer_pixels = common::settle(&gpu, &mut peer).pixels();
+            assert!(peer_pixels.iter().any(|pixel| pixel[0] > 128));
+            assert_eq!(files.asked.lock().unwrap().len(), before, "a warm view reuses the same tiles");
+        }
         reference = Some(quadrants);
         let reported = errors(&mut view);
         assert!(reported.is_empty(), "{reported:?}");
     }
+    let asked = files.asked.lock().unwrap();
+    assert!(!asked.iter().any(|path| path.split('/').nth(1) == Some("0")), "raw spans requested: {asked:?}");
 }
 
 #[test]

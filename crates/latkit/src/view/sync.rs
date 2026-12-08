@@ -38,8 +38,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::drawing::{Drawing, Holds};
 use super::trace_fit::{FitPoints, FitRead};
 use crate::data::{
-    Column, Field, Inverse, Log, Page, PageId, RawAxis, Reference, Run, Runs, Samples, Values, Version, bucket_frames,
-    detail, sides,
+    Column, Field, Inverse, Log, Page, PageId, Reference, Run, Runs, Samples, TraceAxis, Values, Version,
+    bucket_frames, detail, sides,
 };
 use crate::derive::order::Order;
 use crate::derive::shapes::PagedShapes;
@@ -504,7 +504,7 @@ struct ColumnTable {
     missing: Vec<(usize, PageKey, u32)>,
     /// What a traced column draws, shared with the probes that decode against it.
     plan: Option<Arc<Plan>>,
-    axis: Option<RawAxis>,
+    axis: Option<TraceAxis>,
     /// Where each point of a traced column's plan draws on the axis, NaN where it breaks the line,
     /// and the lineage of the samples it reads (see `Samples::lineage`).
     across: Log<f64>,
@@ -1404,7 +1404,7 @@ impl Tables {
             {
                 run.entries.start = p.first_entry();
             }
-            x.same_timestamps(y, run.frames())
+            x.aligned(y, &run)
         });
         *aligned = Alignment { history, points: if verified { plan.points as usize } else { 0 } };
     }
@@ -1881,7 +1881,7 @@ struct Builder<'g> {
     asks: Vec<(usize, Ask)>,
     rewrites: Vec<Rewrite>,
     plan: Option<Arc<Plan>>,
-    axis: Option<RawAxis>,
+    axis: Option<TraceAxis>,
     across: Log<f64>,
     lineage: u64,
     values: [f32; 2],
@@ -2409,7 +2409,7 @@ impl<'g> Builder<'g> {
     /// offsets follow the records; packing resolves cursors after the dataset reserves its pages
     /// together.
     fn trace(&mut self, d: &mut [u32; WORDS], axis: &Samples, blocks: &[(Samples, usize)], window: &Window) {
-        self.axis = Some(axis.raw_axis());
+        self.axis = Some(axis.trace_axis());
         self.pages = None;
         d[wgsl::COLUMN_FLAGS as usize] |= wgsl::SAMPLED;
         self.layout = stamp_of((axis.layout(), blocks.iter().map(|(s, b)| (s.layout(), *b)).collect::<Vec<_>>()));
@@ -2709,7 +2709,18 @@ mod tests {
             let run = Run { level, entries: 0..64 };
             let (coordinates, values) = run.sizes(1).unwrap();
             let axis: Vec<_> = (0..coordinates).map(|i| i as f64).collect();
-            samples.insert(&run, &axis, &vec![1.0; values], 1).unwrap();
+            samples
+                .insert(
+                    &run,
+                    &axis,
+                    &vec![1.0; values],
+                    1,
+                    &vec![
+                        crate::BucketInfo { signature: [1; 32], mixed: vec![] };
+                        if run.level == 0 { 0 } else { run.len() }
+                    ],
+                )
+                .unwrap();
             let mut tables = Tables::default();
             for measure in [false, true] {
                 let mut builder = Builder::new(&mut inner, None);
@@ -2738,7 +2749,7 @@ mod tests {
         for shift in [0.0, 0.125] {
             let mut samples = Samples::default();
             let coords: Vec<_> = (0..64).map(|i| f64::from(i) + if i == 5 { shift } else { 0.0 }).collect();
-            samples.insert(&Run { level: 0, entries: 0..64 }, &coords, &[1.0; 64], 1).unwrap();
+            samples.insert(&Run { level: 0, entries: 0..64 }, &coords, &[1.0; 64], 1, &[]).unwrap();
             let mut builder = Builder::new(&mut inner, None);
             let mut d = descriptor(0);
             builder.trace(
@@ -2814,7 +2825,18 @@ mod tests {
                 let values: Vec<_> = (0..run.len() * rows * crate::data::sides(level))
                     .map(|i| if i == rows - 1 { f32::NAN } else { i as f32 * 0.25 })
                     .collect();
-                samples.insert(&run, &coordinates, &values, rows).unwrap();
+                samples
+                    .insert(
+                        &run,
+                        &coordinates,
+                        &values,
+                        rows,
+                        &vec![
+                            crate::BucketInfo { signature: [1; 32], mixed: vec![] };
+                            if run.level == 0 { 0 } else { run.len() }
+                        ],
+                    )
+                    .unwrap();
             }
             for steps in [0, wgsl::STEP_BEFORE, wgsl::STEP_AFTER] {
                 let mut builder = Builder::new(&mut inner, None);

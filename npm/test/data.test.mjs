@@ -110,7 +110,8 @@ test('fields join a recording as they are appended, and a listener that adds one
     'entries of a field the reader does not hold',
   );
   // Frames end a field's history: `q` joins with its two frames, and more move it on.
-  const ending = (first, at, values) => new Patch().frames('Bus', 'q', { first, at, values });
+  const ending = (first, at, values) =>
+    new Patch().frames('Bus', 'q', { kind: 'frames', first, at, values });
   await writer.append(ending(0, [0, 1], [1, 2, 3, 4]));
   await writer.append(ending(1, [1, 2], [3, 4, 5, 6]));
   await assert.rejects(
@@ -271,7 +272,7 @@ test('a recording archives behind its appends, retries what failed, and resumes 
   reused.set(original);
   const third = await framesFrom(writer, reused);
   reused.fill(0);
-  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR04');
+  assert.equal(new TextDecoder().decode(third.bytes.subarray(0, 4)), 'LR05');
   const ack = await published;
   assert.deepEqual([ack.seq, ack.archived[0][0]], [3n, 8n]);
   await reader.apply(ack);
@@ -404,19 +405,19 @@ test('live readers recover at a bad publication', async () => {
     store,
     recording: 'run',
     chunk: 8,
-    maxPendingBytes: 42_432,
+    maxPendingBytes: 46_000,
   });
   // The index as created: readers below open before any publication the writer makes.
   const created = files.get('live.json');
   const at = Array.from({ length: 70 }, (_, i) => i);
   const patch = new Patch('grid').append('Bus', at, { v: new Float64Array(7000) });
-  assert(patch.byteLength > 42_432);
-  const tooLong = Uint8Array.from([0x4c, 0x41, 0x54, 0x4b, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert(patch.byteLength > 46_000);
+  const tooLong = Uint8Array.from([0x4c, 0x54, 0x50, 0x31, 0, 0, 0, 0, 0, 0, 0, 0]);
   new DataView(tooLong.buffer).setBigUint64(4, 1n << 29n, true);
   await assert.rejects(
     writer.append(tooLong),
     { code: 'limit' },
-    'an oversized LATK frame fails from the header',
+    'an oversized LTP1 frame fails from the header',
   );
   const batch = await framesFrom(writer, patch);
   const zero = [0n, 0n, 0n, 0n, 0n, 0n, 0n];
@@ -773,24 +774,45 @@ test('appended frames retain their values', () => {
   data.destroy();
 });
 
-test('time tiles store runs of a sampled field with gaps between them', async () => {
+test('sampled patches preserve raw frames and complete buckets across gaps', async () => {
   const data = new Data('grid').apply(new Patch().replace('Bus', [1, 2], { x: [1, 2] }));
   data.apply(
     new Patch()
       .frames('Bus', 'v', {
+        kind: 'frames',
         first: 100,
         at: Float64Array.of(0, 100, 101, 999).subarray(1, 3),
         values: Float32Array.of(1, 2, 3, 4),
       })
-      .frames('Bus', 'v', { level: 1, first: 0, at: [0, 7], values: [0.5, 0.25, 1.5, 1.25] }),
+      .frames('Bus', 'v', {
+        kind: 'buckets',
+        buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+        level: 1,
+        first: 0,
+        at: [0, 7],
+        values: [0.5, 0.25, 1.5, 1.25],
+      }),
   );
   assert.deepEqual(data.describe().span, [0, 101]);
   assert.equal(data.get('Bus', 2, 'v', { at: 101 }), 4);
   assert.equal(data.get('Bus', 1, 'v', { at: 50 }), null, 'a gap has no frame');
-  const again = new Patch().frames('Bus', 'v', { first: 100, at: [100], values: [1, 2] });
+  const again = new Patch().frames('Bus', 'v', {
+    kind: 'frames',
+    first: 100,
+    at: [100],
+    values: [1, 2],
+  });
   assert.throws(() => data.apply(again), { code: 'invalid' }, 'frames already stored');
   assert.throws(
-    () => new Patch().frames('Bus', 'v', { level: 1, first: 0, at: [0, 7, 9], values: [1] }),
+    () =>
+      new Patch().frames('Bus', 'v', {
+        kind: 'buckets',
+        buckets: [{ signature: new Uint8Array(32), mixed: new BigUint64Array() }],
+        level: 1,
+        first: 0,
+        at: [0, 7, 9],
+        values: [1],
+      }),
     { code: 'invalid' },
   );
   const back = new Data('grid').apply(await Patch.read(data.toBytes()));
@@ -1019,7 +1041,12 @@ test('the patch fixture and frame indexes past 2^32 agree with Rust', () => {
       .trim(),
     'hex',
   );
-  const patch = new Patch().frames('T', 'v', { first: 2 ** 32 + 3, at: [0, 1], values: [1, 2] });
+  const patch = new Patch().frames('T', 'v', {
+    kind: 'frames',
+    first: 2 ** 32 + 3,
+    at: [0, 1],
+    values: [1, 2],
+  });
   assert.deepEqual(Buffer.from(patch.toBytes()), fixture);
   const data = new Data('test').apply(new Patch().replace('T', { count: 1 }).extend(patch));
   data.apply(new Patch().append('T', 2, { v: [3] }));
@@ -1027,7 +1054,13 @@ test('the patch fixture and frame indexes past 2^32 agree with Rust', () => {
   assert.deepEqual(data.describe().span, [0, 2]);
   data.destroy();
   assert.throws(
-    () => new Patch().frames('T', 'v', { first: Number.MAX_SAFE_INTEGER, at: [0], values: [1] }),
+    () =>
+      new Patch().frames('T', 'v', {
+        kind: 'frames',
+        first: Number.MAX_SAFE_INTEGER,
+        at: [0],
+        values: [1],
+      }),
     /safe/,
   );
 });
