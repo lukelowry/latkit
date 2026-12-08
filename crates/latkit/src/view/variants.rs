@@ -112,7 +112,7 @@ impl MarkVariants {
                     Mark::Vertices(_) | Mark::Areas(_) => false,
                 })
                 | Options::ALONG.when(mark.marked() || mark.blended())
-                | Options::SAMPLED.when(matches!(mark, Mark::Lines(lines) if lines.maps_samples())),
+                | Options::SAMPLED.when(mark.maps_samples()),
         }
     }
 

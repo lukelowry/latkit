@@ -772,8 +772,10 @@ impl View {
         let Some(compiled) = shown.compiled.as_ref().filter(|_| self.on_slate(shown)) else { return false };
         let mark = &shown.mark;
         let fills = compiled.drawing.fill != wgsl::NONE || compiled.drawing.fill_value.is_some();
+        // Its pipelines decide from the scene whether it colors each sample, as before its trace's
+        // first frame, so a slate's do too.
         let plain = !fills
-            && compiled.drawing.sampled.is_none()
+            && !mark.maps_samples()
             && mark.active_glow().is_none()
             && mark.theme_or(&self.scene.theme).line.halo.value() <= 0.0
             && !mark.marked()
