@@ -539,7 +539,8 @@ impl View {
         for i in 0..self.marks.len() {
             let shown = &self.marks[i];
             let legend = shown.mark.style().legend.is_some();
-            let fitted = shown.compiled.as_ref().and_then(|c| c.program.color_fit()).filter(|&d| shown.reads_only_data(d));
+            let fitted =
+                shown.compiled.as_ref().and_then(|c| c.program.color_fit()).filter(|&d| shown.reads_only_data(d));
             if let Some(d) = fitted.filter(|_| legend) {
                 self.fit_domain(i, d);
             }

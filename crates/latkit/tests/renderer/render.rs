@@ -1414,6 +1414,40 @@ fn past_its_budget_a_line_of_x_and_y_draws_each_bucket_across_the_values_it_span
 }
 
 #[test]
+fn a_parametric_line_cannot_draw_or_pick_values_from_disjoint_frames() {
+    let gpu = gpu();
+    let axis = Axis { grid: false, hidden: true, ..Axis::default() };
+    let line = Lines::of("grid", "Bus").trace((field("x"), field("y"))).color(Color::WHITE).width(4.0);
+    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ahead: true }).theme(plain_theme()).draw(line);
+    for disjoint in [false, true] {
+        let data = Data::new("grid");
+        let times: Vec<_> = (0..64).map(f64::from).collect();
+        let x = (0..64)
+            .map(|f| {
+                if disjoint && f % 2 == 0 {
+                    f64::NAN
+                } else if f < 32 {
+                    -0.6
+                } else {
+                    0.6
+                }
+            })
+            .collect::<Vec<_>>();
+        let y = (0..64).map(|f| if disjoint && f % 2 == 1 { f64::NAN } else { 0.0 }).collect();
+        data.apply(Patch::new().replace(Table::new("Bus", Ids::count(1))).append("Bus", times, [("x", x), ("y", y)]))
+            .unwrap();
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+        view.set_sources([&data]).unwrap();
+        let pixels = frame(&gpu, &mut view).pixels();
+        let [x, y] = view.screen([0.0; 3]).unwrap();
+        assert_eq!(at(&pixels, x as u32, y as u32)[0] > 128, !disjoint);
+        let pending = view.pick([x, y], 2.0);
+        assert_eq!(answer(&gpu, &mut view, pending).is_empty(), disjoint);
+    }
+}
+
+#[test]
 fn a_line_of_x_and_y_draws_frames_within_a_pixel_as_one_segment() {
     let gpu = gpu();
     let (rows, frames) = (16_u32, 4096_u32);
@@ -1426,7 +1460,8 @@ fn a_line_of_x_and_y_draws_frames_within_a_pixel_as_one_segment() {
         let times: Vec<f64> = (0..frames).map(f64::from).collect();
         let x = (0..frames).flat_map(|f| (0..rows).map(move |_| -0.6 + 1.2 * across(f)));
         let y = (0..frames).flat_map(|_| (0..rows).map(up));
-        data.apply(Patch::new().append("Bus", times, [("vr", x.collect::<Vec<_>>()), ("vi", y.collect())])).expect("frames");
+        data.apply(Patch::new().append("Bus", times, [("vr", x.collect::<Vec<_>>()), ("vi", y.collect())]))
+            .expect("frames");
         let axis = Axis { grid: false, hidden: true, ..Axis::default() };
         let x = if by_row { field("vr") * field("one") } else { field("vr") };
         let line = Lines::of("grid", "Bus").trace((x, field("vi"))).color(Color::WHITE).width(2.0);

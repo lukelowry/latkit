@@ -121,7 +121,7 @@ impl Run {
 
 /// Appends `run` to `runs`, merging it into the last run when it continues that run at the same
 /// level.
-fn join(runs: &mut Vec<Run>, run: Run) {
+pub(crate) fn join(runs: &mut Vec<Run>, run: Run) {
     match runs.last_mut() {
         Some(last) if last.level == run.level && last.entries.end == run.entries.start => {
             last.entries.end = run.entries.end;
@@ -260,6 +260,54 @@ struct Store<T> {
     grows: bool,
     items: RwLock<Vec<T>>,
     extents: Mutex<Vec<[f32; 2]>>,
+    #[cfg(feature = "gpu")]
+    mix: std::sync::OnceLock<Box<Mutex<PageMix>>>,
+}
+
+/// Rows containing both present and missing frames in one summary. A uniform row may be
+/// present throughout or absent throughout. Its least value distinguishes those cases.
+#[cfg(feature = "gpu")]
+#[derive(Clone, Default)]
+pub(crate) enum RowMix {
+    #[default]
+    Unknown,
+    Uniform,
+    Mixed(Arc<[u64]>),
+}
+
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct PageMix {
+    known: Range<u64>,
+    exceptions: Vec<(u64, RowMix)>,
+}
+
+#[cfg(feature = "gpu")]
+impl FramePage {
+    fn record_mix(&self, entry: u64, mixed: Option<&[u64]>) {
+        let mut page = self.store.mix.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
+        if page.known.end != entry {
+            page.known.start = entry;
+            page.exceptions.clear();
+        }
+        page.known.end = entry + 1;
+        match mixed {
+            Some([]) => (),
+            Some(bits) => page.exceptions.push((entry, RowMix::Mixed(bits.into()))),
+            None => page.exceptions.push((entry, RowMix::Unknown)),
+        }
+    }
+
+    fn row_mix(&self, entry: u64) -> RowMix {
+        let Some(page) = self.store.mix.get() else { return RowMix::Unknown };
+        let page = page.lock().unwrap_or_else(PoisonError::into_inner);
+        if !page.known.contains(&entry) {
+            return RowMix::Unknown;
+        }
+        page.exceptions
+            .binary_search_by_key(&entry, |(e, _)| *e)
+            .map_or(RowMix::Uniform, |i| page.exceptions[i].1.clone())
+    }
 }
 
 /// Consecutive entries of one level, `per` items each, entry-major. In a frame page the items are
@@ -286,6 +334,70 @@ pub(crate) type FramePage = Page<f32>;
 /// has its first and last frame's.
 pub(crate) type AxisPage = Page<f64>;
 
+/// The raw coordinate log as seen by one published column. Keeping it does not pin value pages.
+#[cfg(feature = "gpu")]
+#[derive(Clone)]
+pub(crate) struct RawAxis {
+    pages: Log<AxisPage>,
+    frames: Range<u64>,
+    pub(crate) history: u64,
+}
+
+#[cfg(feature = "gpu")]
+impl RawAxis {
+    /// Visits common raw frames, splitting at either field's page boundaries and skipping holes.
+    fn overlaps(
+        &self,
+        other: &Self,
+        frames: Range<u64>,
+        mut visit: impl FnMut(&AxisPage, &AxisPage, Range<u64>) -> bool,
+    ) {
+        let pages =
+            |axis: &Self| held(&axis.pages, frames.start.max(axis.frames.start)..frames.end.min(axis.frames.end));
+        let (left, right) = (pages(self), pages(other));
+        let (mut i, mut j) = (0, 0);
+        while let (Some((a, x)), Some((b, y))) = (left.get(i), right.get(j)) {
+            let range = x.start.max(y.start)..x.end.min(y.end);
+            if !range.is_empty() && !visit(a, b, range) {
+                break;
+            }
+            i += usize::from(x.end <= y.end);
+            j += usize::from(y.end <= x.end);
+        }
+    }
+
+    pub(crate) fn shared_frames(&self, other: &Self, frames: Range<u64>) -> Vec<Run> {
+        let mut runs = Vec::new();
+        self.overlaps(other, frames, |_, _, entries| {
+            join(&mut runs, Run { level: 0, entries });
+            true
+        });
+        runs
+    }
+
+    pub(crate) fn same_timestamps(&self, other: &Self, frames: Range<u64>) -> bool {
+        let mut next = frames.start;
+        self.overlaps(other, frames.clone(), |a, b, range| {
+            if range.start != next {
+                return false;
+            }
+            let slice = |first| (range.start - first) as usize..(range.end - first) as usize;
+            let equal = if a.id == b.id {
+                a.first == b.first || a.read(|x| x[slice(a.first)] == x[slice(b.first)])
+            } else {
+                // Every comparison acquires the two page locks in the same order.
+                let (a, b) = if a.id < b.id { (a, b) } else { (b, a) };
+                a.read(|x| b.read(|y| x[slice(a.first)] == y[slice(b.first)]))
+            };
+            if equal {
+                next = range.end;
+            }
+            equal
+        });
+        next == frames.end
+    }
+}
+
 impl<T: Copy> Page<T> {
     fn new(first: u64, per: usize, items: Vec<T>, grows: bool) -> Page<T> {
         Page {
@@ -294,7 +406,13 @@ impl<T: Copy> Page<T> {
             skip: 0,
             per: per as u32,
             cap: u32::MAX,
-            store: Arc::new(Store { grows, items: RwLock::new(items), extents: Mutex::default() }),
+            store: Arc::new(Store {
+                grows,
+                items: RwLock::new(items),
+                extents: Mutex::default(),
+                #[cfg(feature = "gpu")]
+                mix: std::sync::OnceLock::new(),
+            }),
         }
     }
 
@@ -636,6 +754,9 @@ pub(crate) struct Samples {
     /// Shared by versions whose pages hold every entry of the older one where it held them, so what
     /// was built from the older one takes the newer one by adding its new entries.
     layout: u64,
+    /// Identifies the prefix preserved by raw appends. Filling holes in a tile changes it,
+    /// even when earlier entries stay at the same page addresses.
+    append_history: u64,
 }
 
 /// The lineage of samples nothing was written to yet.
@@ -661,7 +782,14 @@ struct Filling(Vec<Filled>);
 struct Filled {
     index: u64,
     folded: u64,
-    blocks: Vec<[Vec<f32>; 2]>,
+    blocks: Vec<Summary>,
+}
+
+#[derive(Default)]
+struct Summary {
+    sides: [Vec<f32>; 2],
+    /// Empty for uniform rows. A set bit marks a row with an interruption.
+    mixed: Option<Vec<u64>>,
 }
 
 /// No bucket's index.
@@ -670,7 +798,13 @@ const NOT_FILLED: u64 = u64::MAX;
 impl Filling {
     /// Folds `entry` of the level below `level` into `level`'s bucket. `sides(b)` gives the entry's
     /// least and greatest values in row block `b` of `blocks`: a frame's one value for both.
-    fn fold<'a>(&mut self, level: u32, entry: u64, blocks: usize, sides: impl Fn(usize) -> [&'a [f32]; 2]) {
+    fn fold<'a>(
+        &mut self,
+        level: u32,
+        entry: u64,
+        blocks: usize,
+        source: impl Fn(usize) -> ([&'a [f32]; 2], Option<&'a [u64]>),
+    ) {
         let k = level as usize - 1;
         if self.0.len() <= k {
             self.0.resize_with(k + 1, || Filled { index: NOT_FILLED, folded: 0, blocks: Vec::new() });
@@ -685,7 +819,9 @@ impl Filling {
             (filled.index, filled.folded) = (index, 1);
             filled.blocks.resize_with(blocks, Default::default);
             for (b, block) in filled.blocks.iter_mut().enumerate() {
-                for (out, values) in block.iter_mut().zip(sides(b)) {
+                let (sides, mixed) = source(b);
+                block.mixed = mixed.map(<[u64]>::to_vec);
+                for (out, values) in block.sides.iter_mut().zip(sides) {
                     out.clear();
                     out.extend_from_slice(values);
                 }
@@ -696,13 +832,31 @@ impl Filling {
             filled.index = NOT_FILLED;
             return;
         }
-        for (b, [least, greatest]) in filled.blocks.iter_mut().enumerate() {
-            let [low, high] = sides(b);
+        for (b, block) in filled.blocks.iter_mut().enumerate() {
+            let [least, greatest] = &mut block.sides;
+            let ([low, high], mixed) = source(b);
             if low.len() != least.len() || high.len() != greatest.len() {
                 filled.index = NOT_FILLED;
                 return;
             }
-            for (out, &v) in least.iter_mut().zip(low) {
+            if let (Some(bits), Some(child)) = (&mut block.mixed, mixed) {
+                bits.resize(bits.len().max(child.len()), 0);
+                for (word, mask) in bits.iter_mut().zip(child) {
+                    *word |= mask;
+                }
+            } else {
+                block.mixed = None;
+            }
+            for (row, (out, &v)) in least.iter_mut().zip(low).enumerate() {
+                if out.is_nan() != v.is_nan()
+                    && let Some(bits) = &mut block.mixed
+                {
+                    let word = row / 64;
+                    if bits.len() <= word {
+                        bits.resize(word + 1, 0);
+                    }
+                    bits[word] |= 1 << (row % 64);
+                }
                 *out = out.min(v);
             }
             for (out, &v) in greatest.iter_mut().zip(high) {
@@ -714,7 +868,7 @@ impl Filling {
 
     /// `level`'s bucket `index` of `blocks` row blocks, taken if all eight of its entries were
     /// folded in.
-    fn take(&mut self, level: u32, index: u64, blocks: usize) -> Option<Vec<[Vec<f32>; 2]>> {
+    fn take(&mut self, level: u32, index: u64, blocks: usize) -> Option<Vec<Summary>> {
         let filled = self.0.get_mut(level as usize - 1)?;
         let whole = filled.index == index && filled.folded == 8 && filled.blocks.len() == blocks;
         whole.then(|| {
@@ -871,7 +1025,6 @@ impl Samples {
         if self.lineage == UNWRITTEN || self.outgrown() {
             self.branch();
         }
-        let layout = self.layout;
         let mut logs = self.logs(rows.div_ceil(PAGE_ROWS));
         for level in 0..=LEVELS {
             let entries = starts(level)..end / bucket_frames(level);
@@ -880,8 +1033,7 @@ impl Samples {
             }
         }
         self.end = end;
-        self.keep(logs);
-        self.layout = layout;
+        self.replace_logs(logs);
         Some(())
     }
 
@@ -1037,9 +1189,16 @@ impl Samples {
         self.layout
     }
 
-    /// Takes the layout of `before`, whose entries these hold where it held them.
-    pub(crate) fn extends_layout(&mut self, before: &Self) {
+    #[cfg(feature = "gpu")]
+    pub(crate) fn append_history(&self) -> u64 {
+        self.append_history
+    }
+
+    /// The live reader proved that all new entries follow the entries visible in `before`,
+    /// including newly completed buckets at the end of its history.
+    pub(crate) fn appended_to(&mut self, before: &Self) {
         self.layout = before.layout;
+        self.append_history = before.append_history;
     }
 
     /// Drops the entries of `level` before entry `end`, as once they are archived. Frames keep their
@@ -1101,6 +1260,7 @@ impl Samples {
     pub(crate) fn branch(&mut self) {
         self.lineage = new_lineage();
         self.layout = self.lineage;
+        self.append_history = self.lineage;
     }
 
     /// Sets the frames this version reads to `frames`. Decoding calls it after inserting the runs,
@@ -1159,11 +1319,18 @@ impl Samples {
     }
 
     fn keep(&mut self, logs: Logs) {
+        self.layout = new_lineage();
+        self.append_history = self.layout;
+        self.replace_logs(logs);
+    }
+
+    /// Installs new page logs. An append preserves both the existing layout and the prefix
+    /// used by cached trace plans.
+    fn replace_logs(&mut self, logs: Logs) {
         #[cfg(feature = "gpu")]
         {
             self.recorded = None;
         }
-        self.layout = new_lineage();
         self.axes = logs.axes.into();
         self.blocks = logs.blocks.into();
     }
@@ -1319,7 +1486,6 @@ impl Samples {
         if self.lineage == UNWRITTEN || self.outgrown() {
             self.branch();
         }
-        let layout = self.layout;
         let blocks = rows.div_ceil(PAGE_ROWS);
         let mut logs = self.logs(blocks);
         let filling = self.filling.clone();
@@ -1348,11 +1514,12 @@ impl Samples {
             }
             grow(&mut logs.axes[0], frame, &[t], FRAME_PAGE_WORDS / 2, OPENED);
             self.end += 1;
-            filling.fold(1, frame, logs.blocks.len(), |b| [block(b), block(b)]);
+            filling.fold(1, frame, logs.blocks.len(), |b| {
+                ([block(b), block(b)], cfg!(feature = "gpu").then_some(&[][..]))
+            });
             seal(&mut logs, frame, &mut filling);
         }
-        self.keep(logs);
-        self.layout = layout;
+        self.replace_logs(logs);
         Ok(())
     }
 
@@ -1865,6 +2032,34 @@ impl Samples {
         }
     }
 
+    /// Widest per-row extent of a resident summary, reading only rows stored in its pages.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn widest(&self, level: u32, entry: u64) -> f32 {
+        debug_assert!(level > 0);
+        let mut width = 0f32;
+        for block in 0..self.blocks() {
+            let page = |side| holding(self.log(block, level, side)?, entry);
+            let (Some(low), Some(high)) = (page(0), page(1)) else { continue };
+            let slice = |p: &FramePage| {
+                let start = (entry - p.first) as usize * p.per as usize;
+                start..start + p.per as usize
+            };
+            low.read(|a| {
+                high.read(|b| {
+                    for (least, greatest) in a[slice(&low)].iter().zip(&b[slice(&high)]) {
+                        width = width.max(greatest - least);
+                    }
+                });
+            });
+        }
+        width
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn row_mix(&self, block: usize, level: u32, entry: u64) -> RowMix {
+        self.log(block, level, 0).and_then(|log| holding(log, entry)).map_or(RowMix::Unknown, |p| p.row_mix(entry))
+    }
+
     /// The last frame at or before `at`. `None` if `at` lies before the first frame or in a gap in
     /// the frames.
     pub(crate) fn frame_at(&self, at: f64) -> Option<u64> {
@@ -1977,6 +2172,15 @@ impl Samples {
         self.axes.get(level as usize).map_or_else(Vec::new, |log| held(log, entries))
     }
 
+    #[cfg(feature = "gpu")]
+    pub(crate) fn raw_axis(&self) -> RawAxis {
+        RawAxis {
+            pages: self.axes.first().cloned().unwrap_or_default(),
+            frames: self.start..self.end,
+            history: self.append_history,
+        }
+    }
+
     /// The value of `row` in `frame`, or `None` when missing.
     pub(crate) fn value(&self, row: usize, frame: u64) -> Option<f64> {
         self.entry(row, 0, 0, frame)
@@ -2085,21 +2289,26 @@ fn seal(logs: &mut Logs, frame: u64, filling: &mut Filling) {
         grow(&mut logs.axes[level as usize], bucket, &[first, last], FRAME_PAGE_WORDS / 2, 1);
         let blocks = logs.blocks.len();
         let sealed = filling.take(level, bucket, blocks).unwrap_or_else(|| read_bucket(logs, level, &children));
-        for (log, [least, greatest]) in logs.blocks.iter_mut().zip(&sealed) {
+        for (log, summary) in logs.blocks.iter_mut().zip(&sealed) {
+            let [least, greatest] = &summary.sides;
             if !least.is_empty() && !greatest.is_empty() {
                 grow(&mut log[slot(level, 0)], bucket, least, FRAME_PAGE_WORDS, 1);
+                #[cfg(feature = "gpu")]
+                log[slot(level, 0)].last().expect("just appended").record_mix(bucket, summary.mixed.as_deref());
                 grow(&mut log[slot(level, 1)], bucket, greatest, FRAME_PAGE_WORDS, 1);
             }
         }
         if level < LEVELS {
-            filling.fold(level + 1, bucket, blocks, |b| [&sealed[b][0], &sealed[b][1]]);
+            filling.fold(level + 1, bucket, blocks, |b| {
+                ([&sealed[b].sides[0], &sealed[b].sides[1]], sealed[b].mixed.as_deref())
+            });
         }
     }
 }
 
 /// Per row block, the least and greatest values of `level`'s bucket over `children`, read from
 /// those entries one level below: none where the block holds none of them.
-fn read_bucket(logs: &Logs, level: u32, children: &Range<u64>) -> Vec<[Vec<f32>; 2]> {
+fn read_bucket(logs: &Logs, level: u32, children: &Range<u64>) -> Vec<Summary> {
     let side = |block: &[Log<FramePage>], side: usize| {
         let parts = held(&block[slot(level - 1, if level == 1 { 0 } else { side })], children.clone());
         let Some(rows) = parts.iter().map(|(p, _)| p.per as usize).max() else { return Vec::new() };
@@ -2116,12 +2325,32 @@ fn read_bucket(logs: &Logs, level: u32, children: &Range<u64>) -> Vec<[Vec<f32>;
         }
         sealed
     };
-    logs.blocks.iter().map(|block| [side(block, 0), side(block, 1)]).collect()
+    logs.blocks.iter().map(|block| Summary { sides: [side(block, 0), side(block, 1)], mixed: None }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn raw_axes_compare_across_page_boundaries_and_stop_at_holes() {
+        let mut whole = Samples::default();
+        let mut split = Samples::default();
+        let coordinates: Vec<_> = (0..12).map(f64::from).collect();
+        let insert = |s: &mut Samples, range: Range<usize>| {
+            let run = Run { level: 0, entries: range.start as u64..range.end as u64 };
+            s.insert(&run, &coordinates[range.clone()], &vec![0.0; range.len()], 1).unwrap();
+        };
+        insert(&mut whole, 0..12);
+        insert(&mut split, 0..4);
+        insert(&mut split, 6..12);
+        let axis = whole.raw_axis();
+        assert!(!axis.same_timestamps(&split.raw_axis(), 0..12));
+        insert(&mut split, 4..6);
+        assert!(axis.same_timestamps(&split.raw_axis(), 0..12));
+        assert!(split.raw_axis().same_timestamps(&axis, 1..11));
+    }
 
     #[test]
     fn sparse_span_payloads_align_each_coordinate_run() {

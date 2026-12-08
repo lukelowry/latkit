@@ -176,7 +176,8 @@ export function phasors(rows: number, frames: number): Write {
       im[f * rows + r] = radius * Math.sin(angle);
     }
   const k = Float32Array.from({ length: rows }, (_, r) => r);
-  return (p) => p.axis('time', 's').set('Signal', { count: rows }, { k }).append('Signal', at, { re, im });
+  return (p) =>
+    p.axis('time', 's').set('Signal', { count: rows }, { k }).append('Signal', at, { re, im });
 }
 
 /** `count` patches, each appending the next sample from frame `from` on and forgetting samples more

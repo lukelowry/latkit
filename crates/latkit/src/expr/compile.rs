@@ -964,10 +964,9 @@ impl<'a> Compiler<'a> {
         let at = self.program.constants.len() as u32;
         let each = sampled.is_some();
         let spanned = match (mapping.domain, sampled) {
-            (Domain::Fixed(_), _) => None,
+            (Domain::Fixed(_), _) | (Domain::Fit, None) => None,
             (_, Some(Sampled { column, coordinates, terms })) => Some((column, coordinates, terms)),
             (Domain::All, None) => self.history(&mapping.input)?,
-            (Domain::Fit, None) => None,
         };
         if let Some((_, _, Terms::Rows(terms))) = &spanned {
             self.row_terms(terms)?;
@@ -1028,7 +1027,8 @@ impl<'a> Compiler<'a> {
             }
             _ => return Err(invalid("a domain over all values needs a field, times a value plus a value")),
         };
-        Ok((self.kind_of(&f) == Some(Kind::Sampled)).then(|| (self.field_column(&f, Words::Values, true), false, terms)))
+        Ok((self.kind_of(&f) == Some(Kind::Sampled))
+            .then(|| (self.field_column(&f, Words::Values, true), false, terms)))
     }
 
     /// Checks that each row's scale and offset for a domain over all values read only the row's

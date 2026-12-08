@@ -246,9 +246,12 @@ impl<'a> Rows<'a> {
     /// which each row reads where they are not numbers. `None` where the field holds no value.
     pub(crate) fn history(&self, field: &str, coordinates: bool, terms: &Terms) -> Option<[f64; 2]> {
         let Some(Field::Sampled(samples, _)) = self.table.field_named(field) else { return None };
-        let every = || match coordinates {
-            true => samples.span(),
-            false => self.table.history_extent(field, samples).map(|extent| extent.map(f64::from)),
+        let every = || {
+            if coordinates {
+                samples.span()
+            } else {
+                self.table.history_extent(field, samples).map(|extent| extent.map(f64::from))
+            }
         };
         match terms {
             Terms::Same(terms) => Some(applied(every()?, *terms)),

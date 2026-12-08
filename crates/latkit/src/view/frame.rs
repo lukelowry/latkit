@@ -1021,7 +1021,7 @@ impl View {
 /// The runs a line of `[x, y]` drawn by `mark` from `table` draws up to coordinate `at`: the
 /// buckets whose rows each lie within a device pixel, `pixel` in plot units across and up, and the
 /// coarsest `most` allows elsewhere (see `view/quiet.rs`). `None`, so it draws each frame, for any
-/// other mark, or a line whose rows draw at their own scales. A pixel is rounded down to a power of
+/// other mark. A row-dependent scale keeps raw frames until the budget applies. A pixel is rounded down to a power of
 /// two, so zooming within one keeps the runs.
 fn quiet_runs(
     quiet: &mut super::quiet::Quiet,
@@ -1039,18 +1039,19 @@ fn quiet_runs(
         _ => None,
     };
     let fields = [sampled(sides[0].field()?)?, sampled(sides[1].field()?)?];
-    let scales = [sides[0].scale()?[0], sides[1].scale()?[0]];
-    let within = std::array::from_fn(|i| {
-        let within = pixel[i] / scales[i].abs();
-        match within {
-            w if w.is_nan() || w <= 0.0 => 0.0,
-            w if w.is_infinite() => f32::INFINITY,
-            w => w.log2().floor().exp2() as f32,
-        }
+    let within = sides[0].scale().zip(sides[1].scale()).map(|(x, y)| {
+        std::array::from_fn(|i| {
+            let within = pixel[i] / [x[0], y[0]][i].abs();
+            match within {
+                w if w.is_nan() || w <= 0.0 => 0.0,
+                w if w.is_infinite() => f32::INFINITY,
+                w => w.log2().floor().exp2() as f32,
+            }
+        })
     });
     let frames = fields[1].start()..fields[1].through(at);
     let floor = crate::data::detail(frames.end.saturating_sub(frames.start), u32::MAX, most);
-    Some(quiet.runs(fields, frames, within, floor).into())
+    Some(quiet.runs(fields, frames, within, floor))
 }
 
 /// The least and greatest of what `domain` spans, at the scale and offset its input reads them: the
@@ -1068,16 +1069,18 @@ fn spanned<'t>(
 ) -> Option<[f64; 2]> {
     if domain.drawn {
         let Terms::Same(terms) = domain.terms else { return None };
-        let drawn = match domain.coordinates {
-            true => tables.coordinates(domain.column),
-            false => tables.values(domain.column).filter(|[least, greatest]| least <= greatest).map(|e| e.map(f64::from)),
+        let drawn = if domain.coordinates {
+            tables.coordinates(domain.column)
+        } else {
+            tables.values(domain.column).filter(|[least, greatest]| least <= greatest).map(|e| e.map(f64::from))
         };
         return drawn.map(|extent| applied(extent, terms));
     }
     let table = table()?;
     let mut versions = vec![table.field_named(field)?.version()];
     if let Terms::Rows(terms) = &domain.terms {
-        let mut read = |f: &crate::expr::FieldRef| versions.extend(table.field_named(&f.name).map(|f| f.version()));
+        let mut read =
+            |f: &crate::expr::FieldRef| versions.extend(table.field_named(&f.name).map(crate::data::Field::version));
         terms.iter().for_each(|term| term.for_each_field(&mut read));
     }
     if seen.iter().any(|(c, v)| *c == domain.constant && *v == versions) {
