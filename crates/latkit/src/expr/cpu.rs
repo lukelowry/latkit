@@ -128,7 +128,7 @@ impl<'a> Rows<'a> {
     }
 
     /// The table field `f` is read from, and the reference its `of` names, if any.
-    fn source(&self, f: &FieldRef) -> Option<(&'a Table, Option<&'a Reference>)> {
+    pub(crate) fn source(&self, f: &FieldRef) -> Option<(&'a Table, Option<&'a Reference>)> {
         let reference = match &f.of {
             Some(reference) => match self.table.field_named(reference)? {
                 Field::Reference(reference) => Some(reference),

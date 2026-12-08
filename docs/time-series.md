@@ -107,9 +107,9 @@ frames each pixel column draws. Where the timestamps differ, or a column spans e
 draw buckets of them, the whole line takes the theme's `missing` color. A trace colored by its own
 field keeps its sample colors at every detail level.
 
-A fixed domain, or `'all'`, supports a different gain or offset for each row, read from the row's
-fields without frames: `field('v').mul(field('base'))` with `'all'` spans every row's values at its
-own base. With an automatically fitted domain, such an expression colors each row at the playhead.
+A fixed domain, or `'all'`, supports a different gain or offset for each row, read from fields
+without frames, of the row or joined to it: `field('v').mul(field('base'))` with `'all'` spans every
+row's values at its own base. With an automatically fitted domain, such an expression colors each row at the playhead.
 Categorical maps also color whole rows.
 
 `view.domains` holds the ends each mark's colormap spans, and the `domains` event reports each

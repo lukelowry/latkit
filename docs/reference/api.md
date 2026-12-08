@@ -1407,7 +1407,8 @@ A value mapped through a colormap or onto a range. Its input domain and its curv
 **`domain`**`(low: number, high: number): Mapped` [¶](#mapped-domain){.headerlink}
 : Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
   the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-  is a field, times a value plus a value, which may each read the row's fields without frames:
+  is a field, times a value plus a value, which may each read fields without frames, of the row
+  or joined to it:
   `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
   fits the values shown.
 
@@ -1415,7 +1416,8 @@ A value mapped through a colormap or onto a range. Its input domain and its curv
 **`domain`**`(all: 'all'): Mapped`
 : Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
   the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-  is a field, times a value plus a value, which may each read the row's fields without frames:
+  is a field, times a value plus a value, which may each read fields without frames, of the row
+  or joined to it:
   `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
   fits the values shown.
 

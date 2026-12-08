@@ -772,9 +772,12 @@ fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
     data.apply(buses.field("k", vec![1.0, -2.0])).expect("valid");
     // Each bus runs from 0 to 1, so at its own scale the first spans 0 to 1 and the second -2 to 0.
     data.apply(Patch::new().append("Bus", [0.0, 10.0], [("v", vec![0.0, 0.0, 1.0, 1.0])])).expect("frames");
-    let color = (field("v") * field("k")).colormap(Colormap::GRAYS).domain_all();
-    let vertices = Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(8.0).color(color);
-    let mut view = View::new(&gpu, Scene::new(plane()).theme(plain_theme()).draw(vertices));
+    let scene = |k: latkit::Expr| {
+        let color = (field("v") * k).colormap(Colormap::GRAYS).domain_all();
+        let vertices = Vertices::of("grid", "Bus").position(field("x"), field("y")).radius(8.0).color(color);
+        Scene::new(plane()).theme(plain_theme()).draw(vertices)
+    };
+    let mut view = View::new(&gpu, scene(field("k")));
     view.set_camera(camera());
     view.set_sources([&data]).expect("a source");
     view.set_at(10.0);
@@ -792,6 +795,16 @@ fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
     assert_eq!(domains(&mut view), (vec![Some([-2.0, 3.0])], Some(vec![Some([-2.0, 3.0])])), "a new frame widens it");
     frame(&gpu, &mut view);
     assert_eq!(domains(&mut view).1, None, "reported once");
+    // A scale joined to each row from another dataset spans the same way, and follows its changes.
+    let base = Data::new("base");
+    base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![1.0, -2.0])).expect("valid");
+    view.set_scene(scene(field("k").from_table("base", "Bus")));
+    view.set_sources([&data, &base]).expect("sources");
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([-2.0, 3.0])]);
+    base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![2.0, 1.0])).expect("valid");
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([0.0, 6.0])], "a new joined scale");
 }
 
 #[test]

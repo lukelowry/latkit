@@ -295,6 +295,10 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
     let own = draw((field("v") * field("x") + 1.0).colormap(Colormap::VIRIDIS).domain_all().into());
     let terms = Terms::Rows(std::sync::Arc::new([field("x"), 1.0.into()]));
     assert!(matches!(&own.extents[..], [e] if e.terms == terms), "each row's own scale");
+    let base =
+        draw((field("v") * field("x").from_table("joined", "T")).colormap(Colormap::VIRIDIS).domain_all().into());
+    let terms = Terms::Rows(std::sync::Arc::new([field("x").from_table("joined", "T"), 0.0.into()]));
+    assert!(matches!(&base.extents[..], [e] if e.terms == terms), "a scale joined to each row");
     let joined = field("v").from_table("joined", "T");
     for input in [field("v") * joined.clone(), joined.clone() * joined - field("v")] {
         let scene = Scene::new(Plane::default())
