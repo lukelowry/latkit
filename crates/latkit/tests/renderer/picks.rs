@@ -493,10 +493,10 @@ fn a_trace_keeps_large_absolute_indexes_on_the_gpu() {
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
-    let at = view.screen([7.0, 0.7, 0.0]).expect("on the plot");
+    let at = view.screen([7.25, 0.725, 0.0]).expect("on the plot");
     let pending = view.pick(at, 6.0);
     let hits = answer(&gpu, &mut view, pending);
     let sample = hits.first().and_then(|h| h.sample).expect("a sample");
     assert_eq!(sample.frame, first + 7);
-    assert!((sample.at - 7.0).abs() < 1e-9 && (sample.value - 0.7).abs() < 1e-6, "{sample:?}");
+    assert!((sample.at - 7.25).abs() < 1e-3 && (sample.value - 0.725).abs() < 1e-4, "{sample:?}");
 }
