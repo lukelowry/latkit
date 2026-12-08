@@ -1,5 +1,46 @@
 # latkit
 
+## 0.19.0
+
+### Minor Changes
+
+- 37c6c86: A domain over every value spans each row's own scale, and a view reports the domains its colors map through.
+
+  - Changed: `domain('all')` takes a field times a value plus a value, where each value is a number or reads fields without frames, of the row or joined to it. `field('v').mul(field('base')).colormap('viridis').domain('all')` spans every row's values at its own base, in a row's color or in each sample's color along a trace. It took a field alone. Over a field without frames it fits the values shown, as it did for a field alone.
+  - Added: `view.domains`, the ends of the domain each mark's color maps through: a fixed domain, every value, or the values a line on a plot draws. A `domains` event reports each change. A domain fitted to a mark's rows is `null`.
+
+- 37c6c86: A hit on a trace gives the coordinate and values at the hit.
+
+  - Changed: `hit.sample.at` and `hit.sample.value` are the axis coordinate and the value the line draws at the hit itself, between the samples on either side. They were those of the frame nearest it, which `sample.frame` still gives. Where a line of `[x, y]` crosses itself, each branch gives its own coordinate.
+  - Added: `hit.sample.across`, the value a line of `[x, y]` draws across the plot at the hit.
+  - Changed: where a hover or a pick lies within more than one row or segment, the one whose middle it lies nearest comes first. The row drawn last came first, and along a trace, the later segment, so a hit near a joint gave the joint's frame.
+
+- 37c6c86: A line traces one field against another.
+
+  - Added: `trace: [x, y]` draws one sampled field across a plot and another up it, through each row's samples in the order they were recorded, such as a phasor's real and imaginary parts. Both fields need frames at matching timestamps. Each side is a field times a value plus a value, as a trace's is.
+  - Such a plot has no playhead and follows no coordinate, and a `scrub` input pans it. Its lines draw every sample, or with `ahead: false` those up to the coordinate shown, and a fit frames the values they draw. Every line of the plot traces `[x, y]`, runs straight between samples, and fills nothing.
+  - A bucket of frames that lie within a pixel each way, in every row, draws as one segment from both fields' least to their greatest, so a line that rests or creeps costs a few segments, not one a frame. Past its budget, such a line draws buckets that way whatever they span, and a color draws across each from its least to its greatest.
+  - Breaking: patches, time tiles, and live recordings use new binary formats. Regenerate stored data with this release. Coarse XY tiles carry the timestamp and row continuity information required to draw them independently.
+
+### Patch Changes
+
+- 37c6c86: A grid draws evenly at every zoom.
+
+  - Fixed: at some zooms, a plane's or the earth's grid drew lines at two steps that did not nest, such as 20 and 50, or 2° and 5°, so pairs of close lines broke its squares into uneven cells. Every step now divides the next, so every coarser line is also a finer one.
+  - Changed: each step of a grid is twice the one before: a plane's `step` doubled, such as 10, 20, 40, and 80, and on the earth 90° halved, such as 45°, 22.5°, and 11.25°. Lines so stay one to two `grid.spacing` apart. They were 1, 2, and 5 times a power of ten, with 30° and 90° past 10° on the earth.
+  - Changed: on the earth, no step is finer than the grid's `step`, which draws at the next of the earth's steps. The default 0.01° draws at about 0.011°.
+
+- 37c6c86: A trace colors each sample.
+
+  - Changed: a line on a plot whose color maps a sampled field of its table through a colormap colors each sample, and blends between samples as the line runs between them. It colored the whole row by the value at the coordinate shown. Without a domain, the colormap spans the values the plot draws, and a sample whose field is missing takes the theme's `missing` color.
+  - Added: `coordinate()`, the axis coordinate shown. In a trace's color, mapped through a colormap, it is each sample's own, so `coordinate().colormap('viridis')` colors a trace from its earliest sample to its latest.
+  - Another field that supplies the color needs frames at the trace's timestamps, and colors the frames each pixel column draws. Where the timestamps differ, or a column spans enough frames to draw buckets of them, the whole line takes the theme's `missing` color. A trace colored by its own field keeps its sample colors at every zoom level.
+
+- 37c6c86: Views drawing the same time tiles share their pages.
+
+  - Changed: a span of a manifest's time tiles is decoded once, by a job off the frame, and every view draws it from the same pages, which the GPU holds once. Each view decoded and uploaded its own copy before.
+  - Changed: a span of a manifest that fails to decode reports the failure and is fetched again after its retry. It drew nothing without a word before.
+
 ## 0.18.0
 
 ### Minor Changes
