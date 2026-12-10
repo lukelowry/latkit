@@ -252,11 +252,12 @@ export class Expr {
 export class Mapped extends Expr {
   /**
    * Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-   * the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-   * is a field, times a value plus a value, which may each read fields without frames, of the row
-   * or joined to it:
-   * `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
-   * fits the values shown.
+   * the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Every mark
+   * of a view that maps the same input through the same colormap, or onto a range, shares it, so a
+   * quantity spread across tables takes one scale. Its input is a field of the row, or joined to it,
+   * times a value plus a value, which may each read fields without frames, of the row or joined to
+   * it: `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the
+   * domain fits the values shown.
    */
   domain(low: number, high: number): Mapped;
   domain(all: 'all'): Mapped;

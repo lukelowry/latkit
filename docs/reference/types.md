@@ -212,7 +212,8 @@ zoom out until the world, or the globe, spans a third of the view's shorter side
 
 {#earth-projection .member}
 **`projection`**`?:` [`Projection`](#projection) [¶](#earth-projection){.headerlink}
-: A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`.
+: A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`. Switching it
+  compiles, decodes, and fades nothing.
 
 {#earth-grid .member}
 **`grid`**`?:` [`Grid`](#grid) [¶](#earth-grid){.headerlink}
@@ -401,13 +402,16 @@ rows pick, select, and drag. These options control the view itself.
 
   The inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as
   `primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about
-  each other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,
-  `scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a
-  twist can `turn`, and a slide can `pan` or `tilt`.
+  each other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`, or
+  `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a twist can
+  `turn`, and a slide can `pan` or `tilt`.
 
   Defaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and `pinch`
   zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a draggable mark
   drags the row, unless the input turns, tilts, or draws a box.
+
+  On a plot that shows an axis coordinate, a `primary` drag that starts on its playhead line moves
+  the line, and a click elsewhere moves it there, each reported as a `'at'` event.
 
   Every camera move is about the ground under the pointer, or between two fingers: a pan takes it
   along, and a turn, a tilt, and a zoom leave it where it is. A released drag or pinch coasts, and
@@ -479,7 +483,7 @@ What each input does, by the input and the modifier keys held with it. See [`con
 ### `Action`
 
 {.signature}
-`type Action = 'pan' | 'turn' | 'tilt' | 'zoom' | 'box' | 'zoomBox' | 'scrub' | 'connect' | 'none'`
+`type Action = 'pan' | 'turn' | 'tilt' | 'zoom' | 'box' | 'zoomBox' | 'connect' | 'none'`
 
 What an input does. See [`controls.gestures`](#controls-gestures).
 
@@ -508,11 +512,6 @@ What an input does. See [`controls.gestures`](#controls-gestures).
 {#action-zoombox .member}
 **`'zoomBox'`** [¶](#action-zoombox){.headerlink}
 : Zooms to frame the box dragged, whatever lies under the press.
-
-{#action-scrub .member}
-**`'scrub'`** [¶](#action-scrub){.headerlink}
-: On a plot, moves the axis coordinate shown with the pointer, reported as a `'at'` event, and a
-  click there moves it too. Elsewhere, and on a plot whose lines trace `[x, y]`, it pans.
 
 {#action-connect .member}
 **`'connect'`** [¶](#action-connect){.headerlink}
@@ -1445,13 +1444,15 @@ stay unbroken across the antimeridian.
 : What each row traces up the plot, across the data's axis: a sampled field's name, with or
   without `$`, or an expression that multiplies the field by a value and adds one, such as
   `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
-  number it holds. `[x, y]` draws one such field across the plot and another up it, through each
-  row's samples in the order they were recorded, where both have frames at matching timestamps.
-  Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
-  first frame arrives. A continuous colormap can color each sample. A separate color field needs
-  frames at matching timestamps, and the line takes the theme's missing color where they differ or
-  a pixel column draws buckets of frames rather than frames. A fitted domain with a per-row gain
-  or offset colors each row at the playhead.
+  number it holds. `[x, y]` draws two sides against each other, one across the plot and one up it,
+  through each row's samples in the order they were recorded. A side is such a field, or
+  `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. Fields on
+  both sides need frames at matching timestamps. Required on a plot, and allowed only there. A
+  field with no frames yet draws nothing until its first frame arrives. A continuous colormap can
+  color each sample. A separate color field needs frames at matching timestamps, and the line
+  takes the theme's missing color where they differ. Where a pixel column draws buckets of frames,
+  the line runs from each bucket's least value to its greatest, colored from its color's least to
+  its greatest. A fitted domain with a per-row gain or offset colors each row at the playhead.
 
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
@@ -1492,8 +1493,9 @@ stay unbroken across the antimeridian.
 
 A sampled field's name, with or without `$`, or an expression that multiplies the field by a
 value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
-expression that does not read the field. `[x, y]` draws one such field across the plot and
-another up it.
+expression that does not read the field. `[x, y]` draws two sides against each other, one across
+the plot and one up it. A side is such a field or `{ "state": "coordinate" }`, the sample's axis
+coordinate, times a value plus a value, so time can run up the plot.
 
 (fill)=
 
@@ -2106,8 +2108,9 @@ A value mapped onto a range, clamped to the range.
 {#scalenode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#scalenode-domain){.headerlink}
 : The values mapped to the range's ends, or `all` for every value the input takes, in every frame
-  of a sampled field: the input is then a field, times a value plus a value. Defaults to the
-  extent of the values shown.
+  of a sampled field, across every mark of the view that maps the same input: the input is then a
+  field of the row, or joined to it, times a value plus a value. Defaults to the extent of the
+  values shown.
 
 {#scalenode-center .member}
 **`center`**`?: number | null` [¶](#scalenode-center){.headerlink}
@@ -2141,8 +2144,9 @@ A value mapped through a colormap.
 {#colormapnode-domain .member}
 **`domain`**`?: [low: number, high: number] | 'all'` [¶](#colormapnode-domain){.headerlink}
 : The values mapped to the colormap's ends, or `all` for every value the input takes, in every
-  frame of a sampled field: the input is then a field, times a value plus a value. Defaults to the
-  extent of the values shown. A categorical map ignores it.
+  frame of a sampled field, across every mark of the view that maps the same input through the
+  same colormap: the input is then a field of the row, or joined to it, times a value plus a
+  value. Defaults to the extent of the values shown. A categorical map ignores it.
 
 {#colormapnode-center .member}
 **`center`**`?: number | null` [¶](#colormapnode-center){.headerlink}
@@ -2634,7 +2638,8 @@ Something that happened in a view, as [`view.on`](#view-on) reports it.
 
 {#viewevent-hovered .member}
 **`'hovered'`** [¶](#viewevent-hovered){.headerlink}
-: The hovered row changed: [`view.hovered`](#view-hovered).
+: The hovered row changed, or the sample hovered on a line tracing a sampled field:
+  [`view.hovered`](#view-hovered).
 
   {#viewevent-hovered-hit .member}
   **`hit`**`:` [`Hit`](#hit) `| null` [¶](#viewevent-hovered-hit){.headerlink}
@@ -2663,8 +2668,8 @@ Something that happened in a view, as [`view.on`](#view-on) reports it.
 
 {#viewevent-at .member}
 **`'at'`**`: number` [¶](#viewevent-at){.headerlink}
-: The axis coordinate shown changed: [`view.at`](#view-at). A press on a plot whose input scrubs, as
-  [`controls.gestures`](#controls-gestures) says, moved it.
+: The axis coordinate shown changed: [`view.at`](#view-at). A drag of a plot's playhead line, or a click
+  elsewhere on the plot, moved it (see [`controls.gestures`](#controls-gestures)).
 
 {#viewevent-area .member}
 **`'area'`**`: [number, number, number, number]` [¶](#viewevent-area){.headerlink}
@@ -3069,7 +3074,8 @@ coordinate and values the line draws at the hit itself.
 
 {#sample-across .member}
 **`across`**`?: number` [¶](#sample-across){.headerlink}
-: For a line of `[x, y]`, the value it draws across the plot at the hit.
+: For a line of `[x, y]`, the value it draws across the plot at the hit. Every hit on such a line
+  has it.
 
 (stats)=
 

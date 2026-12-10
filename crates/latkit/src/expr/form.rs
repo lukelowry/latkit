@@ -556,7 +556,8 @@ kinds! {
         /// The value mapped.
         value: Expr,
         /// The values mapped to the range's ends, or `all` for every value the input takes, in
-        /// every frame of a sampled field: the input is then a field, times a value plus a value.
+        /// every frame of a sampled field, across every mark of the view that maps the same input:
+        /// the input is then a field of the row, or joined to it, times a value plus a value.
         /// Defaults to the extent of the values shown.
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
@@ -581,8 +582,10 @@ kinds! {
         /// with `values`, the place among them of the one it equals.
         value: Expr,
         /// The values mapped to the colormap's ends, or `all` for every value the input takes, in
-        /// every frame of a sampled field: the input is then a field, times a value plus a value.
-        /// Defaults to the extent of the values shown. A categorical map ignores it.
+        /// every frame of a sampled field, across every mark of the view that maps the same input
+        /// through the same colormap: the input is then a field of the row, or joined to it, times
+        /// a value plus a value. Defaults to the extent of the values shown. A categorical map
+        /// ignores it.
         #[serde(default)]
         #[schemars(extend("tsType" = "[low: number, high: number] | 'all'"))]
         domain: Option<DomainForm>,

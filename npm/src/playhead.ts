@@ -6,8 +6,8 @@ import { emit, Handle, inner, wasm } from './internal.js';
 /**
  * A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
  * while it plays. Views that follow it show the same coordinate in the same frame, and the page
- * runs nothing per frame to move them. Scrubbing a view that follows it moves it, and every other
- * view that follows it.
+ * runs nothing per frame to move them. Dragging the playhead line of a view that follows it, or
+ * clicking elsewhere on its plot, moves it, and every other view that follows it.
  *
  * ```ts
  * const playhead = new Playhead({ span: [0, duration] });
@@ -37,8 +37,7 @@ export class Playhead extends Handle {
   }
 
   /**
-   * The axis coordinate it is at. Setting it moves every view that follows it at once, and stops a
-   * live playhead.
+   * The axis coordinate it is at. Setting it moves every view that follows it at once.
    */
   get at(): number {
     return playhead(this).at;
@@ -48,17 +47,14 @@ export class Playhead extends Handle {
     playhead(this).seek(at);
   }
 
-  /**
-   * Requested playback rate in axis units per second, backward when negative. While live, the
-   * measured rate of the span's end. Playback can slow as it approaches a growing end.
-   */
+  /** Playback rate in axis units per second, backward when negative. */
   get rate(): number {
     return playhead(this).rate;
   }
 
   /**
-   * Whether it is moving. A playhead that rests at the end of its span, live or with `atEnd`
-   * `wait`, is not playing until the span grows. `on('playing')` tells each change.
+   * Whether it moves or, with `atEnd` `wait`, waits on the end of its span for the span to grow.
+   * `on('playing')` tells each change.
    */
   get playing(): boolean {
     return playhead(this).playing;
@@ -73,31 +69,9 @@ export class Playhead extends Handle {
     playhead(this).play(rate);
   }
 
-  /** Stops it where it is, live or not. */
+  /** Stops it where it is. */
   pause(): void {
     playhead(this).pause();
-  }
-
-  /**
-   * Whether it plays along the end of its span while the page extends the span as data arrives, as
-   * a recording does. It trails the end by a little more than the time between arrivals, at the rate
-   * the end moves, so data that arrives in uneven chunks plays at an even pace, and eases to a stop
-   * at the end when no more arrives. Turning it on starts at the end. Seeking, playing, or pausing
-   * stops it, and turning it off pauses it where it is.
-   *
-   * ```ts
-   * playhead.live = true;
-   * // As frames arrive:
-   * data.append('Bus', times, { vm });
-   * playhead.span = [0, times.at(-1)];
-   * ```
-   */
-  get live(): boolean {
-    return playhead(this).live;
-  }
-
-  set live(live: boolean) {
-    playhead(this).live = live;
   }
 
   /** The coordinates it stays between, lowest first, or `null` to move anywhere. */
@@ -114,9 +88,11 @@ export class Playhead extends Handle {
    * What it does at the end of its span it plays toward.
    *
    * ```ts
-   * // Play a recording under way four times faster than it grows, then along its end.
+   * // Play a recording under way four times faster than it grows, then sit on its newest sample.
    * playhead.atEnd = 'wait';
    * playhead.play(4);
+   * // As each batch lands:
+   * playhead.span = [0, last];
    * ```
    */
   get atEnd(): AtEnd {
@@ -129,12 +105,12 @@ export class Playhead extends Handle {
 
   /**
    * Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
-   * and whenever it is set or scrubbed. Returns a function that stops it.
+   * and whenever it is set or dragged. Returns a function that stops it.
    */
   on(type: 'at', listener: (at: number) => void): () => void;
   /**
-   * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
-   * rests there for more. Returns a function that stops it.
+   * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span.
+   * One that waits there plays on. Returns a function that stops it.
    */
   on(type: 'playing', listener: (playing: boolean) => void): () => void;
   on(type: PlayheadEvent, listener: (value: never) => void): () => void {
@@ -173,9 +149,8 @@ type PlayheadEvent = 'at' | 'playing';
  *
  * - `stop`: it stops.
  * - `loop`: it wraps to the other end.
- * - `wait`: playing forward, it rests there, and plays on at its rate when the span grows, as a
- *   recording's does. It meets a growing end at the pace the end moves, so it does not stop at
- *   each arrival. Playing backward, it stops.
+ * - `wait`: playing forward, it waits there, still playing, and moves to each new end as the span
+ *   grows, so it sits on a growing recording's newest sample. Playing backward, it stops.
  */
 export type AtEnd = 'stop' | 'loop' | 'wait';
 

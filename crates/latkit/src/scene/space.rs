@@ -29,6 +29,13 @@ impl Default for Space {
     }
 }
 
+impl Space {
+    /// Whether it is the earth on the globe.
+    pub(crate) fn globe(&self) -> bool {
+        matches!(self, Space::Earth(earth) if earth.projection == Projection::Globe)
+    }
+}
+
 impl From<Earth> for Space {
     fn from(earth: Earth) -> Space {
         Space::Earth(earth)
@@ -58,6 +65,7 @@ impl From<Plot> for Space {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Earth {
     /// A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`.
+    /// Switching it compiles, decodes, and fades nothing.
     pub projection: Projection,
     /// The grid of longitude and latitude on the ground. Defaults to lines.
     pub grid: Grid,

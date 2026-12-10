@@ -401,7 +401,7 @@ impl Marks<'_> {
         cut: Cut,
         comets: bool,
     ) {
-        if !cut.opaque && Projection::of(&self.scene.space) == Projection::Globe {
+        if !cut.opaque && self.scene.space.globe() {
             self.backdrop(pass, drawn, inner, true);
         }
         if self.until.is_some() {

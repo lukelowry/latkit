@@ -1,6 +1,7 @@
 import {
   Data,
   Gpu,
+  Playhead,
   Tiles,
   TileStore,
   TileWriter,
@@ -163,6 +164,7 @@ export async function recording(
   resources.defer(() => canvas.remove());
   let now = performance.now();
   await gpu.step(now);
+  const opened = performance.now();
   const view = resources.use(
     await View.create(
       canvas,
@@ -176,19 +178,26 @@ export async function recording(
   );
   view.on('error', (e) => errors.push(e.message));
   view.on('failures', (all) => errors.push(...all.map((e) => e.message)));
+  // A playhead that waits on the newest sample, moved there as each batch lands.
+  const playhead = resources.use(new Playhead({ span: [0, 0], atEnd: 'wait' }));
+  playhead.play();
+  view.playhead = playhead;
+  /** Draws until the view is complete, with the frames it took and their CPU and GPU times. */
   const draw = async () => {
-    let cpu = 0;
+    let cpu = 0,
+      frames = 0;
     const device: number[] = [];
     const until = performance.now() + 10_000;
     do {
-      const frames = view.stats.frames;
+      const before = view.stats.frames;
       await gpu.step((now += 16.67));
-      if (view.stats.frames > frames) {
+      if (view.stats.frames > before) {
+        frames++;
         cpu += view.stats.cpuMs;
         if (view.stats.gpuMs) device.push(view.stats.gpuMs);
       }
       if (errors.length) throw new Error(errors[0]);
-      if (view.complete && !view.stats.tilesLoading && !view.wantsFrame) return { cpu, device };
+      if (view.complete && !view.stats.tilesLoading && !view.wantsFrame) return { cpu, device, frames };
       await gpu.done();
       if (view.stats.tilesLoading) await new Promise((resolve) => setTimeout(resolve, 0));
     } while (performance.now() < until);
@@ -198,11 +207,14 @@ export async function recording(
     append: number[] = [],
     cpu: number[] = [],
     device: number[] = [],
-    uploaded: number[] = [];
+    uploaded: number[] = [],
+    drawn: number[] = [];
   const samples = [];
   let startedTasks = 0,
-    wire = 0;
+    wire = 0,
+    behind = 0;
   await draw();
+  const firstCompleteMs = performance.now() - opened;
   for (let i = 0; i < batches; i++) {
     if (i === warm) startedTasks = await task();
     const { patch, encodeMs } = await batch(i);
@@ -217,8 +229,13 @@ export async function recording(
       if (i >= warm) appended[i] = performance.now();
     } else base.apply(patch);
     const written = performance.now() - started;
+    // The batch's newest sample, as the producer times them.
+    const newest = (framesPerBatch * (i + 1) - 1) / 100;
+    playhead.span = [0, newest];
     const rendered = await draw();
+    behind = Math.max(behind, newest - view.at);
     if (i >= warm) {
+      drawn.push(rendered.frames);
       wire += patch.length;
       encode.push(reader ? encodingMs[i]! : encodeMs);
       append.push(written);
@@ -243,6 +260,12 @@ export async function recording(
     chunk,
     batches,
     mainTaskMsPerUpdate,
+    firstCompleteMs,
+    // Frames a batch takes to draw whole: 1 draws it in the frame it lands, with no holes.
+    drawFrames: quantile(drawn, 0.5),
+    drawFramesMax: Math.max(...drawn),
+    // Axis seconds the playhead sits behind the newest sample once a batch draws.
+    playheadBehind: behind,
     fetched,
     fetchedByLevel,
     patchBytes: wire / (batches - warm),

@@ -5,11 +5,12 @@
 // scale plus its offset: the mark's, or the row's own (see `VALUE_TRACE_SCALE`). The other fields
 // a line reads at each point, the field it fills to, the field its color maps, and the field a line
 // of `[x, y]` draws across the plot, each have a ring of records of their own, laid out alike. A
-// line that colors each sample by its coordinate reads its trace's own records.
+// line that colors each sample by its coordinate, or of `[x, y]` with the coordinate on a side,
+// reads its trace's own records.
 import package::lib::types::{
     NONE, MISSING, TRACE_ROWS, TRACE_COUNT, TRACE_MOST, TRACE_GREATEST, VALUE_TRACE_SCALE, VALUE_TRACE_OFFSET,
     VALUE_COLOR_SCALE, VALUE_COLOR_OFFSET, VALUE_TRACE_X_SCALE, VALUE_TRACE_X_OFFSET, COLORMAP_CYCLIC,
-    COLOR_COORDINATES,
+    COLOR_COORDINATES, TRACE_ACROSS_COORDINATE, TRACE_UP_COORDINATE,
 };
 import package::lib::bind::{program_words, mark, word};
 import package::lib::words::word_quad;
@@ -59,6 +60,21 @@ fn scaled(value: u32, terms: vec2u) -> u32 {
     return select(bitcast<u32>(bitcast<f32>(value) * scale.x + scale.y), MISSING, missing);
 }
 
+// Coordinate parts `at`, high and low, times the scale whose bits are `terms.x` plus the offset
+// whose bits are `terms.y`, as high and low parts again. The high part takes the offset first, so
+// an offset near the coordinate keeps the low part's precision. Missing where the scale or the
+// offset is.
+fn scaled_coordinate(at: vec2u, terms: vec2u) -> vec2u {
+    let parts = bitcast<vec2f>(at) * bitcast<f32>(terms.x);
+    let missing = missing_bits(terms.x) | missing_bits(terms.y);
+    return select(bitcast<vec2u>(vec2f(parts.x + bitcast<f32>(terms.y), parts.y)), vec2u(MISSING, 0u), missing);
+}
+
+// The bits of coordinate parts `at` as one value.
+fn joined(at: vec2u) -> u32 {
+    return bitcast<u32>(bitcast<f32>(at.x) + bitcast<f32>(at.y));
+}
+
 // The value point `point` of `row`'s trace colors by, where the line colors each sample (see
 // `mark.color`): the entry of the point's own that gave the trace its value (`entry`, see
 // `trace_entry`), read from the field the color maps, or with `COLOR_COORDINATES` the point's
@@ -69,10 +85,7 @@ fn trace_color(base: TraceCursor, row: u32, point: u32, entry: u32) -> u32 {
     let terms = vec2u(mark_value(VALUE_COLOR_SCALE, row), mark_value(VALUE_COLOR_OFFSET, row));
     var value: u32;
     if (mark.flags & COLOR_COORDINATES) != 0u {
-        // The high part takes the offset first, so an offset near the coordinate keeps the low
-        // part's precision.
-        let x = bitcast<vec2f>(record.xy) * bitcast<f32>(terms.x);
-        value = bitcast<u32>(x.x + bitcast<f32>(terms.y) + x.y);
+        value = joined(scaled_coordinate(record.xy, terms));
     } else {
         let count = clamp((record.w >> TRACE_COUNT) & 0xFFu, 1u, TRACE_MOST);
         value = scaled(word(record.z + min(entry, count - 1u) * per + base.row), terms);
@@ -114,14 +127,23 @@ fn trace_read(base: TraceCursor, point: u32) -> vec3u {
 
 // Where point `point` of the row's trace draws: its coordinate's high and low parts, and the bits
 // of its value drawn, missing for a hidden point, then which of its entries gave the value. A line
-// of `[x, y]` draws at the value its field across the plot holds there instead of the coordinate,
-// as a high part with no low part, and hides the point where either field holds none. A hit
-// returns the last two words so the reader can identify the precise frame or bucket.
+// of `[x, y]` draws at what it draws across the plot instead of the coordinate: the value its field
+// across the plot holds there, as a high part with no low part, or the coordinate at that side's
+// scale. Its trace's own field then draws on the other side, and where the coordinate is drawn up
+// the plot, it is the value. It hides the point where a field holds none. A hit returns the last
+// two words so the reader can identify the precise frame or bucket.
 fn trace_entry(base: TraceCursor, point: u32) -> vec4u {
     let y = ring_entry(base, mark.trace, mark.trace_head, point);
     var at = y.xy;
     var value = trace_drawn(base, y.z);
-    if mark.trace_x != NONE {
+    if (mark.flags & TRACE_UP_COORDINATE) != 0u {
+        let x = scaled(y.z, base.scale_x);
+        at = vec2u(x, 0u);
+        value = select(joined(scaled_coordinate(y.xy, base.scale)), MISSING, missing_bits(x));
+    } else if (mark.flags & TRACE_ACROSS_COORDINATE) != 0u {
+        at = scaled_coordinate(y.xy, base.scale_x);
+        value = select(value, MISSING, missing_bits(at.x));
+    } else if mark.trace_x != NONE {
         let x = scaled(ring_entry(base, mark.trace_x, mark.trace_x_head, point).z, base.scale_x);
         at = vec2u(x, 0u);
         value = select(value, MISSING, missing_bits(x));

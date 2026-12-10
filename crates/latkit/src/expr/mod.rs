@@ -133,6 +133,18 @@ pub(crate) struct FieldRef {
     pub(crate) component: Option<u8>,
 }
 
+impl FieldRef {
+    /// Field `name` of the mark's own table, or component `component` of it.
+    pub(crate) fn own(name: Name, component: Option<u8>) -> FieldRef {
+        FieldRef { name, from: None, of: None, step: false, lag: 0.0, component }
+    }
+
+    /// Whether it reads a field of the mark's own table, not one joined to its rows.
+    pub(crate) fn is_own(&self) -> bool {
+        self.from.is_none() && self.of.is_none()
+    }
+}
+
 /// View state of each row: `selected`, `hovered`, `related` (one reference from a selected or
 /// hovered row), `pointer` (CSS pixels from a vertex to the pointer), `elapsed` (seconds since the
 /// view was created), `zoom` (the camera's zoom), or `coordinate` (the axis coordinate shown, or
@@ -194,7 +206,8 @@ pub(crate) enum Domain {
     /// Fitted to the extent of the values shown, computed by a reduction on the GPU.
     Fit,
     Fixed([f64; 2]),
-    /// The extent of every value the input takes, in every frame of a sampled field.
+    /// The extent of every value the input takes, in every frame of a sampled field, across every
+    /// mark of a view that maps the same input.
     All,
 }
 
@@ -512,7 +525,7 @@ impl Expr {
 
     /// Field `name` of the mark's own table, or one component of it.
     fn read(name: Name, component: Option<u8>) -> Expr {
-        node(Node::Field(FieldRef { name, from: None, of: None, step: false, lag: 0.0, component }))
+        node(Node::Field(FieldRef::own(name, component)))
     }
 
     fn map_fields(&self, f: &impl Fn(&FieldRef) -> FieldRef) -> Expr {
@@ -577,7 +590,7 @@ impl Expr {
     /// or step.
     pub(crate) fn own_field(&self) -> Option<&FieldRef> {
         match &*self.0 {
-            Node::Field(f) if f.from.is_none() && f.of.is_none() && f.component.is_none() => Some(f),
+            Node::Field(f) if f.is_own() && f.component.is_none() => Some(f),
             _ => None,
         }
     }
@@ -613,7 +626,9 @@ impl Mapped {
     }
 
     /// Sets the domain to the extent of every value the input takes, in every frame of a sampled
-    /// field, so colors stay put as the shown coordinate moves. The input must be a field, times a
+    /// field, so colors stay put as the shown coordinate moves. Every mark of a view that maps the
+    /// same input through the same colormap, or onto a range, shares it, so a quantity spread
+    /// across tables takes one scale. The input must be a field of the row, or joined to it, times a
     /// value plus a value, which may each read fields without frames, of the row or joined to it:
     /// `field("v") * field("base")` spans each row's values at its own base.
     #[must_use]

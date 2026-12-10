@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "files": ["scenes.js", "trace-outputs.ts"]
+  "files": ["scenes.js"]
 }

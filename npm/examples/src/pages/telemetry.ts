@@ -6,14 +6,14 @@
  * - Growing span: everything kept since the start, so the same width holds ever more frames.
  * - Sweep: fixed limits. The traces draw in from the left, up to the playhead, then the plot turns
  *   to the next page.
- * - Bursts: half a second of frames at a time, which the playhead plays at an even pace.
+ * - Bursts: half a second of frames at a time, which the playhead moves to as each arrives.
  * - Mixed rates: half the signals at 50 Hz, the rest at 5 Hz and 1 Hz, holding their last values.
  * - Setpoints and gaps: each signal steps to a target and follows it, and drops out now and then.
  * - Scrub a recording: a playhead loops over half a minute, and every view shows its moment.
  * - Recorded day: a day fetched span by span as time tiles, at the detail the plot needs.
  *
  * No monitor moves its plot: each plot's camera says how its range follows the timeline's
- * playhead, which plays along the end of the data at the pace the data arrives.
+ * playhead, which sits on the newest sample, moved there as each batch lands.
  *
  * A map of the areas shares its selection and hover with the plot: each signal references its area,
  * so an area lights its signals' traces, and a trace its area. Every 20 seconds one area dips and
@@ -331,8 +331,8 @@ const monitors: Record<Chosen['monitor'], (c: Open) => Promise<void>> = {
   async bursts(c) {
     const made = await views(c, (table, chosen) => [traces(table, chosen)], TRAILING);
     const { s } = made;
-    // Half a second of frames arrives at once. The timeline's playhead trails the end of the data
-    // at the pace it arrives, so the plot moves as evenly as when a frame arrives at a time.
+    // Half a second of frames arrives at once. The timeline's playhead moves to the newest of them,
+    // so the plot steps half a second at a time.
     const batch = RATE / 2;
     const [times, values] = [new Float64Array(batch), new Float32Array(batch * s.n)];
     feed(c, made, 3 * WINDOW, (patch, t, frame) => {

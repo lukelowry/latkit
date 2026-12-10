@@ -98,11 +98,11 @@ fn scenes_match_builders() {
     }
     let Mark::Lines(squared) = trace(r#"{ "mul": ["$vm", "$vm"] }"#) else { unreachable!("lines") };
     assert_eq!(squared.trace.and_then(|trace| trace.y.field().cloned()), None);
-    // `[x, y]` traces one field across the plot and another up it, each as one side is read. An x
-    // of the axis coordinate is the trace up the plot alone.
+    // `[x, y]` draws two sides against each other, each read as one side is, the coordinate too.
     let phasor = Lines::of("d", "t").trace((field("vr"), field("vi") * 100.0));
     assert_eq!(trace(r#"["vr", { "mul": ["$vi", 100] }]"#), phasor.into());
-    assert_eq!(trace(r#"[{ "state": "coordinate" }, "$vm"]"#), Lines::of("d", "t").trace("vm").into());
+    let up = Lines::of("d", "t").trace((field("vm"), crate::coordinate()));
+    assert_eq!(trace(r#"["vm", { "state": "coordinate" }]"#), up.into());
     let three = r#"{ "lines": ["d", "t"], "trace": ["vr", "vi", "vm"] }"#;
     assert!(serde_json::from_str::<Mark>(three).is_err(), "a trace has two sides at most");
 }
@@ -299,6 +299,13 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
         draw((field("v") * field("x").from_table("joined", "T")).colormap(Colormap::VIRIDIS).domain_all().into());
     let terms = Terms::Rows(std::sync::Arc::new([field("x").from_table("joined", "T"), 0.0.into()]));
     assert!(matches!(&base.extents[..], [e] if e.terms == terms), "a scale joined to each row");
+    let input = field("v").from_table("joined", "T") * field("x");
+    let through = draw(input.clone().colormap(Colormap::VIRIDIS).domain_all().into());
+    let terms = Terms::Rows(std::sync::Arc::new([field("x"), 0.0.into()]));
+    let shared = std::sync::Arc::new((input, Some(Colormap::VIRIDIS)));
+    let read =
+        |e: &crate::expr::compile::Extent| e.terms == terms && !e.field.is_own() && e.shared == Some(shared.clone());
+    assert!(matches!(&through.extents[..], [e] if read(e)), "a joined field at each row's own scale");
     let joined = field("v").from_table("joined", "T");
     for input in [field("v") * joined.clone(), joined.clone() * joined - field("v")] {
         let scene = Scene::new(Plane::default())
@@ -357,9 +364,9 @@ fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_
 
 #[cfg(feature = "gpu")]
 #[test]
-fn a_line_of_x_and_y_traces_two_sampled_fields_straight_and_unfilled_beside_no_other_trace() {
-    use crate::gpu::shaders::NONE;
-    use crate::{Data, Ids, Patch, Table};
+fn a_line_of_x_and_y_traces_two_sides_straight_and_unfilled_beside_no_other_trace() {
+    use crate::gpu::shaders::{NONE, TRACE_ACROSS_COORDINATE, TRACE_UP_COORDINATE};
+    use crate::{Data, Ids, Patch, Table, coordinate};
     let data = Data::new("d");
     let table = Table::new("T", Ids::count(1)).field("x", vec![2.]);
     data.apply(Patch::new().set(table).append("T", [0.], [("vr", [1.]), ("vi", [2.])])).unwrap();
@@ -369,6 +376,15 @@ fn a_line_of_x_and_y_traces_two_sampled_fields_straight_and_unfilled_beside_no_o
     let compiled = compile(Scene::new(crate::Plot::default()).draw(phasor()), 0).unwrap().unwrap();
     assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
     assert!(compiled.drawing.trace != NONE && compiled.drawing.trace_x != NONE, "a column for each side");
+    for (sides, flag) in [
+        ((coordinate(), field("vi")), TRACE_ACROSS_COORDINATE),
+        ((field("vr"), coordinate() * 2.0), TRACE_UP_COORDINATE),
+    ] {
+        let line = Lines::of("d", "T").trace(sides);
+        let drawing = compile(Scene::new(crate::Plot::default()).draw(line), 0).unwrap().unwrap().drawing;
+        let (trace, across) = (drawing.trace, drawing.trace_x);
+        assert!(trace != NONE && across == trace && drawing.flags & flag != 0, "the coordinate of its field's samples");
+    }
     let fails_at = |scene: Scene, mark: usize, path: &str| {
         let error = compile(scene, mark).err().expect("an error");
         assert!(error.to_string().starts_with(&format!("{path}: ")), "{error}");
@@ -380,6 +396,8 @@ fn a_line_of_x_and_y_traces_two_sampled_fields_straight_and_unfilled_beside_no_o
     fails_at(beside, 1, "trace");
     let unsampled = Lines::of("d", "T").trace((field("x"), field("vi")));
     fails_at(Scene::new(crate::Plot::default()).draw(unsampled), 0, "trace[0].x");
+    let timeless = Lines::of("d", "T").trace((coordinate(), coordinate()));
+    fails_at(Scene::new(crate::Plot::default()).draw(timeless), 0, "trace");
 }
 
 #[cfg(feature = "gpu")]

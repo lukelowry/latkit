@@ -1,8 +1,8 @@
 /**
  * A page's timeline: the recorded span of a dataset with an axis, played live, paused, or
  * replayed, with playback controls under the canvas. It moves a playhead that every view of the
- * page follows. Live, the playhead plays along the end of the data at the pace the data arrives,
- * and the timeline forgets frames older than the span it keeps.
+ * page follows. Live, the playhead sits on the newest sample, moved there as each batch lands, and
+ * the timeline forgets frames older than the span it keeps.
  */
 import { Playhead } from 'latkit';
 import { h } from './dom.js';
@@ -11,7 +11,7 @@ import type { Timeline as Shown, TimelineOptions } from './page.js';
 export class Timeline implements Shown {
   mode: 'live' | 'playing' | 'paused' = 'live';
   /** The playhead the page's views follow. */
-  readonly playhead = new Playhead();
+  readonly playhead = new Playhead({ span: [0, 0], atEnd: 'wait' });
   #span: readonly [number, number] = [0, 0];
   readonly #toggle = h('button', { type: 'button', class: 'primary' });
   readonly #slider = h('input', {
@@ -47,14 +47,15 @@ export class Timeline implements Shown {
     document.addEventListener('visibilitychange', () => document.hidden && this.#pause(), {
       signal,
     });
-    this.playhead.on('at', (at) => this.#show(at));
-    this.playhead.on('playing', (playing) => {
-      if (playing) return;
-      // A replay that reaches the end goes live, and scrubbing a view stops a live one.
-      if (this.mode === 'playing') this.play();
-      else if (this.mode === 'live' && !this.playhead.live) this.#set('paused');
+    this.playhead.on('at', (at) => {
+      this.#show(at);
+      const end = at >= this.#span[1];
+      // Dragging the playhead or clicking a view moves it off the end, which leaves live, and a
+      // replay that reaches the end waits there, live.
+      if (this.mode === 'live' && !end) this.#pause();
+      else if (this.mode === 'playing' && end) this.#set('live');
     });
-    this.playhead.live = true;
+    this.playhead.play();
     signal.addEventListener('abort', () => this.playhead.destroy());
     this.#label();
   }
@@ -66,16 +67,17 @@ export class Timeline implements Shown {
   /** Goes live: shows the end of the data as it records. */
   play(): void {
     this.#set('live');
-    this.playhead.live = true;
+    this.playhead.at = this.#span[1];
+    this.playhead.play();
   }
 
   /** Plays the last `replay.seconds` at `replay.rate`, then goes live. */
   replay(): void {
     const { replay } = this.options;
     if (!replay) return;
+    this.#set('playing');
     this.playhead.at = Math.max(this.#span[0], this.#span[1] - replay.seconds);
     this.playhead.play(replay.rate);
-    this.#set('playing');
   }
 
   /**

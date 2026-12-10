@@ -131,8 +131,11 @@ impl Cache {
     }
 
     /// Releases what set `set` drew of the source of `tiles`. The source keeps its pieces, for a
-    /// set that draws it again.
+    /// set that draws it again, and a live recording keeps what the set drew no longer.
     pub(crate) fn release(&mut self, tiles: &Tiles, set: u64) {
+        if let Some(live) = &tiles.live {
+            live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.unpin(set);
+        }
         let Some(fetched) = self.sources.get_mut(&tiles.shared()) else { return };
         fetched.sets.unwatch(set);
         if let State::Open(holds) = &mut fetched.state {

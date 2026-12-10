@@ -16,7 +16,7 @@ Each call writes one operation. You can refill both buffers as soon as the call 
 Use the sampled field `voltage` for the bus color or a plot trace. Marks interpolate between samples. Use `field('voltage').step()` to hold each value until the next sample. Use `grid.forget(t)` to discard older history as a stream grows.
 
 To play the axis, give views a `Playhead`. Views that follow one show the same coordinate in the
-same frame, and scrubbing any of them moves it:
+same frame, and dragging the playhead line of any of them moves it:
 
 ```ts
 import { Playhead } from 'latkit';
@@ -34,16 +34,17 @@ for its interval. The recording stores these extrema in buckets of `8^k` frames 
 ## Follow the data in a plot
 
 A plot's camera says how its x range follows the coordinate the view shows, so a page moves
-nothing per frame. A live playhead plays along the end of its span at the pace data arrives:
+nothing per frame. A playhead that waits on the end of its span sits on the newest sample as
+the span grows:
 
 ```ts
-const playhead = new Playhead();
-playhead.live = true;
+const playhead = new Playhead({ at: t0, span: [t0, t0], atEnd: 'wait' });
+playhead.play();
 monitor.playhead = playhead;
 monitor.camera = { x: [-20, 0], follow: 'trail' }; // the last 20 seconds
 
-grid.append('Bus', t, { voltage }); // as each frame arrives
-playhead.span = [t - 60, t];
+grid.append('Bus', t, { voltage }); // as each batch arrives
+playhead.span = [t0, t];
 ```
 
 `trail` keeps the range's width and ends it at the coordinate. `grow` keeps its start, `page`
@@ -134,7 +135,7 @@ marks: [
 
 Each side is a field times a value plus a value, and both need frames at matching timestamps, or
 the line draws nothing. The x range shows values, so the plot has no playhead, follows no
-coordinate, and pans where it would scrub. The line draws every sample, or with `ahead: false` those
+coordinate, and every drag pans it. The line draws every sample, or with `ahead: false` those
 up to the coordinate shown, and a fit frames the values it draws. Every line of such a plot traces
 `[x, y]`, runs straight between samples, and fills nothing. It draws from its samples each frame,
 rather than keeping what it drew as the next section describes. A hit on the line carries its
@@ -173,7 +174,7 @@ appends or fetches.
 
 A new color draws every column again too, unless the mark's color reads what moves on its own:
 a sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which
-rows cover each pixel in place of their colors, and colors them as it shows them, so scrubbing a
+rows cover each pixel in place of their colors, and colors them as it shows them, so moving the playhead across a
 plot colored by the value shown costs a screen of pixels. Where more than two of its traces cover
 one pixel, those beneath the top one show in the color of the row just beneath it. A mark with a
 glow, a halo, or a fill, or one that colors each sample, keeps its colors. A mark that keeps rows

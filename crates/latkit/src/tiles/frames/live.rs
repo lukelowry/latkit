@@ -1,10 +1,13 @@
 //! The tiles of a live recording. Every view draws from the recording's own pages, and fetches the
-//! archived spans it needs that the recording no longer holds.
+//! archived spans it needs that the recording no longer holds. A batch plans the window again, at
+//! a cost the spans in the window bound, and adds only the entries the set did not hold: an append
+//! keeps the samples' lineage and layout, whatever the level, so views draw and upload only what
+//! it adds.
 use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
 use super::{At, Drawing, Fetched, MAX_REFINEMENTS, Seeks, Selection, recorded_bounds, sampled};
-use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames, detail};
+use crate::data::{Listed, Name, Run, Samples, Snapshot, bucket_frames};
 use crate::derive::Jobs;
 use crate::tiles::Span;
 use crate::tiles::sets::{FieldReads, Reading, Updated};
@@ -38,7 +41,7 @@ impl Drawing {
             }
             (state.recording.clone(), head)
         };
-        let same_window = self.settled.take().is_some_and(|(_, read, _)| read == *reading);
+        self.settled = None;
         let manifest = recording.listing("", "");
         let mut updated = Updated::default();
         if !self.based {
@@ -62,21 +65,6 @@ impl Drawing {
             let current = sampled(&head, listed).expect("declared");
             let rows = data.table(&listed.table).expect("declared").len();
             let tiling = &mut fetched.fields[file];
-            if reading.until.is_none() && !joined && same_window && reads == FieldReads::TRACE {
-                let before = sampled(data, listed).expect("declared");
-                if before.end() == listed.frames.end {
-                    continue;
-                }
-                let bounds = before.at(0).zip(recording.last_at(i));
-                if reading.across.is_none_or(|[lo, hi]| bounds.is_some_and(|(a, b)| lo <= a && b <= hi))
-                    && detail(listed.frames.end, reading.columns, reading.most) == 0
-                    && let Some(next) = extend_window(before, current, selected, listed.chunk, listed.levels.top())
-                {
-                    replace_samples(data, listed, next);
-                    updated.changed = true;
-                    continue;
-                }
-            }
             let mut last_wanted = None;
             let mut last_drawn = None;
             for _ in 0..=MAX_REFINEMENTS {
@@ -108,6 +96,16 @@ impl Drawing {
             }
         }
         updated.changed |= self.keep(set, &manifest.fields, data, fetched);
+        if updated.changed {
+            // The recording keeps what the set draws.
+            let mut state = live.lock().unwrap_or_else(PoisonError::into_inner);
+            state.recording.unpin(set);
+            for (file, selection) in self.selected.values() {
+                let runs =
+                    selection.iter().map(|(span, entries)| Run { level: span.level.into(), entries: entries.clone() });
+                state.recording.pin(set, *file, runs);
+            }
+        }
         if !updated.standing_in && !updated.renewing && updated.failure.is_none() {
             self.settled = Some((head.version(), reading.clone(), shown_bits));
         }
@@ -282,57 +280,6 @@ fn install_selection(
     false
 }
 
-/// The samples `before` with the frames and coarsest buckets appended since, taken from `current`.
-/// `None` when the window drew other levels, or the entries are not held, so spans are chosen
-/// again.
-fn extend_window(
-    before: &Samples,
-    current: &Samples,
-    selected: &mut Selection,
-    chunk: u32,
-    top: u32,
-) -> Option<Samples> {
-    let chunk = u64::from(chunk);
-    let old = before.end();
-    let end = current.end();
-    if old == 0 || old / bucket_frames(top) == 0 {
-        return None;
-    }
-    let raw = selected.partition_point(|(s, _)| s.level == 0);
-    if raw as u64 != old.div_ceil(chunk) || selected.last()?.0.level != top as u8 {
-        return None;
-    }
-    let mut added = Vec::new();
-    for level in [Some(0), (top != 0).then_some(top)].into_iter().flatten() {
-        let span = bucket_frames(level);
-        let range = old / span..end / span;
-        if range.is_empty() {
-            continue;
-        }
-        let run = Run { level, entries: range.clone() };
-        if !current.contains_run(&run) {
-            return None;
-        }
-        added.push(run);
-    }
-    let mut next = before.clone();
-    for run in added {
-        next.borrow_run(current, &run);
-        for index in run.entries.start / chunk..run.entries.end.div_ceil(chunk) {
-            let key = Span { level: run.level as u8, index };
-            let entries = index * chunk..(index + 1).saturating_mul(chunk).min(run.entries.end);
-            match selected.binary_search_by_key(&key, |(s, _)| *s) {
-                Ok(i) => selected[i].1.end = entries.end,
-                Err(i) => selected.insert(i, (key, entries)),
-            }
-        }
-    }
-    next.reads(0..end);
-    next.appended_to(before);
-    next.same_lineage(current);
-    Some(next)
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -342,7 +289,7 @@ mod tests {
     use crate::{Data, Ids, Patch, Pending, Recording, Table, Tiles};
 
     #[test]
-    fn a_trace_rejoining_the_same_window_reads_its_frames() {
+    fn a_trace_at_a_bucket_level_appends_each_batch_as_its_window_slides() {
         let base = Data::new("d");
         base.apply(Table::new("t", Ids::count(1))).unwrap();
         let mut recording = Recording::new(base.snapshot(), Some(8), 1 << 16).unwrap();
@@ -352,23 +299,32 @@ mod tests {
         let mut data = base.snapshot();
         let (counters, errors) = (crate::gpu::work::Counters::default(), Arc::default());
         let jobs = Jobs::new(None, Waker::noop(), &counters, &errors);
-        let reading = Reading {
-            across: Some([1., 3.]),
-            columns: 100,
-            most: 100,
-            fields: vec![("d".into(), "t".into(), "v".into(), FieldReads::TRACE)],
-            ..Reading::default()
+        let lineage = |data: &Snapshot| match data.table("t").unwrap().field_named("v") {
+            Some(crate::data::Field::Sampled(samples, _)) => samples.lineage(),
+            _ => unreachable!("sampled"),
         };
-        for seq in 1..=3 {
-            let at = seq as f64;
-            let batch = recording.append(seq, Patch::new().append("t", [at], [("v", [at])])).unwrap();
-            let heads: &[u32] = if seq == 3 { &[0] } else { &[] };
-            assert!(tiles.install(seq, &batch.encode_fields(Some(&[]), heads), None).unwrap());
-            drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
-            let expected = (seq != 2).then_some(crate::Value::Number(at));
-            assert_eq!(data.get("t", 0_u64, "v", at), expected);
+        let mut first = None;
+        // Batches of five frames, read 64 frames at a time over four columns: buckets of eight.
+        for seq in 1..=40_u64 {
+            let at: Vec<_> = ((seq - 1) * 5..seq * 5).map(|frame| frame as f64).collect();
+            tiles.advance(&recording.append(seq, Patch::new().append("t", &at, [("v", at.clone())])).unwrap()).unwrap();
+            let end = (seq * 5 - 1) as f64;
+            let reading = Reading {
+                across: Some([end - 63.0, end]),
+                columns: 4,
+                most: 1000,
+                fields: vec![("d".into(), "t".into(), "v".into(), FieldReads::TRACE)],
+                ..Reading::default()
+            };
+            let updated = drawing.update(1, &"d".into(), &mut data, (&reading, None), &mut fetched, &jobs);
+            assert!(updated.changed && !updated.standing_in, "batch {seq} draws what the recording holds");
+            assert_eq!(*first.get_or_insert(lineage(&data)), lineage(&data), "batch {seq} keeps the lineage");
+            let (samples, whole) = (sampled(&data, &recording.listing("", "").fields[0]).unwrap(), seq * 5 / 8);
+            let bucket = || Run { level: 1, entries: whole - 1..whole };
+            assert!(seq < 8 || samples.contains_run(&bucket()), "batch {seq} reads whole buckets");
+            let newest = (seq * 5 % 8 != 0).then_some(crate::Value::Number(end));
+            assert_eq!(data.get("t", 0_u64, "v", end), newest, "batch {seq} reads frames past them");
         }
-        assert_eq!(data.get("t", 0_u64, "v", 1.0), Some(crate::Value::Number(1.0)));
     }
 
     #[test]

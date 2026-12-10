@@ -133,7 +133,8 @@ export class View extends Handle {
       region?: Rect;
       /**
        * Where the view looks first. Without a center and zoom (or a plot's `x`), it frames
-       * everything drawn, at the camera's pitch and bearing.
+       * everything drawn once its marks are ready, at the camera's pitch and bearing, and fetches
+       * no tiles before. Tiles count toward no fit.
        */
       camera?: Partial<Camera>;
       /** Datasets to draw besides those the scene uses. See {@link View.sources}. */
@@ -266,7 +267,7 @@ export class View extends Handle {
 
   /**
    * The playhead the view follows, or `null`. The view shows the playhead's coordinate as its `at`
-   * from the frame it moves in, and scrubbing the view moves the playhead.
+   * from the frame it moves in, and dragging its playhead line moves the playhead.
    */
   get playhead(): Playhead | null {
     return this.#playhead;
@@ -325,8 +326,8 @@ export class View extends Handle {
    * `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
    * (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
    * colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
-   * event reports each change. Two marks whose colors map the same input over every value share
-   * these ends.
+   * event reports each change. Marks whose colors map the same input through the same colormap
+   * over every value share these ends, from the least to the greatest each spans.
    *
    * ```ts
    * view.on('domains', ([buses]) => (colorbar.domain = buses));
@@ -425,8 +426,9 @@ export class View extends Handle {
    * reveal asked for while another fit is due follows that fit instead. Defaults to every row. It
    * applies once the rows have their places (their data streamed, any layout placed them, and they
    * eased there), a frame or two later when the GPU must measure the extent. With nothing drawn to
-   * frame, it frames the rows that arrive later. Until a view's first fit applies, it shows only
-   * its background. A fit frames the earth at most at zoom 16, which is also where it frames a
+   * frame, it frames the rows that arrive later. Marks of tiles, which draw where the camera looks,
+   * frame nothing. Until a view's first fit applies, it shows only its background and fetches no
+   * tiles. A fit frames the earth at most at zoom 16, which is also where it frames a
    * single point. Resolves to the camera it framed, or to
    * `null` when a camera move or another fit replaces it.
    */

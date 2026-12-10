@@ -7,7 +7,9 @@
 //! press connects when any input connects, on a row of a draggable mark it drags the row,
 //! and elsewhere it does its input's action. A press that does not move clicks. With Shift,
 //! Control, or Meta it toggles its row in the selection. With cycling on, clicking again where
-//! nothing moved selects the next row under the point. A secondary press opens a menu when it does
+//! nothing moved selects the next row under the point. On a plot that shows an axis coordinate, a
+//! primary press on the playhead line drags it, and a click elsewhere moves it there, before it
+//! clicks. A secondary press opens a menu when it does
 //! not move, as does a touch or pen held still. A middle press only drags, and never clicks. Keys
 //! step. Every camera move is about the point of the screen the pointer is on, and holds the ground
 //! under it there (see `view/rig.rs`): a drag slides it, a turn and a zoom leave it in place, and
@@ -39,7 +41,7 @@ use super::probe::{Answer, Probed, Step, near};
 use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
 use crate::scene::{Action, Control, Gestures as Inputs};
-use crate::{Camera, Pending, Row, Rows, Scene, Space, Value};
+use crate::{Camera, Pending, Row, Rows, Scene, Value};
 
 /// CSS pixels a press moves before it drags or pans.
 const SLOP: f32 = 4.0;
@@ -106,7 +108,7 @@ pub(crate) enum Gesture {
         pointer: u32,
         last: [f32; 2],
     },
-    /// A drag across a plot that moves the coordinate shown with the pointer.
+    /// A drag of the playhead line, which moves the coordinate shown with the pointer.
     Scrub {
         pointer: u32,
     },
@@ -201,12 +203,16 @@ struct Finding {
 }
 
 impl Gestures {
-    pub(crate) fn cursor(&self, hovered: Option<&Probed>, scene: &Scene) -> Cursor {
+    /// The cursor for the gesture under way, or for what lies under the pointer: the playhead line
+    /// when `on_line`, or else the row `hovered`.
+    pub(crate) fn cursor(&self, hovered: Option<&Probed>, scene: &Scene, on_line: bool) -> Cursor {
         match &self.now {
             Gesture::Drag { .. } | Gesture::Pan { .. } | Gesture::Turn { .. } | Gesture::Pinch { .. } => {
                 Cursor::Grabbing
             }
             Gesture::Box { .. } | Gesture::Connect { .. } => Cursor::Crosshair,
+            Gesture::Scrub { .. } => Cursor::Across,
+            _ if on_line => Cursor::Across,
             _ => match hovered.and_then(|p| scene.marks.get(p.hit.index)) {
                 Some(mark) if mark.style().interaction.drag => Cursor::Grab,
                 Some(mark) if mark.style().interaction.select => Cursor::Pointer,
@@ -557,10 +563,11 @@ impl View {
         }
     }
 
-    /// Hovers `hit`, reporting a change when the row or the traced sample differs. A
-    /// row the application hovered stays until the pointer or keys hover a row, or leave one.
+    /// Hovers `hit`, reporting a change when the row or the traced sample differs, as its frame,
+    /// where it lies, or what the line draws there. A row the application hovered stays until the
+    /// pointer or keys hover a row, or leave one.
     fn hover(&mut self, hit: Option<Hit>, trigger: Trigger) {
-        let spot = hit.as_ref().map(|h| (h.row.clone(), h.sample.map(|s| s.frame)));
+        let spot = hit.as_ref().map(|h| (h.row.clone(), h.sample));
         if spot == self.focus.spot {
             return;
         }
@@ -575,9 +582,10 @@ impl View {
     }
 
     /// Decides what a press does, by what its input does. A box starts regardless of what lies
-    /// under the press. Otherwise a release clicks or opens a menu, and a move turns, connects,
-    /// drags the row, or does its input's action. A click, and a drag that a row under the press
-    /// could take, wait for the probe's answer to say what lies there. A turn takes no row.
+    /// under the press, and a primary press on the playhead line drags the line. Otherwise a
+    /// release clicks or opens a menu, and a move turns, connects, drags the row, or does its
+    /// input's action. A click, and a drag that a row under the press could take, wait for the
+    /// probe's answer to say what lies there. A turn takes no row.
     fn pressed(&mut self) {
         let Gesture::Press { pointer, button, from, trigger, answer, released, earlier, .. } = &self.gestures.now
         else {
@@ -594,6 +602,14 @@ impl View {
                 self.boxed([from, to], zooms, trigger);
             } else {
                 self.gestures.now = Gesture::Box { pointer, from, to, zooms };
+            }
+            return;
+        }
+        // Whatever lies under it, a press on the playhead line drags the line once it moves.
+        if button == Button::Primary && !released && self.on_playhead(from) {
+            if !near(from, to, SLOP) {
+                self.gestures.now = Gesture::Scrub { pointer };
+                self.seek(to);
             }
             return;
         }
@@ -641,12 +657,8 @@ impl View {
                 self.gestures.now = Gesture::Drag { pointer, probed, grab, from: held };
                 self.drag(Phase::Start, trigger);
             }
-            _ if action == Action::Scrub && self.scrubs() => {
-                self.gestures.now = Gesture::Scrub { pointer };
-                self.seek(to);
-            }
-            // Every other action pans here: a turn where the camera cannot turn, a scrub where it
-            // cannot scrub, and a connection from nothing that connects.
+            // Every other action pans here: a turn where the camera cannot turn, and a connection
+            // from nothing that connects.
             _ if action != Action::None => {
                 self.gestures.now = Gesture::Pan { pointer, last: from };
                 self.moved(pointer, to);
@@ -656,15 +668,14 @@ impl View {
     }
 
     /// A press released where it began: a click, a menu for the secondary button, and nothing for
-    /// the middle button, which only drags. Where the click's input scrubs, it also seeks.
+    /// the middle button, which only drags. On a plot that shows an axis coordinate, a click on the
+    /// plot first moves it there.
     fn tap(&mut self, button: Button, hit: Option<Probed>, trigger: Trigger) {
         match button {
             Button::Secondary => self.menu(trigger),
             Button::Middle => {}
             Button::Primary => {
-                if self.scrubs()
-                    && self.scene.controls.gestures.get(Control::Primary, trigger.modifiers) == Action::Scrub
-                {
+                if self.seeks() && self.on_plot(trigger.point) {
                     self.seek(trigger.point);
                 }
                 self.click(hit, trigger);
@@ -801,10 +812,18 @@ impl View {
         }
     }
 
-    /// Whether scrubbing moves the coordinate shown: on a plot whose x axis is the axis coordinate,
-    /// not one whose lines trace a field across it.
-    fn scrubs(&self) -> bool {
-        matches!(self.scene.space, Space::Plot(_)) && !self.scene.traces_x()
+    /// Whether `point`, in CSS pixels, lies on the playhead line: within the probe radius across
+    /// it, on the plot.
+    pub(super) fn on_playhead(&self, point: [f32; 2]) -> bool {
+        let x = f64::from(point[0]);
+        self.on_plot(point) && self.playhead_line().is_some_and(|at| (x - at).abs() <= f64::from(self.probe_radius()))
+    }
+
+    /// Whether `point`, in CSS pixels, lies on the plot, inside its axes.
+    fn on_plot(&self, point: [f32; 2]) -> bool {
+        let [left, top, right, bottom] = self.edges();
+        let [x, y] = point.map(f64::from);
+        (left..=right).contains(&x) && (top..=bottom).contains(&y)
     }
 
     /// Whether any input connects, so a press on an edge's end connects too.

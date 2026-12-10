@@ -170,7 +170,7 @@ const OVERRIDES: &[(&str, &[&str])] = &[
     ("JOINED", &["false", "true"]),
     ("TIMED", &["false", "true"]),
     ("VIEWED", &["false", "true"]),
-    ("PROJECTION", &["PROJECTION_PLANAR", "PROJECTION_MERCATOR", "PROJECTION_GLOBE", "PROJECTION_DYNAMIC"]),
+    ("PROJECTION", &["PROJECTION_PLANAR", "PROJECTION_DYNAMIC"]),
     ("PAINTED", &["false", "true"]),
     ("MARKER", &["MARKER_SHAPE", "MARKER_GAUGE", "MARKER_PIE", "MARKER_ICON", "MARKER_SYMBOL"]),
     // Options a mark's shaders hold only when the mark uses them.
@@ -734,11 +734,10 @@ fn combinations<'a>(
 /// path.
 fn made(module: &str, name: &str, constants: &[(&str, u32)], types: &naga::Module) -> bool {
     let value = |name: &str| constants.iter().find(|(n, _)| *n == name).map(|&(_, v)| v);
-    // Every geometry pipeline is specialized for its scene. Only the shared expression
-    // evaluator projects through any view at runtime (for pointer-dependent channels), and always
-    // does.
-    let dynamic = value("PROJECTION").map(|p| p == type_constant(types, "PROJECTION_DYNAMIC"));
-    if dynamic == Some(module != "raster::state") {
+    // Geometry pipelines project planar on a plot or plane, and dynamically on the earth. The
+    // shared expression evaluator projects through any view (for pointer-dependent channels), so
+    // it is always dynamic.
+    if module == "raster::state" && value("PROJECTION") == Some(type_constant(types, "PROJECTION_PLANAR")) {
         return false;
     }
     if module != "raster::state" && (value("JOINED") == Some(0) || value("TIMED") == Some(0)) {

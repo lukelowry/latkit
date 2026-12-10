@@ -20,8 +20,8 @@ use super::words::Kept;
 use super::{Camera, Event, Frame, View, uniforms};
 use crate::data::Keyed;
 use crate::derive::order::Order;
-use crate::expr::compile::{Deps, Extent, Reads};
-use crate::expr::linear::{Terms, applied};
+use crate::expr::compile::{Deps, Extent, Reads, Sharing};
+use crate::expr::linear::{Terms, applied, union};
 use crate::gpu::Inner;
 use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
@@ -303,6 +303,43 @@ impl View {
         }
     }
 
+    /// Writes each domain over every value into the marks that map through it: from the least to
+    /// the greatest that every mark mapping the same input through the same colormap spans, so a
+    /// quantity spread across tables shares one scale. Where its ends moved, what reads them
+    /// evaluates again.
+    fn share_domains(&mut self) {
+        let mut shared: Vec<(std::sync::Arc<Sharing>, [f64; 2])> = Vec::new();
+        for shown in &self.marks {
+            let Some(compiled) = &shown.compiled else { continue };
+            for (extent, span) in compiled.program.extents.iter().zip(&shown.spans) {
+                let (Some(sharing), Some(span)) = (&extent.shared, *span) else { continue };
+                match shared.iter_mut().find(|(s, _)| s == sharing) {
+                    Some((_, all)) => *all = union(*all, span),
+                    None => shared.push((sharing.clone(), span)),
+                }
+            }
+        }
+        if shared.is_empty() {
+            return;
+        }
+        for shown in &mut self.marks {
+            let Some(compiled) = &shown.compiled else { continue };
+            let mut moved = 0;
+            for extent in &compiled.program.extents {
+                let Some(sharing) = &extent.shared else { continue };
+                let Some((_, all)) = shared.iter().find(|(s, _)| s == sharing) else { continue };
+                let (at, ends) = (extent.constant as usize, extent.ends(*all).map(f32::to_bits));
+                if shown.constants[at + 1..at + 3] != ends {
+                    shown.constants[at + 1..at + 3].copy_from_slice(&ends);
+                    moved |= Reads::column(extent.column as usize);
+                }
+            }
+            if moved != 0 {
+                shown.columns_changed(moved, None);
+            }
+        }
+    }
+
     /// Ends a frame begun at `started`. Reports what it still waits on, records its stats, and
     /// requests the next frame if work remains (as work arriving between frames does). A frame
     /// without `input` (a picture's) requests no frame for probes and queries, which only input
@@ -541,7 +578,8 @@ impl View {
     }
 
     /// Updates every tile set to what the camera and plot window need, from the GPU's tile cache
-    /// and the pieces that arrived since. Tiles fetch and decode as they arrive.
+    /// and the pieces that arrived since. Tiles fetch and decode as they arrive. A camera a fit is
+    /// about to place needs no earth tiles.
     pub(super) fn update_tiles(&mut self, inner: &mut Inner) {
         let host = inner.host.clone();
         let projected = self.projected();
@@ -549,7 +587,7 @@ impl View {
         let sight = derive::sight::Sight { projected: &projected, size: self.size, earth };
         self.trace_tiles_changed = false;
         let reading = self.reading();
-        let asked = crate::tiles::Asked { sight: earth.then_some(&sight), reading: &reading };
+        let asked = crate::tiles::Asked { sight: (earth && !self.unplaced()).then_some(&sight), reading: &reading };
         let (waker, counters) = (self.waker.clone(), self.gpu.0.counters.clone());
         let errors = self.job_errors.clone();
         let jobs = derive::Jobs::new(host.as_deref(), &waker, &counters, &errors);
@@ -590,8 +628,8 @@ impl View {
     }
 
     /// Lays out each paged table's drawing, syncs every mark's columns, uploads the pages they need
-    /// within the frame's remaining upload budget, and swaps in each dataset whose pages have all
-    /// arrived, including those that just did.
+    /// within the frame's remaining upload budget, swaps in each dataset whose pages have all
+    /// arrived, including those that just did, and shares the domains the marks then map through.
     fn stream(&mut self, inner: &mut Inner) {
         let gpu = self.gpu.clone();
         self.lay_out_drawings();
@@ -602,6 +640,7 @@ impl View {
             self.limited = false;
             self.hold_to_share(inner);
         }
+        self.share_domains();
     }
 
     /// Every mark's uniform at its dynamic offset, then each one's copy for its opaque draw, then,
@@ -994,11 +1033,13 @@ impl View {
                 });
                 shown.constants[text.constant as usize] = code;
             }
-            for domain in &program.extents {
-                let column = &program.columns[domain.column as usize];
-                let table = || source.table_of(column, &self.snapshots).map(|(_, table)| table);
+            for (k, domain) in program.extents.iter().enumerate() {
                 let seen = &mut shown.histories;
-                if let Some(extent) = spanned(domain, &shown.tables, table, &self.snapshots, &column.name, seen) {
+                let Some(extent) = spanned(domain, &shown.tables, table, &self.snapshots, seen) else { continue };
+                // A shared domain's ends take in every mark's (see `share_domains`).
+                if domain.shared.is_some() {
+                    shown.spans[k] = Some(extent);
+                } else {
                     let at = domain.constant as usize;
                     shown.constants[at + 1..at + 3].copy_from_slice(&domain.ends(extent).map(f32::to_bits));
                 }
@@ -1045,7 +1086,11 @@ fn quiet_runs(
         crate::data::Field::Sampled(samples, _) => Some(samples),
         _ => None,
     };
-    let fields = [sampled(sides[0].field()?)?, sampled(sides[1].field()?)?];
+    // A side that draws the coordinate reads it from the other side's samples.
+    let planned = sampled(trace.planned()?)?;
+    let side = |traced: &crate::scene::lines::Traced| traced.field().map_or(Some(planned), |name| sampled(name));
+    let fields = [side(sides[0])?, side(sides[1])?];
+    quiet.coordinate = sides.iter().position(|traced| traced.field().is_none());
     let within = sides[0].scale().zip(sides[1].scale()).map(|(x, y)| {
         std::array::from_fn(|i| {
             let within = pixel[i] / [x[0], y[0]][i].abs();
@@ -1062,16 +1107,16 @@ fn quiet_runs(
 }
 
 /// The least and greatest of what `domain` spans, at the scale and offset its input reads them: the
-/// values or axis coordinates its traced column draws, from `tables`, or all that sampled field
-/// `field` of `table` holds, when a field it reads changed since `seen` recorded them. Each row
-/// reads its own scale and offset where they are not numbers. A history is read from the coarsest
-/// levels of detail, so it costs a few reads per row.
-fn spanned<'t>(
+/// values or axis coordinates its traced column draws, from `tables`, or all that its sampled field
+/// holds, read through the rows of the mark's table `table`, when a field it reads changed since
+/// `seen` recorded them. Each row reads its own scale and offset where they are not numbers, and
+/// the field in the row it joins. A history is read from the coarsest levels of detail, so it costs
+/// a few reads per row.
+fn spanned(
     domain: &Extent,
     tables: &Tables,
-    table: impl FnOnce() -> Option<&'t crate::data::Table>,
+    table: &crate::data::Table,
     all: &[crate::data::Snapshot],
-    field: &str,
     seen: &mut Vec<(u32, Vec<crate::data::Version>)>,
 ) -> Option<[f64; 2]> {
     if domain.drawn {
@@ -1083,16 +1128,17 @@ fn spanned<'t>(
         };
         return drawn.map(|extent| applied(extent, terms));
     }
-    let table = table()?;
     let rows = crate::expr::cpu::Rows::new(table, all);
-    let mut versions = vec![table.field_named(field)?.version()];
+    let (from, _) = rows.source(&domain.field)?;
+    let mut versions = vec![from.field_named(&domain.field.name)?.version()];
     if let Terms::Rows(terms) = &domain.terms {
-        // Each term's field in the table it is read from, and the reference that names its row.
+        // Each field read in the table it is read from, and the reference that names its row.
         let mut read = |f: &crate::expr::FieldRef| {
             let named = f.of.iter().filter_map(|reference| table.field_named(reference));
             let read = rows.source(f).and_then(|(from, _)| from.field_named(&f.name));
             versions.extend(named.chain(read).map(crate::data::Field::version));
         };
+        read(&domain.field);
         terms.iter().for_each(|term| term.for_each_field(&mut read));
     }
     if seen.iter().any(|(c, v)| *c == domain.constant && *v == versions) {
@@ -1100,5 +1146,5 @@ fn spanned<'t>(
     }
     seen.retain(|(c, _)| *c != domain.constant);
     seen.push((domain.constant, versions));
-    Some(rows.history(field, domain.coordinates, &domain.terms).unwrap_or([0.0, 1.0]))
+    Some(rows.history(&domain.field, domain.coordinates, &domain.terms).unwrap_or([0.0, 1.0]))
 }

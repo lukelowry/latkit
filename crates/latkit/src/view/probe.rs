@@ -301,7 +301,7 @@ impl View {
                     crate::Mark::Lines(lines) => lines
                         .trace
                         .as_ref()
-                        .and_then(|trace| Some((trace.y.field()?.clone(), shown.tables.plan()?.clone()))),
+                        .and_then(|trace| Some((trace.planned()?.clone(), shown.tables.plan()?.clone()))),
                     _ => None,
                 };
                 Held {

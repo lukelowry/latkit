@@ -9,8 +9,8 @@
  * its first moment to its last, or by how fast it moves there. Colored by where each run started,
  * neighbors share a color until chaos mixes them. The plot over time groups its frames into
  * extrema, where a color of another field has no sample to take, so it colors by start. Both plots
- * draw only up to the playhead, so the runs draw themselves in as it plays. Scrub the plot over
- * time to rewind them.
+ * draw only up to the playhead, so the runs draw themselves in as it plays. Drag the playhead line
+ * on the plot over time, or click where to go, to rewind them.
  */
 import {
   Data,

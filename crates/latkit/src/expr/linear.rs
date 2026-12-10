@@ -3,26 +3,37 @@
 
 use std::sync::Arc;
 
-use super::{Binary, Node, State, Unary, node};
+use super::{Binary, FieldRef, Node, State, Unary, node};
 use crate::{Expr, Name};
 
-/// What an expression reads at each sample: a sampled field of the mark's own table, or the
+/// What an expression reads at each sample: a field of the row, or of a row joined to it, or the
 /// sample's axis coordinate.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Read {
-    Field(Name),
+    Field(FieldRef),
     Coordinate,
+}
+
+impl Read {
+    /// The field of the mark's own table it reads, where it reads one.
+    pub(crate) fn own(&self) -> Option<&Name> {
+        match self {
+            Read::Field(f) if f.is_own() => Some(&f.name),
+            _ => None,
+        }
+    }
 }
 
 /// What an expression reads at each sample, and the scale and offset it reads it at.
 pub(crate) type Linear = (Read, [Expr; 2]);
 
-/// What `expr` reads at each sample, where it is a field of the mark's own table or the axis
+/// What `expr` reads at each sample, where it is a field, read at the sample, or the axis
 /// coordinate.
 pub(crate) fn read(expr: &Expr) -> Option<Read> {
     match &*expr.0 {
         Node::State(State::Coordinate) => Some(Read::Coordinate),
-        _ => expr.field_name().cloned().map(Read::Field),
+        Node::Field(f) if f.lag == 0.0 && !f.step && f.component.is_none() => Some(Read::Field(f.clone())),
+        _ => None,
     }
 }
 

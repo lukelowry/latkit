@@ -133,9 +133,10 @@ impl View {
     /// A reveal asked for while another fit is due follows that fit instead. It applies once
     /// positions settle: data has streamed, shapes are triangulated, any layout has placed the
     /// rows, and vertices have eased to their places. With nothing drawn to frame, it frames the
-    /// rows that arrive later. A fit frames the earth at most at zoom 16, which is also where it
-    /// frames a single point. Until the first fit
-    /// applies, frames show only the background. [`framed`](View::framed) says when it applies.
+    /// rows that arrive later. Marks of tiles, which draw where the camera looks, frame nothing. A
+    /// fit frames the earth at most at zoom 16, which is also where it frames a single point. Until
+    /// the first fit applies, frames show only the background, and the view fetches no tiles.
+    /// [`framed`](View::framed) says when it applies.
     pub fn fit(&mut self, fit: Fit) {
         if matches!(fit, Fit::Reveal(_)) && self.fitting.asked().is_some_and(|f| !matches!(f, Fit::Reveal(_))) {
             if let Some((_, mut replaced)) = self.fitting.next.replace((fit, Vec::new())) {
@@ -261,9 +262,10 @@ impl View {
             self.marks.iter().any(|m| m.kind() == MarkKind::Vertices && (m.transition.is_some() || m.begin.is_some()));
         let settled = !self.derived.placing() && !self.derived.shaping() && !easing;
         let all = matches!(self.fitting.wanted, Some(Fit::All | Fit::Tables(_)));
-        // Fitting everything uses a tiled table's row bounds, regardless of what is drawn. A mark
-        // with no rows has nothing to frame. It only delays a fit while no mark has rows.
-        let compiled = || self.marks.iter().filter(|m| m.compiled.is_some());
+        // Fitting everything uses a paged table's row bounds, regardless of what is drawn. A mark
+        // with no rows has nothing to frame. It only delays a fit while no mark has rows. Marks of
+        // vector tiles count toward no fit.
+        let compiled = || self.marks.iter().filter(|m| m.compiled.is_some() && self.counts(m));
         let staged = |m: &Shown| self.staged.get(&m.mark.style().data).is_some_and(|s| !s.is_empty());
         let drawn = |m: &Shown| (m.drawable() && !staged(m)) || (all && self.tiled_bounds(m).is_some());
         let empty = |m: &Shown| m.tables.synced() && m.held() == 0;
@@ -293,7 +295,7 @@ impl View {
                     && self
                         .marks
                         .iter()
-                        .filter(|m| m.measured())
+                        .filter(|m| m.measured() && self.counts(m))
                         .all(|m| m.failed() || (m.compiled.is_some() && empty(m)));
                 self.fitting.stalled = Some(if nothing { Stall::Empty } else { Stall::Work });
                 return None;
@@ -400,7 +402,7 @@ impl View {
         let mut hi = [f64::NEG_INFINITY; 3];
         let mut margin = 0.0_f64;
         for (i, shown) in self.marks.iter().enumerate() {
-            if !fits_table(fit, shown) {
+            if !fits_table(fit, shown) || !self.counts(shown) {
                 continue;
             }
             // A stroke reaches half its width from its path, its halo beyond that, and its markers
@@ -442,7 +444,7 @@ impl View {
     /// `Fit::All` once every mark is `ready` and only tiled tables are measured, their bounds.
     fn known(&self, fit: &Fit, ready: bool) -> Option<[f64; 4]> {
         let union = |a: [f64; 4], b: [f64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
-        let measured = || self.marks.iter().filter(|m| m.measured());
+        let measured = || self.marks.iter().filter(|m| m.measured() && self.counts(m));
         let gpu = measured().any(|m| m.drawable() && self.tiled_bounds(m).is_none());
         if !ready || gpu || !matches!(fit, Fit::All) {
             return None;
@@ -530,7 +532,13 @@ impl View {
         }
     }
 
-    /// The bounds of every row of `shown`'s tiled table, regardless of which tiles are drawn.
+    /// Whether fits frame what `shown` draws: not marks of vector tiles, whose rows follow the
+    /// camera.
+    fn counts(&self, shown: &Shown) -> bool {
+        !self.derived.tiles.vector(&shown.mark.style().data)
+    }
+
+    /// The bounds of every row of `shown`'s paged table, regardless of which tiles are drawn.
     fn tiled_bounds(&self, shown: &Shown) -> Option<[f64; 4]> {
         let style = shown.mark.style();
         self.derived.tiled.bounds(&style.data, &style.table)
@@ -651,7 +659,10 @@ impl Shown {
         if let crate::Mark::Lines(lines) = &self.mark
             && lines.fill.is_none()
             && matches!(*self.mark.style().visible.0, crate::expr::Node::Bool(true))
-            && let Some(scale) = lines.trace.as_ref().and_then(|trace| trace.y.scale())
+            && let Some(trace) = &lines.trace
+            // The values of a field drawn up the plot, not the coordinate.
+            && trace.y.field().is_some()
+            && let Some(scale) = trace.y.scale()
         {
             return PlotFit::Uniform(scale.map(|v| v as f32));
         }

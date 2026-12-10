@@ -128,83 +128,86 @@ const GEOMETRY: &str = "geometry";
 
 /// Whether `name` is a derived shape field of a tile's table. Properties of that name are skipped.
 pub(crate) fn shapes_field(name: &str) -> bool {
-    let flat = crate::Projection::Mercator;
-    [Shaping::Triangles(Some(flat)), Shaping::Path(flat)].iter().any(|s| *s.field_of(GEOMETRY) == *name)
+    [Shaping::Triangles { earth: true }, Shaping::Path].iter().any(|s| *s.field_of(GEOMETRY) == *name)
 }
 
-/// Decodes tile `key` from `bytes`, optionally gzip-compressed, into a patch setting each table of
-/// `tables`. Each feature of the table's layer and kind becomes a row (a multi-point, a row per
-/// point) with field `geometry`, its derived shape fields, and a field per property. A row's id is
-/// the tile's Hilbert curve id times [`FEATURES`], plus the row's index. `None` if `bytes` are not
-/// a tile.
-pub(crate) fn decode(bytes: &[u8], key: TileKey, tables: &[Decoded]) -> Option<Patch> {
+/// Decodes tile `key` from `bytes`, optionally gzip-compressed, into a patch per table of `tables`,
+/// in order, setting the table's rows. Each feature of the table's layer and kind becomes a row (a
+/// multi-point, a row per point) with field `geometry`, its derived shape fields, and a field per
+/// property. A row's id is the tile's Hilbert curve id times [`FEATURES`], plus the row's index. A
+/// table without such features gets an empty patch. `None` if `bytes` are not a tile.
+pub(crate) fn decode(bytes: &[u8], key: TileKey, tables: &[Decoded]) -> Option<Vec<Patch>> {
     let bytes = super::gunzipped(bytes).ok()?;
-    let layers = mvt::decode(&bytes, key)?;
+    let layers = mvt::decode(&bytes, key, |name| tables.iter().any(|d| d.layer == name))?;
     let first = super::pmtiles::tile_id(key) * FEATURES;
-    let mut patch = Patch::new();
-    for decoded in tables {
-        let Some(layer) = layers.iter().find(|l| l.name == decoded.layer) else { continue };
-        let mut shapes: Vec<Shape> = Vec::new();
-        let mut properties: Vec<&[(u32, Value)]> = Vec::new();
-        for feature in layer.features.iter().filter(|f| f.shape.kind() == decoded.kind) {
-            match &feature.shape {
-                Shape::Points(points) => {
-                    for &p in points {
-                        shapes.push(Shape::Points(vec![p]));
-                        properties.push(&feature.properties);
-                    }
-                }
-                shape => {
-                    shapes.push(shape.clone());
+    let table = |decoded: &Decoded| {
+        let layer = layers.iter().find(|l| l.name == decoded.layer)?;
+        rows(layer, decoded, first).map(|table| Patch::new().set(table))
+    };
+    Some(tables.iter().map(|decoded| table(decoded).unwrap_or_default()).collect())
+}
+
+/// The rows of table `decoded` from `layer`, with ids from `first`. `None` if it has none.
+fn rows(layer: &mvt::Layer, decoded: &Decoded, first: u64) -> Option<Table> {
+    let mut shapes: Vec<Shape> = Vec::new();
+    let mut properties: Vec<&[(u32, Value)]> = Vec::new();
+    for feature in layer.features.iter().filter(|f| f.shape.kind() == decoded.kind) {
+        match &feature.shape {
+            Shape::Points(points) => {
+                for &p in points {
+                    shapes.push(Shape::Points(vec![p]));
                     properties.push(&feature.properties);
                 }
             }
+            shape => {
+                shapes.push(shape.clone());
+                properties.push(&feature.properties);
+            }
         }
-        let count = shapes.len().min(FEATURES as usize);
-        if count == 0 {
+    }
+    let count = shapes.len().min(FEATURES as usize);
+    if count == 0 {
+        return None;
+    }
+    let ids: Ids = (0..count as u64).map(|k| first + k).collect::<Vec<_>>().into();
+    let geometry: Values = match decoded.kind {
+        Kind::Points => shapes[..count]
+            .iter()
+            .map(|s| if let Shape::Points(p) = s { p[0] } else { [f64::NAN; 2] })
+            .collect::<Vec<_>>()
+            .into(),
+        Kind::Lines => shapes
+            .into_iter()
+            .take(count)
+            .map(|s| if let Shape::Lines(parts) = s { parts } else { Vec::new() })
+            .collect::<Vec<_>>()
+            .into(),
+        Kind::Polygons => shapes
+            .into_iter()
+            .take(count)
+            .map(|s| if let Shape::Polygons(polygons) = s { polygons } else { Vec::new() })
+            .collect::<Vec<_>>()
+            .into(),
+    };
+    let depth = geometry.geometry().map_or(0, crate::data::Geometry::depth);
+    let mut table = Table::new(decoded.table.clone(), ids);
+    for &shaping in decoded.shapes.iter().filter(|s| s.takes(depth)) {
+        table = table.field(shaping.field_of(GEOMETRY), shaping.shapes_of(&geometry));
+    }
+    table = table.field(GEOMETRY, geometry);
+    for (k, key) in layer.keys.iter().enumerate() {
+        if key == GEOMETRY || shapes_field(key) {
             continue;
         }
-        let ids: Ids = (0..count as u64).map(|k| first + k).collect::<Vec<_>>().into();
-        let geometry: Values = match decoded.kind {
-            Kind::Points => shapes[..count]
-                .iter()
-                .map(|s| if let Shape::Points(p) = s { p[0] } else { [f64::NAN; 2] })
-                .collect::<Vec<_>>()
-                .into(),
-            Kind::Lines => shapes
-                .into_iter()
-                .take(count)
-                .map(|s| if let Shape::Lines(parts) = s { parts } else { Vec::new() })
-                .collect::<Vec<_>>()
-                .into(),
-            Kind::Polygons => shapes
-                .into_iter()
-                .take(count)
-                .map(|s| if let Shape::Polygons(polygons) = s { polygons } else { Vec::new() })
-                .collect::<Vec<_>>()
-                .into(),
-        };
-        let depth = geometry.geometry().map_or(0, crate::data::Geometry::depth);
-        let mut table = Table::new(decoded.table.clone(), ids);
-        for &shaping in decoded.shapes.iter().filter(|s| s.takes(depth)) {
-            table = table.field(shaping.field_of(GEOMETRY), shaping.shapes_of(&geometry));
+        let values: Vec<Option<Value>> = properties[..count]
+            .iter()
+            .map(|props| props.iter().find(|(i, _)| *i as usize == k).map(|(_, v)| v.clone()))
+            .collect();
+        if values.iter().any(Option::is_some) {
+            table = table.field(key.as_str(), Values::infer(&values));
         }
-        table = table.field(GEOMETRY, geometry);
-        for (k, key) in layer.keys.iter().enumerate() {
-            if key == GEOMETRY || shapes_field(key) {
-                continue;
-            }
-            let values: Vec<Option<Value>> = properties[..count]
-                .iter()
-                .map(|props| props.iter().find(|(i, _)| *i as usize == k).map(|(_, v)| v.clone()))
-                .collect();
-            if values.iter().any(Option::is_some) {
-                table = table.field(key.as_str(), Values::infer(&values));
-            }
-        }
-        patch = patch.set(table);
     }
-    Some(patch)
+    Some(table)
 }
 
 #[cfg(test)]
@@ -217,10 +220,10 @@ mod tests {
     fn a_tile_decodes_into_its_tables_rows() {
         let key = TileKey { z: 3, x: 2, y: 3 };
         let bytes = tile("water", 3, &square(100, 100, 1000), "bay");
-        let triangles = Shaping::Triangles(Some(crate::Projection::Globe));
+        let triangles = Shaping::Triangles { earth: true };
         let tables =
             [Decoded { layer: "water".into(), kind: Kind::Polygons, table: "water".into(), shapes: vec![triangles] }];
-        let patch = decode(&bytes, key, &tables).expect("a tile");
+        let [patch] = <[Patch; 1]>::try_from(decode(&bytes, key, &tables).expect("a tile")).expect("a patch per table");
         let data = Data::new("base");
         data.apply(patch).expect("valid");
         let data = data.snapshot();
@@ -233,7 +236,7 @@ mod tests {
         let triangles = water.get(id, "geometry.triangles");
         assert!(matches!(triangles, Some(Value::Path(points)) if points.len() >= 4));
         let other = [Decoded { layer: "water".into(), kind: Kind::Lines, table: "water".into(), shapes: Vec::new() }];
-        assert!(decode(&bytes, key, &other).expect("a tile").is_empty(), "no lines in it");
+        assert!(decode(&bytes, key, &other).expect("a tile")[0].is_empty(), "no lines in it");
     }
 
     #[test]

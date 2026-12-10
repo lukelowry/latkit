@@ -60,17 +60,6 @@ impl Playhead {
         Ok(())
     }
 
-    /// Whether it plays along the end of its span as the span grows.
-    #[wasm_bindgen(getter)]
-    pub fn live(&self) -> bool {
-        self.0.live()
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_live(&self, live: bool) {
-        self.0.set_live(live);
-    }
-
     /// What it does at the end of its span: `stop`, `loop`, or `wait`.
     #[wasm_bindgen(getter, js_name = atEnd)]
     pub fn at_end(&self) -> String {

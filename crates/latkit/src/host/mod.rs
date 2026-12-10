@@ -24,7 +24,9 @@ use std::sync::Arc;
 pub use browser::Browser;
 pub use job::Job;
 pub(crate) use job::Placement;
-pub(crate) use job::{Key, Shaping, shapes_answer};
+#[cfg(test)]
+pub(crate) use job::tile_bytes;
+pub(crate) use job::{Key, Shaping, shapes_answer, tile_answer};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use native::Native;
 

@@ -4,7 +4,7 @@ import package::lib::probe::{Reach, seen, reach, shown, allowed, instances, boxe
 import package::lib::mark::PRIMITIVE;
 import package::lib::path::PATH;
 import package::lib::read::missing_bits;
-import package::lib::trace::{trace_cursor, trace_entry};
+import package::lib::trace::{trace_cursor, trace_entry, joined};
 import package::lib::words::{word_quad, word_read, word_index, fullscreen};
 @group(2) @binding(18) var source: texture_2d_array<u32>;
 @group(2) @binding(20) var details: texture_2d_array<u32>;
@@ -28,7 +28,7 @@ fn reached_instance(i: u32) -> u32 {
 
 // What hit `r` on a trace reads, as bits: the value drawn up the plot at the hit, which entry of
 // the segment's nearer end gave its value, the value drawn across the plot there for a line of
-// `[x, y]`, and how far along the segment the hit lies.
+// `[x, y]`, its high and low parts joined, and how far along the segment the hit lies.
 fn trace_hit(r: Reach) -> vec4u {
     let base = trace_cursor(r.row);
     let past = r.t > 0.5;
@@ -36,7 +36,7 @@ fn trace_hit(r: Reach) -> vec4u {
     let b = trace_entry(base, r.segment + u32(!past));
     let near = select(a, b, past);
     var across = MISSING;
-    if mark.trace_x != NONE { across = between(a.x, b.x, r.t, near.x); }
+    if mark.trace_x != NONE { across = between(joined(a.xy), joined(b.xy), r.t, joined(near.xy)); }
     return vec4u(between(a.z, b.z, r.t, near.z), near.w, across, bitcast<u32>(r.t));
 }
 

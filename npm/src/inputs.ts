@@ -19,10 +19,6 @@ export type Action =
   | /** Selects the rows inside the box dragged, whatever lies under the press. */ 'box'
   | /** Zooms to frame the box dragged, whatever lies under the press. */ 'zoomBox'
   | /**
-     * On a plot, moves the axis coordinate shown with the pointer, reported as a `'at'` event, and a
-     * click there moves it too. Elsewhere, and on a plot whose lines trace `[x, y]`, it pans.
-     */ 'scrub'
-  | /**
      * Draws a connection from the vertex pressed, or drags an edge's end off its vertex, reported as a
      * `'connect'` event. Once any input connects, a drag from an edge's end connects whatever its
      * input. Elsewhere it pans.
@@ -380,8 +376,9 @@ export interface ColormapNode {
   value: ExprInput;
   /**
    * The values mapped to the colormap's ends, or `all` for every value the input takes, in every
-   * frame of a sampled field: the input is then a field, times a value plus a value. Defaults to the
-   * extent of the values shown. A categorical map ignores it.
+   * frame of a sampled field, across every mark of the view that maps the same input through the
+   * same colormap: the input is then a field of the row, or joined to it, times a value plus a
+   * value. Defaults to the extent of the values shown. A categorical map ignores it.
    */
   domain?: [low: number, high: number] | 'all';
   /**
@@ -413,13 +410,16 @@ export type Controls =
        *
        * The inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as
        * `primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about
-       * each other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,
-       * `scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a
-       * twist can `turn`, and a slide can `pan` or `tilt`.
+       * each other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`, or
+       * `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a twist can
+       * `turn`, and a slide can `pan` or `tilt`.
        *
        * Defaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and `pinch`
        * zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a draggable mark
        * drags the row, unless the input turns, tilts, or draws a box.
+       *
+       * On a plot that shows an axis coordinate, a `primary` drag that starts on its playhead line moves
+       * the line, and a click elsewhere moves it there, each reported as a `'at'` event.
        *
        * Every camera move is about the ground under the pointer, or between two fingers: a pan takes it
        * along, and a turn, a tilt, and a zoom leave it where it is. A released drag or pinch coasts, and
@@ -536,7 +536,10 @@ export type Direction =
  * zoom out until the world, or the globe, spans a third of the view's shorter side.
  */
 export interface Earth {
-  /** A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`. */
+  /**
+   * A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`. Switching it
+   * compiles, decodes, and fades nothing.
+   */
   projection?: Projection;
   /** The grid of longitude and latitude on the ground. Defaults to lines. */
   grid?: Grid;
@@ -1080,13 +1083,15 @@ export interface Lines extends MarkOptions, StrokeOptions {
    * What each row traces up the plot, across the data's axis: a sampled field's name, with or
    * without `$`, or an expression that multiplies the field by a value and adds one, such as
    * `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
-   * number it holds. `[x, y]` draws one such field across the plot and another up it, through each
-   * row's samples in the order they were recorded, where both have frames at matching timestamps.
-   * Required on a plot, and allowed only there. A field with no frames yet draws nothing until its
-   * first frame arrives. A continuous colormap can color each sample. A separate color field needs
-   * frames at matching timestamps, and the line takes the theme's missing color where they differ or
-   * a pixel column draws buckets of frames rather than frames. A fitted domain with a per-row gain
-   * or offset colors each row at the playhead.
+   * number it holds. `[x, y]` draws two sides against each other, one across the plot and one up it,
+   * through each row's samples in the order they were recorded. A side is such a field, or
+   * `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. Fields on
+   * both sides need frames at matching timestamps. Required on a plot, and allowed only there. A
+   * field with no frames yet draws nothing until its first frame arrives. A continuous colormap can
+   * color each sample. A separate color field needs frames at matching timestamps, and the line
+   * takes the theme's missing color where they differ. Where a pixel column draws buckets of frames,
+   * the line runs from each bucket's least value to its greatest, colored from its color's least to
+   * its greatest. A fitted domain with a per-row gain or offset colors each row at the playhead.
    */
   trace?: string | ExprInput | [string | ExprInput, string | ExprInput];
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
@@ -1450,8 +1455,9 @@ export interface ScaleNode {
   value: ExprInput;
   /**
    * The values mapped to the range's ends, or `all` for every value the input takes, in every frame
-   * of a sampled field: the input is then a field, times a value plus a value. Defaults to the
-   * extent of the values shown.
+   * of a sampled field, across every mark of the view that maps the same input: the input is then a
+   * field of the row, or joined to it, times a value plus a value. Defaults to the extent of the
+   * values shown.
    */
   domain?: [low: number, high: number] | 'all';
   /**
@@ -1700,8 +1706,9 @@ export type Title =
 /**
  * A sampled field's name, with or without `$`, or an expression that multiplies the field by a
  * value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
- * expression that does not read the field. `[x, y]` draws one such field across the plot and
- * another up it.
+ * expression that does not read the field. `[x, y]` draws two sides against each other, one across
+ * the plot and one up it. A side is such a field or `{ "state": "coordinate" }`, the sample's axis
+ * coordinate, times a value plus a value, so time can run up the plot.
  */
 export type Trace = string | ExprInput | [string | ExprInput, string | ExprInput];
 

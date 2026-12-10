@@ -23,11 +23,13 @@ use super::work::{Count, Counters};
 use crate::view::DEPTH;
 use crate::{Error, Space};
 
-/// How soon a requested pipeline is needed. Sooner compiles first. `Draw`: pipelines that frames
-/// draw with. `Text`: pipelines for the frames' text. `Answer`: pipelines that changes, lit rows,
-/// layers, and input need.
+/// How soon a requested pipeline is needed. Sooner compiles first. `Frame`: what every frame draws
+/// before its marks, the backdrop and the guides. `Draw`: pipelines that marks draw with. `Text`:
+/// pipelines for the frames' text. `Answer`: pipelines that changes, lit rows, layers, and input
+/// need.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Urgency {
+    Frame,
     Draw,
     Text,
     Answer,
@@ -59,32 +61,27 @@ pub(crate) enum Draw {
     Second,
 }
 
-/// Fixed geometry projection; shared expression kernels can still read any view.
+/// How a pipeline projects: onto a plot or plane, or as the frame says, reading its space and how
+/// far the earth is on the globe. Earth pipelines are dynamic, so a projection switch compiles
+/// nothing, and so are shared expression kernels, which read any view.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Projection {
     Planar,
-    Mercator,
-    Globe,
     Dynamic,
 }
 
 impl Projection {
     pub(crate) fn of(space: &Space) -> Self {
         match space {
-            Space::Earth(earth) => match earth.projection {
-                crate::Projection::Mercator => Self::Mercator,
-                crate::Projection::Globe => Self::Globe,
-            },
+            Space::Earth(_) => Self::Dynamic,
             _ => Self::Planar,
         }
     }
 
     fn code(self) -> u32 {
-        use super::shaders::{PROJECTION_DYNAMIC, PROJECTION_GLOBE, PROJECTION_MERCATOR, PROJECTION_PLANAR};
+        use super::shaders::{PROJECTION_DYNAMIC, PROJECTION_PLANAR};
         match self {
             Self::Planar => PROJECTION_PLANAR,
-            Self::Mercator => PROJECTION_MERCATOR,
-            Self::Globe => PROJECTION_GLOBE,
             Self::Dynamic => PROJECTION_DYNAMIC,
         }
     }
@@ -1148,11 +1145,11 @@ mod tests {
     #[test]
     fn geometry_free_entries_share_one_pipeline_across_mark_kinds_and_projections() {
         let finish = Variant::probe(Shader::Probe, super::super::shaders::POINTS).entry("finish");
-        let edge = Variant::probe(Shader::Probe, STROKES).path(PATH_GEOMETRY).projection(Projection::Globe);
+        let edge = Variant::probe(Shader::Probe, STROKES).path(PATH_GEOMETRY).projection(Projection::Dynamic);
         assert_eq!(finish, edge.entry("finish"));
-        assert_eq!(finish, finish.primitive(STROKES).path(PATH_GEOMETRY).projection(Projection::Mercator));
+        assert_eq!(finish, finish.primitive(STROKES).path(PATH_GEOMETRY).projection(Projection::Dynamic));
         assert_eq!(edge, edge.projection(Projection::Planar), "stroke queries read projected records");
         let point = Variant::probe(Shader::Probe, super::super::shaders::POINTS);
-        assert_ne!(point, point.projection(Projection::Globe), "point queries still project their vertices");
+        assert_ne!(point, point.projection(Projection::Dynamic), "point queries still project their vertices");
     }
 }
