@@ -2,8 +2,8 @@
 
 ## Schema
 
-Run `latkit schema` to print the schema used for both JSON validation and the npm types. The npm
-package ships the same file as `latkit/schema.json`, for editors and JSON Schema validators.
+`latkit schema` prints the schema that validates JSON and types the npm package, which ships it
+as `latkit/schema.json` for editors and JSON Schema validators.
 Inputs such as `Scene`, `Data`, and `Patch` appear under `$defs`, so a scene file validates
 against `latkit/schema.json#/$defs/Scene`. Results such as `Stats`, `Description`, and `Failure`
 appear under `outputs`.
@@ -89,12 +89,15 @@ and buckets of `8^k` frames at level `k`, for levels 0 to 21. A bucket is left o
 entries one level below it are stored, since it can be computed from them. Writers outside latkit
 should record frames as `append` changes.
 
-The 12-byte header contains the magic `LTP1` and the frame length. Readers reject any other magic,
-unknown operation or storage tags, truncated frames, and trailing bytes. Changing the wire layout changes the magic. A [sample frame](https://github.com/lukelowry/latkit/blob/main/crates/latkit/tests/fixtures/patch.hex) is included with the Rust tests.
+Readers reject any magic other than `LTP1`, unknown operation or storage tags, truncated frames,
+and trailing bytes. A change to the layout changes the magic. The Rust tests include a
+[sample frame](https://github.com/lukelowry/latkit/blob/main/crates/latkit/tests/fixtures/patch.hex).
 
 Absolute frame indexes are `u64`, and counts within an encoded run are `u32`. JavaScript builders
-accept only safe integers. In Rust, `Patch::from_bytes` decodes with the default `DecodeLimits`: a
-256 MiB frame and 512 MiB of decoded storage. `Patch::stream(read, limits)` takes other limits.
+accept only safe integers. A frame held whole (`Patch::from_bytes`, and `Data.apply` in the
+browser) decodes at any length, into at most eight times its length of storage.
+`Patch::stream(read, limits)` reads untrusted input within `DecodeLimits`, which defaults to a
+256 MiB frame and 512 MiB of decoded storage.
 
 ## Live recording index
 
@@ -145,7 +148,7 @@ Batch numbers and entry counts are unsigned 64-bit integers written as decimal s
 per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
 `k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of the field's
 `chunk`. The top-level `chunk` is the span size the writer gives every field, or 0 for each
-field's own: the most entries from 8 to 256 that keep one span of its frames under 1 MiB.
+field's [own](time-series.md#record-a-live-feed).
 `maxPendingBytes` is the most bytes of entries not yet archived that the writer holds. A reader
 holds as many bytes of entries, archived or not. `checkpoint.data` holds the entries not yet
 archived at batch `seq` of the checkpoint's `fields`, and `last` the coordinate of each one's last frame. A field that joined after the

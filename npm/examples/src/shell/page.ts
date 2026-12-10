@@ -15,6 +15,8 @@ export type Setting<T> = {
   readonly key?: string;
   /** Whether a change opens the page again, for a setting that decides what the page builds. */
   readonly reopens?: boolean;
+  /** Whether it applies, given the page's settings. Its control is disabled while it does not. */
+  readonly applies?: (settings: Readonly<Record<string, unknown>>) => boolean;
 } & (
   | { readonly kind: 'choice'; readonly options: readonly (readonly [string, T])[] }
   | { readonly kind: 'toggle' }
@@ -27,7 +29,7 @@ export type Setting<T> = {
     }
 );
 
-type Where = { section?: string; key?: string; reopens?: boolean };
+type Where = Pick<Setting<unknown>, 'section' | 'key' | 'reopens' | 'applies'>;
 
 /** A dropdown of `options`, keyed by their labels. Defaults to the first option. */
 export function choice<const T>(

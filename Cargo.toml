@@ -129,12 +129,13 @@ opt-level = "s"
 [profile.wasm.package.miniz_oxide]
 opt-level = "z"
 
-# The separately loaded archive worker has its own download budget.
+# The worker runs the jobs whose time grows with the data (pyramids, layouts, shapes, tiles, and
+# archives), so its core is built for speed. It loads separately, with its own download budget.
 [profile.wasm-jobs]
 inherits = "wasm"
 
 [profile.wasm-jobs.package.latkit]
-opt-level = "z"
+opt-level = 3
 
 [profile.wasm-dev]
 inherits = "wasm"

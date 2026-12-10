@@ -73,6 +73,20 @@ impl Default for DecodeLimits {
     }
 }
 
+impl DecodeLimits {
+    /// The limits for `len` bytes already held whole: the frame may be as long as they are, and
+    /// decoded storage may reach eight times their length, at least the defaults. Bytes in memory
+    /// fail for being malformed, never for their size, and a corrupt count still cannot ask for
+    /// more than its frame could fill.
+    fn held(len: usize) -> DecodeLimits {
+        let default = DecodeLimits::default();
+        DecodeLimits {
+            frame_bytes: len.max(default.frame_bytes),
+            decoded_bytes: len.saturating_mul(8).max(default.decoded_bytes),
+        }
+    }
+}
+
 const OP_AXIS: u8 = 0;
 const OP_REPLACE: u8 = 1;
 const OP_SET: u8 = 2;
@@ -171,7 +185,7 @@ pub(crate) fn values_bytes(values: &Values) -> Vec<u8> {
 /// the values.
 #[cfg(feature = "gpu")]
 pub(crate) fn read_values(bytes: &[u8]) -> Result<Values> {
-    let mut r = Reader { input: In::new(bytes), remaining: DecodeLimits::default().decoded_bytes };
+    let mut r = Reader { input: In::new(bytes), remaining: DecodeLimits::held(bytes.len()).decoded_bytes };
     let values = r.values()?;
     if !r.input.is_empty() {
         return Err(malformed("trailing bytes"));
@@ -179,10 +193,10 @@ pub(crate) fn read_values(bytes: &[u8]) -> Result<Values> {
     Ok(values)
 }
 
-/// Decodes one frame that fills `bytes` exactly, with default limits. Errors if `bytes` are
-/// malformed, truncated, or extend past the frame.
+/// Decodes one frame that fills `bytes` exactly, within the limits for bytes held whole. Errors if
+/// `bytes` are malformed, truncated, or extend past the frame.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Patch> {
-    match frame(bytes, DecodeLimits::default())? {
+    match frame(bytes, DecodeLimits::held(bytes.len()))? {
         Some((patch, used)) if used == bytes.len() => Ok(patch),
         Some(_) => Err(malformed("trailing bytes")),
         None => Err(malformed("truncated")),
@@ -192,7 +206,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Patch> {
 /// Reads the table body produced by the browser column writer using the patch table format.
 #[cfg(all(feature = "web", target_arch = "wasm32"))]
 pub fn read_table(bytes: &[u8]) -> Result<Table> {
-    let mut reader = Reader { input: In::new(bytes), remaining: DecodeLimits::default().decoded_bytes };
+    let mut reader = Reader { input: In::new(bytes), remaining: DecodeLimits::held(bytes.len()).decoded_bytes };
     let table = reader.table()?;
     if !reader.input.is_empty() {
         return Err(malformed("trailing table bytes"));

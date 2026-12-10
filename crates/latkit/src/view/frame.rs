@@ -611,16 +611,15 @@ impl View {
         if answers { self.next_query() } else { None }
     }
 
-    /// Writes the frame's uniform, its eye, every mark's uniform, and the overlay's sprites.
+    /// Writes the frame's uniform, its eye, what changed of the marks' uniforms, and the overlay's
+    /// sprites.
     fn write_uniforms(&mut self, frame: &wgsl::Frame, eye: &wgsl::Eye, sprites: &[wgsl::Sprite], marks: &[u8]) {
         let gpu = self.gpu.clone();
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
         let resources = self.resources.as_mut().expect("created");
         queue.write_buffer(&resources.frame, 0, bytemuck::bytes_of(frame));
         queue.write_buffer(resources.eye(), 0, bytemuck::bytes_of(eye));
-        if !marks.is_empty() {
-            queue.write_buffer(resources.marks(), 0, marks);
-        }
+        resources.write_marks(queue, marks);
         resources.fit_sprites(device, sprites.len());
         if !sprites.is_empty() {
             resources.sprites().write(queue, 0, bytemuck::cast_slice(sprites));

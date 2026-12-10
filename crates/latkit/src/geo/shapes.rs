@@ -98,13 +98,20 @@ pub(crate) fn earth_parts(parts: &[Vec<Point>]) -> Option<Vec<Vec<Point>>> {
 }
 
 /// Unwraps each ring of `polygon` so its longitudes are continuous, then shifts it by whole turns
-/// to start within 180 degrees of the outer ring's first point.
+/// to start within 180 degrees of the outer ring's first point. A ring whose longitudes travel a
+/// whole turn circles a pole, so it is closed along the pole its points lie nearer.
 fn unwrapped(polygon: &[Vec<Point>]) -> Vec<Vec<Point>> {
     let first = polygon.first().and_then(|r| r.first()).map_or(0.0, |p| p[0]);
     polygon
         .iter()
         .map(|ring| {
             let mut ring = unwrap(ring);
+            if let (Some(&a), Some(&b)) = (ring.first(), ring.last())
+                && (b[0] - a[0]).abs() > 180.0
+            {
+                let pole = if ring.iter().map(|p| p[1]).sum::<f64>() < 0.0 { -90.0 } else { 90.0 };
+                ring.extend([[b[0], pole], [a[0], pole]]);
+            }
             if let Some(start) = ring.first().map(|p| p[0]) {
                 let shift = 360.0 * turns(first - start);
                 if shift != 0.0 {
@@ -119,14 +126,18 @@ fn unwrapped(polygon: &[Vec<Point>]) -> Vec<Vec<Point>> {
 }
 
 /// Shifts each longitude of `line` by whole turns to within 180 degrees of the previous point's.
+/// Every longitude at a pole is one point, so a step along a pole, such as the edge that closes
+/// Antarctica from 180 to -180, keeps its longitudes as given.
 fn unwrap(line: &[Point]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(line.len());
-    for &p in line {
-        let mut p = p;
+    for (k, &p) in line.iter().enumerate() {
+        let mut q = p;
         if let Some(prev) = out.last() {
-            p[0] += 360.0 * turns(prev[0] - p[0]);
+            let a = line[k - 1];
+            let polar = a[1].abs() >= 90.0 && a[1] == p[1];
+            q[0] = if polar { prev[0] + (p[0] - a[0]) } else { p[0] + 360.0 * turns(prev[0] - p[0]) };
         }
-        out.push(p);
+        out.push(q);
     }
     out
 }
@@ -464,6 +475,15 @@ mod tests {
         let points = triangles(&[vec![ring]], true);
         assert!((covered(&points) - 2.0).abs() < 1e-9, "{}", covered(&points));
         assert!(points[1..].iter().all(|p| p[0] >= 179.0 && p[0] <= 181.0), "unwrapped east: {points:?}");
+        // Antarctica as Natural Earth closes it, along the pole from 180 to -180, stays on the map.
+        let land = vec![[0.0, -70.0], [180.0, -70.0], [180.0, -90.0], [-180.0, -90.0], [-180.0, -70.0], [0.0, -70.0]];
+        let points = triangles(&[vec![land]], true);
+        assert!((covered(&points) - 360.0 * 20.0).abs() < 1e-6, "{}", covered(&points));
+        assert!(points[1..].iter().all(|p| (-180.0..=180.0).contains(&p[0])), "within one world");
+        // A ring circling a pole with no points on it is closed along that pole.
+        let cap: Vec<Point> = (0..=36).map(|k| [-180.0 + 10.0 * f64::from(k), 80.0]).collect();
+        let points = triangles(&[vec![cap]], true);
+        assert!((covered(&points) - 360.0 * 10.0).abs() < 1e-6, "{}", covered(&points));
     }
 
     #[test]

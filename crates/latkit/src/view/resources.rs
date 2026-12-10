@@ -63,6 +63,8 @@ pub(crate) struct Resources {
     pub(crate) frame: wgpu::Buffer,
     eye: wgpu::Buffer,
     marks: Grown,
+    /// The bytes last written to `marks`, so a frame writes only what changed.
+    marks_written: Vec<u8>,
     program: Words,
     /// The rows each mark's focus draw lights.
     lit: Words,
@@ -108,6 +110,7 @@ impl Resources {
             frame: grown::buffer(device, "latkit frame", uniform, size_of::<wgsl::Frame>() as u64),
             eye: grown::buffer(device, "latkit eye", uniform, size_of::<wgsl::Eye>() as u64),
             marks: grown("latkit marks", uniform),
+            marks_written: Vec::new(),
             program: Words::new(device, retired, "latkit program"),
             lit: Words::new(device, retired, "latkit lit"),
             blocks: Words::new(device, retired, "latkit blocks"),
@@ -171,17 +174,31 @@ impl Resources {
         let count = marks + 1;
         let mut replaced = self.domains.ensure(device, (domains * 2).max(4));
         replaced |= self.extents.ensure(device, u64::from(wgsl::EXTENT_WORDS) * count);
-        replaced |= self.marks.ensure(device, MARK_STRIDE * (3 * count + markers));
         if replaced {
             self.generation += 1;
         }
+        self.fit_marks(device, 3 * count + markers);
     }
 
     /// Makes room for `count` mark uniforms: the marks' own, and after them the slates'.
     pub(crate) fn fit_marks(&mut self, device: &wgpu::Device, count: u64) {
         if self.marks.ensure(device, MARK_STRIDE * count) {
+            self.marks_written.clear();
             self.generation += 1;
         }
+    }
+
+    /// Writes the marks' uniforms: of each, only the words that differ from those last written.
+    /// A frame that changes no uniform, such as one that only moves the camera, writes none.
+    pub(crate) fn write_marks(&mut self, queue: &Queue, marks: &[u8]) {
+        let stride = MARK_STRIDE as usize;
+        for (k, block) in marks.chunks(stride).enumerate() {
+            let at = k * stride;
+            let Some(range) = changed(self.marks_written.get(at..at + block.len()), block) else { continue };
+            queue.write_buffer(&self.marks.buffer, (at + range.start) as u64, &block[range]);
+        }
+        self.marks_written.clear();
+        self.marks_written.extend_from_slice(marks);
     }
 
     /// The depth a pass drawing a slate of `size` pixels tests against. It keeps nothing between
@@ -347,10 +364,6 @@ impl Resources {
 
     pub(crate) fn program_words(&self) -> u64 {
         self.program.capacity()
-    }
-
-    pub(crate) fn marks(&self) -> &wgpu::Buffer {
-        &self.marks.buffer
     }
 
     pub(crate) fn domains(&self) -> &Words {
@@ -654,4 +667,15 @@ impl Drop for Resources {
             targets.retire(&self.retired);
         }
     }
+}
+
+/// The bytes of `now`, whole words, from the first that differs from `was` to the last. All of it
+/// when nothing was written there, and `None` when nothing differs.
+fn changed(was: Option<&[u8]>, now: &[u8]) -> Option<std::ops::Range<usize>> {
+    let Some(was) = was else { return Some(0..now.len()) };
+    let differs = |k: &usize| was[k * 4..k * 4 + 4] != now[k * 4..k * 4 + 4];
+    let words = now.len() / 4;
+    let first = (0..words).find(differs)?;
+    let last = (first..words).rev().find(differs).unwrap_or(first);
+    Some(first * 4..last * 4 + 4)
 }

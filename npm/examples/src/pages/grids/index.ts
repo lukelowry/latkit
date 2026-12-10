@@ -41,6 +41,9 @@ async function load(
   return { ...found, peak: { load: peak(found.load), generation: peak(found.generation) } };
 }
 
+/** Whether the grid is drawn on the earth, where the Earth settings apply. */
+const onEarth = (s: Readonly<Record<string, unknown>>) => s.layout === 'geography';
+
 export default page({
   settings: {
     grid: choice(
@@ -68,10 +71,14 @@ export default page({
         OpenStreetMap: 'planet',
         None: 'none',
       },
-      { section: 'Earth' },
+      { section: 'Earth', applies: onEarth },
     ),
-    globe: toggle('Globe', { value: true, key: 'g', section: 'Earth' }),
-    light: choice('Light', { Noon: 'noon', Now: 'now', Even: 'even' }, { section: 'Earth' }),
+    globe: toggle('Globe', { value: true, key: 'g', section: 'Earth', applies: onEarth }),
+    light: choice(
+      'Light',
+      { Noon: 'noon', Now: 'now', Even: 'even' },
+      { section: 'Earth', applies: onEarth },
+    ),
   },
 
   async open({ settings, signal, view, detail, caption, fail }) {

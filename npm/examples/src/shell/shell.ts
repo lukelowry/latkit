@@ -142,6 +142,8 @@ class OpenPage implements Context<Record<string, unknown>> {
   readonly #narrow = matchMedia('(max-width: 700px)');
   readonly #groups = new Map<string, HTMLElement>();
   readonly #keys = new Map<string, () => void>();
+  /** Enables or disables each control whose setting applies only with some settings. */
+  readonly #applying: (() => void)[] = [];
   readonly #actions = h('div');
   readonly #panel = h('div');
   readonly canvas: HTMLCanvasElement;
@@ -331,11 +333,21 @@ class OpenPage implements Context<Record<string, unknown>> {
       const title = setting.section ?? 'Settings';
       const body = this.#group(this.#panel, title);
       const set = (value: unknown) => void this.#change(name, value);
-      body.append(this.#control(setting, this.settings[name], set));
+      const control = this.#control(setting, this.settings[name], set);
+      body.append(control);
+      const { applies } = setting;
+      if (applies) {
+        const input = control.querySelector('select, input') ?? control;
+        const update = () => input.toggleAttribute('disabled', !applies(this.settings));
+        update();
+        this.#applying.push(update);
+      }
     }
   }
 
   #control(setting: Setting<unknown>, value: unknown, set: (value: unknown) => void): HTMLElement {
+    // A key does nothing while its setting does not apply.
+    const key = (run: () => void) => () => setting.applies?.(this.settings) !== false && run();
     if (setting.kind === 'toggle') {
       const button = h('button', { type: 'button', 'aria-pressed': String(value) }, setting.label);
       button.append(...kbd(setting.key));
@@ -345,7 +357,7 @@ class OpenPage implements Context<Record<string, unknown>> {
         set(on);
       };
       button.addEventListener('click', flip, { signal: this.signal });
-      if (setting.key) this.#keys.set(setting.key, flip);
+      if (setting.key) this.#keys.set(setting.key, key(flip));
       return button;
     }
     if (setting.kind === 'range') {
@@ -377,10 +389,13 @@ class OpenPage implements Context<Record<string, unknown>> {
       signal: this.signal,
     });
     if (setting.key)
-      this.#keys.set(setting.key, () => {
-        select.selectedIndex = (select.selectedIndex + 1) % options.length;
-        set(options[select.selectedIndex]![1]);
-      });
+      this.#keys.set(
+        setting.key,
+        key(() => {
+          select.selectedIndex = (select.selectedIndex + 1) % options.length;
+          set(options[select.selectedIndex]![1]);
+        }),
+      );
     return h(
       'label',
       { class: 'field' },
@@ -392,6 +407,7 @@ class OpenPage implements Context<Record<string, unknown>> {
   /** Sets `name` to `value`, updates the URL, and redraws every view's scene. */
   async #change(name: string, value: unknown): Promise<void> {
     this.settings[name] = value;
+    for (const update of this.#applying) update();
     const query = new URLSearchParams();
     for (const [key, setting] of Object.entries(this.page.settings ?? {}))
       if (this.settings[key] !== setting.value) query.set(key, String(this.settings[key]));
@@ -421,7 +437,16 @@ class OpenPage implements Context<Record<string, unknown>> {
     const prompt = 'Hover or select a row to see its fields.';
     const title = h('p', { class: 'note' }, prompt);
     const fields = h('dl', { class: 'fields' });
-    this.#panel.append(section('Inspect', true, title, fields));
+    // Screen readers hear the row the keys move to or a click picks, not every row the pointer
+    // passes over.
+    const spoken = h('p', { class: 'announce', 'aria-live': 'polite' });
+    const speak = () => {
+      const pairs = [...fields.querySelectorAll('dt')].map(
+        (dt) => `${dt.textContent} ${dt.nextElementSibling?.textContent ?? ''}`,
+      );
+      spoken.textContent = [title.textContent, ...pairs].join(', ');
+    };
+    this.#panel.append(section('Inspect', true, title, fields, spoken));
     let pinned: { view: View; hit: Hit } | undefined;
     const read = (view: View, { row, sample }: Hit) => {
       const data = view.snapshot(row.data);
@@ -444,9 +469,11 @@ class OpenPage implements Context<Record<string, unknown>> {
       }
     };
     for (const { view } of this.#views) {
-      view.on('hovered', ({ hit }) => {
-        if (hit) read(view, hit);
-        else if (pinned) read(pinned.view, pinned.hit);
+      view.on('hovered', ({ hit, trigger }) => {
+        if (hit) {
+          read(view, hit);
+          if (trigger.device === 'keyboard') speak();
+        } else if (pinned) read(pinned.view, pinned.hit);
         else {
           title.textContent = prompt;
           fields.replaceChildren();
@@ -455,6 +482,7 @@ class OpenPage implements Context<Record<string, unknown>> {
       view.on('click', ({ hit }) => {
         pinned = { view, hit };
         read(view, hit);
+        speak();
       });
     }
   }

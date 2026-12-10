@@ -76,7 +76,10 @@ export default page({
   settings,
   async open({ settings, signal, view }) {
     const { scene, camera, fit, sources } = await DRAW[settings.picture]();
-    signal.addEventListener('abort', () => sources?.forEach((data) => data.destroy()));
+    // A page closed while its picture was read frees the picture's datasets now.
+    const free = () => sources?.forEach((data) => data.destroy());
+    if (signal.aborted) return free();
+    signal.addEventListener('abort', free);
     const shown = await view(() => scene, { camera, sources });
     if (!camera && fit) void shown.fit(fit);
   },

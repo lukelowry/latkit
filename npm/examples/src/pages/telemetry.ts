@@ -74,7 +74,8 @@ const settings = {
   count: choice(
     'Signals',
     { '6': 6, '60': 60, '500': 500, '2,000': 2000, '10,000': 10_000 },
-    { value: 2000, reopens: true },
+    // The recorded day holds its own 64 signals.
+    { value: 2000, reopens: true, applies: (s) => s.monitor !== 'day' },
   ),
   color: choice('Color', { Area: 'area', Voltage: 'value' }, { key: 'c' }),
   past: toggle('Draw only up to the playhead', { key: 'p' }),
@@ -247,10 +248,14 @@ async function archived(c: Open, live: Data): Promise<Recording> {
       .catch(() => {});
   await clear();
   const writer = await TileWriter.create(live, { store: await TileStore.opfs(ARCHIVE) });
-  c.signal.addEventListener('abort', () => {
+  const close = () => {
     writer.destroy();
     void clear();
-  });
+  };
+  // A page closed while the writer opened closes it now.
+  if (c.signal.aborted) close();
+  else c.signal.addEventListener('abort', close);
+  c.signal.throwIfAborted();
   return { source: await writer.source(), record: (patch) => writer.append(patch) };
 }
 

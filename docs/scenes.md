@@ -16,9 +16,9 @@ Assign a new scene to `view.scene` to change the drawing. Check `view.failures` 
 
 ## Local tables
 
-For a static drawing, put the columns in `scene.tables`. A mark can draw `"Bus"` by name. Each field has one value per row. Rows are numbered from zero unless you supply `ids` beside `fields`. A reference uses those row IDs, including text IDs and nonconsecutive bus numbers. The [six-bus example](quickstart/cli.md) fits in one JSON file.
+For a static drawing, put the columns in `scene.tables`, and draw a table by name, such as `"Bus"`. Each field has one value per row. Rows are numbered from zero unless you supply `ids` beside `fields`, and references use those IDs, including text IDs and nonconsecutive bus numbers. The [six-bus example](quickstart/cli.md) fits in one JSON file.
 
-In JavaScript, `scene.tables` and `Data.replace` accept the same columns, including typed arrays. Use a dataset when you update rows, share data across views, or load tiles. Draw its table as `["grid", "Bus"]`. A scene can draw both local and external tables.
+In JavaScript, `scene.tables` and `Data.replace` accept the same columns, including typed arrays. Use a [dataset](data.md) to update rows, share data across views, or load tiles, and draw its table as `["grid", "Bus"]`. A scene can draw local tables and datasets together.
 
 ## Spaces
 
@@ -42,7 +42,7 @@ grows up the screen, or with `{ plane: { y: 'down' } }`, down it.
 | A [rotor speed trace](examples/frequency.md)                    | `lines` with a sampled field in `trace`     |
 | A filled region                                                 | `areas` with polygon geometry               |
 
-A mark reads its table and dataset. Set `pick: true` on lines and areas to make them respond to the pointer. Vertices, edges and plot traces support picking by default.
+Vertices, edges, and plot traces respond to the pointer. Set `pick: true` for other lines and for areas.
 
 Use `marker` to choose a vertex shape, icon, or symbol. Set `bearing` in degrees clockwise
 from up. Use `marker: 'none'` for a label alone.
@@ -54,9 +54,8 @@ point on each marker. An edge inherits its endpoint colors unless you set its co
 
 Use `flow` to show direction along a stroke. Negative speeds reverse the comets. Set their
 spacing, length, and width in `theme.flow`. For a net that connects several vertices, use
-`joins: [table, reference]`. On a plot, use `trace` to draw a sampled field over time.
-For example, `trace: field('vm').mul(100)` converts per-unit voltage to percent, and
-`trace: field('vm').sub(field('nominal'))` draws each row's change from a number it holds.
+`joins: [table, reference]`. On a plot, `trace` draws a sampled field over time, in
+[another unit](time-series.md#trace-a-change-or-another-unit) if you scale it.
 
 Set `label` to a text field or an expression. Missing values hide the label.
 When labels overlap, the row drawn on top takes priority. For a live numeric label, use
@@ -80,7 +79,7 @@ Use `units()` for dimensions that scale with zoom. Plain numbers specify CSS pix
 
 ## Mark glow
 
-Vertices, edges, and lines accept `glow`. Set a radius in CSS pixels (0 to 64) and an opacity expression to highlight rows. Glow inherits the rendered row color unless you set a tint.
+Vertices, edges, and lines accept `glow`: a radius in CSS pixels (0 to 64) and an opacity expression that picks the rows it lights. Glow takes the row's drawn color unless you set its `color`.
 
 ```ts
 const branches = {
@@ -91,7 +90,7 @@ const branches = {
 };
 ```
 
-A missing or zero opacity turns off the light for that row. Glow follows strokes, circles, rectangles, rounded rectangles, and blocks. A glow its mark cannot draw is left out and listed in the view's `failures`, and the mark draws without it. Dash gaps stay clear. Pointer hits follow the original geometry. Large radii cover more pixels, especially where many rows overlap.
+A missing or zero opacity turns the glow off for that row. Glow follows strokes, circles, rectangles, rounded rectangles, and blocks, and leaves dash gaps clear. A glow its mark cannot draw is left out and listed in `view.failures`, and the mark draws without it. Pointer hits follow the original geometry. Large radii cost more pixels, most where many rows overlap.
 
 ## Color brightness
 

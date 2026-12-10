@@ -18,7 +18,8 @@ const output = path.join(root, 'target/npm');
  * choice. */
 const BUDGET = {
   'pkg/latkit_bg.wasm': { raw: 3_600_000, brotli: 1_100_000 },
-  'pkg/latkit_jobs_bg.wasm': { raw: 760_000, brotli: 262_000 },
+  // The worker is built for speed: pyramids and layouts at a million rows and more take its time.
+  'pkg/latkit_jobs_bg.wasm': { raw: 960_000, brotli: 310_000 },
 };
 
 /** The sizes and hash of a file's `bytes`. */

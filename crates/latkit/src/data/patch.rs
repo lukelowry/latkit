@@ -243,8 +243,9 @@ impl Patch {
     }
 
     /// Decodes one whole frame written by [`Patch::to_bytes`] or
-    /// [`Snapshot::to_bytes`](crate::Snapshot::to_bytes), with default [`DecodeLimits`]. Returns an
-    /// error if `bytes` are malformed, truncated, or extend past the frame.
+    /// [`Snapshot::to_bytes`](crate::Snapshot::to_bytes), of any length. Its decoded storage may
+    /// reach eight times its length. Returns an error if `bytes` are malformed, truncated, or
+    /// extend past the frame.
     pub fn from_bytes(bytes: &[u8]) -> Result<Patch> {
         super::bytes::decode(bytes)
     }

@@ -5,7 +5,7 @@
 //! until what the pointer hovers changes, and the pointer moving along one traced line reports each
 //! sample it passes.
 
-use crate::common::{self, SIZE, at, camera, errors, frame, gpu, plain_theme, plane, step};
+use crate::common::{self, SIZE, answer, at, camera, errors, frame, gpu, plain_theme, plane, step};
 use latkit::{
     Axis, Camera, Color, Data, Device, Event, Ids, Input, Lines, Modifiers, Patch, Plot, Row, Rows, Scene, Table,
     Vertices, View, field, related, when,
@@ -77,7 +77,7 @@ fn a_view_keeps_a_shared_selection_and_lights_its_related_rows() {
 }
 
 #[test]
-fn marks_that_do_not_pick_show_the_selection() {
+fn marks_that_do_not_pick_show_the_selection_and_answer_no_hits() {
     let gpu = gpu();
     let data = grid();
     let mut view = shown(&gpu, &data, false);
@@ -87,6 +87,9 @@ fn marks_that_do_not_pick_show_the_selection() {
     let (left, right) = (at(&pixels, C - 30, C), at(&pixels, C + 30, C));
     assert!(left[0] > 200 && left[1] < 60, "machine 10, at bus 1, is related: {left:?}");
     assert!(right[1] > 200, "machine 20 is selected, so it does not dim: {right:?}");
+    // With no mark that picks, a query has nothing to ask the GPU.
+    let pending = view.pick([(C - 30) as f32, C as f32], 6.0);
+    assert_eq!(answer(&gpu, &mut view, pending), []);
 }
 
 #[test]

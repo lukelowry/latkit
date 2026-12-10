@@ -161,7 +161,8 @@ impl<'a> In<'a> {
     }
 }
 
-/// The words of `bytes`, ignoring a trailing partial word.
+/// The words of `bytes`, ignoring a trailing partial word, in one copy. latkit's targets are
+/// little-endian, as the plain values it writes assume.
 pub(crate) fn words(bytes: &[u8]) -> Vec<u32> {
-    bytes.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word)).collect()
+    bytemuck::pod_collect_to_vec(&bytes[..bytes.len() / 4 * 4])
 }
