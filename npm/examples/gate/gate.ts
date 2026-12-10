@@ -9,7 +9,7 @@
  * slow page slows them all. Every wait races a deadline.
  *
  * On SwiftShader (`--software`, and always on Linux) the CPU draws, slower than any budget, so the
- * gate checks pipeline compilation and the standalone monitors' traces. Timing requires a GPU.
+ * gate checks pipeline compilation and the traces of the gallery's monitors. Timing requires a GPU.
  *
  * Usage: `node gate/gate.ts <dir holding shader-gate.json.gz> [--software] [--shaders] [page...]`, which
  * `cargo xtask browser` runs. Naming pages visits only those and skips timing the shaders. Chrome
@@ -63,19 +63,19 @@ const args = process.argv.slice(2);
 const software = args.includes('--software') || process.platform === 'linux';
 const shadersOnly = args.includes('--shaders');
 
-// The standalone monitors have no inspector or export shortcut. Check the trace on their canvas.
+// The gallery's monitors, by the page and picture the URL names, and the colors of their traces,
+// which the gate checks are on the canvas.
 const monitors = new Map([
-  ['voltage-dip', [0x6edac9]],
-  ['step-response', [0xffca86, 0x80c7ff]],
+  ['gallery?picture=voltage-dip', [0x6edac9]],
+  ['gallery?picture=step-response', [0xffca86, 0x80c7ff]],
 ]);
 
 async function monitor(page: Page, colors: number[]): Promise<void> {
   await page.waitForFunction(
     (colors) => {
-      if (!location.pathname.endsWith('/monitor.html')) return false;
-      const error = document.querySelector('[role="alert"]');
+      const error = document.querySelector('[role="alert"]:not([hidden])');
       if (error) throw new Error(error.textContent ?? 'Monitor failed');
-      const canvas = document.querySelector('canvas');
+      const canvas = document.querySelector<HTMLCanvasElement>('main canvas');
       if (!canvas?.width || !canvas.height) return false;
       const copy = document.createElement('canvas');
       copy.width = canvas.width;
@@ -512,8 +512,10 @@ async function suite(only: string[]): Promise<string[]> {
     } finally {
       await chrome.close();
     }
-    const failures = only.filter((id) => !ids.includes(id)).map((id) => `unknown example: ${id}`);
-    for (const id of only.length ? ids.filter((id) => only.includes(id)) : ids) {
+    // A page named with settings, as `gallery?picture=seeds`, opens with them.
+    const known = (id: string) => ids.includes(id.split('?')[0]!);
+    const failures = only.filter((id) => !known(id)).map((id) => `unknown example: ${id}`);
+    for (const id of only.length ? only.filter(known) : ids) {
       failures.push(...(await visit(url, id)).map((f) => `${id}: ${f}`));
     }
     return failures;

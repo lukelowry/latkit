@@ -13,7 +13,7 @@ The diagram shows the synthetic Hawaii40 case for Oʻahu, with 37 buses, 89 bran
 
 ## Explore the diagram
 
-From the latkit checkout, run `cargo xtask examples --open` and choose **Hawaiʻi one-line**. Zoom in on a transformer, toggle the device symbols, or click a conductor to inspect its drawing row.
+From the latkit checkout, run `cargo xtask examples --open`, choose **Gallery**, then **Hawaiʻi one-line**. It draws the scene and drawing data below. Zoom in on a transformer, or click a conductor to inspect its drawing row.
 
 ## Render the diagram
 

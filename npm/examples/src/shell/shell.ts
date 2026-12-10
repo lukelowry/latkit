@@ -4,7 +4,7 @@
  * It runs the page's frames and timeline, and gives every page an inspector, a performance readout,
  * and picture and video export.
  */
-import { Shot, View, load, type Gpu, type Rect, type Row, type Scene, type Value } from 'latkit';
+import { Shot, View, load, type Gpu, type Hit, type Rect, type Scene, type Value } from 'latkit';
 import { h } from './dom.js';
 import type {
   Action,
@@ -25,11 +25,12 @@ declare global {
   }
 }
 
-/** An example in the picker, shown in this shell or on a standalone page. */
+/** An example in the picker. */
 export type Entry = {
   readonly id: string;
   readonly title: string;
-} & ({ load(): Promise<{ default: Page }> } | { href: string });
+  load(): Promise<{ default: Page }>;
+};
 
 /** Fields the inspector leaves out: positions, which the view already shows. */
 const HIDDEN = /^(lon|lat|x|y|z|geometry|position)$/;
@@ -39,11 +40,7 @@ const MB = 1 << 20;
 export function start(pages: readonly Entry[]): void {
   const picker = h('select', { 'aria-label': 'Example' });
   picker.append(...pages.map(({ id, title }) => h('option', { value: id }, title)));
-  picker.addEventListener('change', () => {
-    const entry = pages.find((p) => p.id === picker.value)!;
-    if ('href' in entry) location.assign(entry.href);
-    else location.hash = entry.id;
-  });
+  picker.addEventListener('change', () => (location.hash = picker.value));
   const regions = {
     detail: h('p', { class: 'detail' }),
     error: h('div', { role: 'alert', class: 'error', hidden: true }),
@@ -85,10 +82,6 @@ export function start(pages: readonly Entry[]): void {
   const show = async () => {
     const id = location.hash.slice(1).split('?')[0];
     const entry = pages.find((p) => p.id === id) ?? pages[0]!;
-    if ('href' in entry) {
-      location.replace(entry.href);
-      return;
-    }
     const opened = ++opening;
     open?.close();
     open = undefined;
@@ -112,15 +105,14 @@ export function start(pages: readonly Entry[]): void {
     }
   };
   const fail = (error: unknown) => {
+    // An unsupported error names what the browser lacks: WebGL2, a file system, or a video encoder.
     const unsupported = (error as { code?: string }).code === 'unsupported';
     regions.error.hidden = false;
     regions.error.replaceChildren(
       h(
         'p',
         {},
-        unsupported
-          ? 'WebGL2 is unavailable. Enable hardware acceleration or use a browser that supports WebGL2.'
-          : `Could not run this example. ${String(error)}`,
+        `${unsupported ? 'This browser cannot run this example' : 'Could not run this example'}. ${String(error)}`,
       ),
     );
     console.error(error);
@@ -203,18 +195,17 @@ class OpenPage implements Context<Record<string, unknown>> {
       this.#export(views[0]);
     }
     if (this.regions.detail.textContent === 'Loading…') this.regions.detail.textContent = '';
-    if (!this.#steps.length && !this.#timeline) return;
+    if (!this.#steps.length) return;
     let last: number | undefined;
     const stop = views[0]?.gpu.on('frame', (now) => {
       const dt = last === undefined ? 0 : Math.min(0.1, (now - last) / 1000);
       last = now;
+      // A page records only while live: paused or replaying, it shows what it recorded.
+      if (this.#timeline && this.#timeline.mode !== 'live') return;
       try {
-        if (!this.#timeline || this.#timeline.mode === 'live') {
-          const start = performance.now();
-          for (const step of this.#steps) step(dt);
-          this.#stepMs = this.#stepMs * 0.9 + (performance.now() - start) * 0.1;
-        }
-        this.#timeline?.tick();
+        const start = performance.now();
+        for (const step of this.#steps) step(dt);
+        this.#stepMs = this.#stepMs * 0.9 + (performance.now() - start) * 0.1;
       } catch (error) {
         this.fail(error);
       }
@@ -240,9 +231,11 @@ class OpenPage implements Context<Record<string, unknown>> {
       this.regions.main.append(this.canvas);
     }
     const region = options.region ?? [0, 0, 1, 1];
+    const { camera, sources } = options;
     const view = await View.create(this.canvas, scene(this.settings as never), {
       region: this.#fitted(region),
-      ...(options.camera ? { camera: options.camera } : {}),
+      ...(camera && { camera }),
+      ...(sources && { sources }),
     });
     if (this.signal.aborted) {
       view.destroy();
@@ -277,7 +270,7 @@ class OpenPage implements Context<Record<string, unknown>> {
     return row;
   }
 
-  timeline = (options: TimelineOptions): Timeline => {
+  timeline = (options: TimelineOptions = {}): Timeline => {
     const timeline = new Timeline(
       options,
       this.regions.footer,
@@ -288,6 +281,15 @@ class OpenPage implements Context<Record<string, unknown>> {
     for (const { view } of this.#views) view.playhead = timeline.playhead;
     this.#timeline = timeline;
     return timeline;
+  };
+
+  link = (...views: readonly View[]): void => {
+    for (const from of views)
+      for (const to of views) {
+        if (from === to) continue;
+        from.on('selection', ({ rows }) => (to.selection = rows));
+        from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
+      }
   };
 
   frame = (step: (dt: number) => void): void => {
@@ -411,23 +413,29 @@ class OpenPage implements Context<Record<string, unknown>> {
     return this.#narrow.matches ? [y, x, height, width] : region;
   }
 
-  /** The Inspect section: the fields of the row under the pointer, or of the last one clicked. */
+  /**
+   * The Inspect section: the fields of the row under the pointer, or of the last one clicked. On a
+   * trace, they are read at the sample under the pointer.
+   */
   #inspector(): void {
     const prompt = 'Hover or select a row to see its fields.';
     const title = h('p', { class: 'note' }, prompt);
     const fields = h('dl', { class: 'fields' });
     this.#panel.append(section('Inspect', true, title, fields));
-    let pinned: { view: View; row: Row } | undefined;
-    const read = (view: View, row: Row) => {
+    let pinned: { view: View; hit: Hit } | undefined;
+    const read = (view: View, { row, sample }: Hit) => {
       const data = view.snapshot(row.data);
       if (!data) return;
+      const at = sample?.at ?? view.at;
       try {
         const table = data.describe().tables.find((t) => t.name === row.table);
-        title.textContent = `${row.table} ${row.id}`;
+        title.textContent = `${row.table} ${row.id}${sample ? ` at ${format(at)}` : ''}`;
         fields.replaceChildren();
+        if (sample?.across !== undefined)
+          fields.append(h('dt', {}, 'across'), h('dd', {}, format(sample.across)));
         for (const { name } of table?.fields ?? []) {
           if (HIDDEN.test(name)) continue;
-          const value = data.get(row.table, row.id, name, { at: view.at });
+          const value = data.get(row.table, row.id, name, { at });
           if (value === null) continue;
           fields.append(h('dt', {}, name), h('dd', {}, format(value)));
         }
@@ -437,16 +445,16 @@ class OpenPage implements Context<Record<string, unknown>> {
     };
     for (const { view } of this.#views) {
       view.on('hovered', ({ hit }) => {
-        if (hit) read(view, hit.row);
-        else if (pinned) read(pinned.view, pinned.row);
+        if (hit) read(view, hit);
+        else if (pinned) read(pinned.view, pinned.hit);
         else {
           title.textContent = prompt;
           fields.replaceChildren();
         }
       });
       view.on('click', ({ hit }) => {
-        pinned = { view, row: hit.row };
-        read(view, hit.row);
+        pinned = { view, hit };
+        read(view, hit);
       });
     }
   }

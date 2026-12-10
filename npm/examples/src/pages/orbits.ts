@@ -47,8 +47,9 @@ export default page({
     lens: toggle('Lens', { value: true, key: 'l' }),
     twinkle: toggle('Twinkle', { value: true, key: 't' }),
   },
-  async open({ settings, view, detail }) {
+  async open({ settings, signal, view, detail }) {
     const data = new Data('galaxy').set('Body', galaxy(settings.bodies));
+    signal.addEventListener('abort', () => data.destroy());
     const angle = field('phase').add(field('speed').mul(elapsed()));
     const pulse = elapsed().mul(2.5).add(field('phase').mul(23)).sin();
     const brightness = pulse.mul(0.2).add(0.8);

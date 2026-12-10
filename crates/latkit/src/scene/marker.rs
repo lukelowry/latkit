@@ -154,6 +154,11 @@ impl Marker {
         }
     }
 
+    /// Whether a stroke draws it along its path: a shape, an icon, or a symbol.
+    pub(crate) fn along(&self) -> bool {
+        matches!(self, Marker::Shape(_) | Marker::Icon { .. } | Marker::Symbol { .. })
+    }
+
     pub(crate) fn code(&self) -> u32 {
         match self {
             Marker::Shape(_) => wgsl::MARKER_SHAPE,

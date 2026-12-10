@@ -1,6 +1,6 @@
 /**
- * A soft bunny made of springs, in a room. Hop, squash, poke, fling, or pop it, then replay or scrub
- * its history: every frame of every vertex is recorded, and the views read it back at the
+ * A soft bunny made of springs, in a room. Hop, squash, poke, fling, or pop it, then replay or drag
+ * through its history: every frame of every vertex is recorded, and the views read it back at the
  * timeline's time. The wireframe follows those vertices, above soft contact shadows drawn with a
  * soft-edged icon. A plot traces the bunny's height and speed.
  */
@@ -9,10 +9,11 @@ import { choice, page } from '../../shell/page.js';
 import { Body, ROOM, STEP } from './body.js';
 import { loadMesh, wireframe } from './mesh.js';
 
-/** Simulated seconds between recorded frames, whatever the display's refresh rate, and the
- * seconds the plot shows. */
+/** Simulated seconds between recorded frames, whatever the display's refresh rate, the seconds the
+ * plot shows, and the seconds kept. */
 const RECORD = 1 / 60;
 const WINDOW = 12;
+const KEEP = 20;
 /** The material and the world the bunny lives in. */
 const WORLD = { gravity: 9.81, firmness: 0.45, inflate: 1, wind: false };
 /** Each coloring: the field it reads, through which colormap, over which values. */
@@ -80,6 +81,7 @@ export default page({
       })
       .set('Shadow', { count: pieces + 1 })
       .set('Body', { count: 1 });
+    signal.addEventListener('abort', () => data.destroy());
 
     let popped = false;
     let live = true;
@@ -149,7 +151,7 @@ export default page({
     });
     // The room fills the view, seen from the camera's angle.
     void space.fit({ bounds: { min: [-ROOM, -ROOM, 0], max: [ROOM, ROOM, 2.4] } });
-    const plot = await view(
+    await view(
       () => ({
         space: { plot: { x: { unit: ' s' } } },
         theme: { base: 'dark', background: '#101214' },
@@ -162,7 +164,7 @@ export default page({
           width: 2,
         })),
       }),
-      { region: [0, 0.74, 1, 0.26], camera: { x: [0, WINDOW] } },
+      { region: [0, 0.74, 1, 0.26], camera: { x: [-WINDOW, 0], follow: 'trail' } },
     );
     series('History', SERIES);
     const redraw = () => (space.scene = room(settings));
@@ -172,14 +174,10 @@ export default page({
     };
 
     const recording = timeline({
-      data,
-      keep: 20,
+      keep: KEEP,
       replay: { seconds: 5, rate: 0.3 },
-      // The plot keeps the time shown near its right edge. While a replay passes a pop, the pieces
-      // stand in for the whole body.
+      // While a replay passes a pop, the pieces stand in for the whole body.
       show(at) {
-        const from = Math.max(0, at - 0.85 * WINDOW);
-        plot.camera = { x: [from, from + WINDOW] };
         const was = data.get('Body', 0, 'popped', { at }) === 1;
         if (was === popped) return;
         popped = was;
@@ -251,7 +249,9 @@ export default page({
           height: [height],
           speed: [speed],
           popped: [burst.active ? 1 : 0],
-        });
+        })
+        .forget(body.time - KEEP);
+      recording.extend(body.time);
     };
 
     // A resting bunny takes no steps and records nothing, so both views sleep until something acts.

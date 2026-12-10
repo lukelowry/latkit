@@ -1,5 +1,6 @@
 import type { Mesh } from './mesh.js';
 import { Burst } from './burst.js';
+import { clamp, type Vec3 } from './fracture.js';
 
 /** Settings from the page's controls. The body reads them every step. */
 export interface Controls {
@@ -45,7 +46,6 @@ const TIPPING = 0.6;
 /** Rate, per second, at which a standing bunny's orientation returns to upright. */
 const BALANCE = 18;
 
-type Vec3 = [number, number, number];
 const cross = (a: Vec3, b: Vec3): Vec3 => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
@@ -54,7 +54,6 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** A vector's length. Same as `Math.hypot`, but much cheaper in the inner loops. */
 const norm = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 /** The rotation matrix of a unit quaternion [x, y, z, w], as its three columns. */
 function rotation([x, y, z, w]: number[]): [Vec3, Vec3, Vec3] {
   return [

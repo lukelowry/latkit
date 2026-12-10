@@ -12,7 +12,7 @@ import { emit, Handle, inner, wasm } from './internal.js';
  * ```ts
  * const playhead = new Playhead({ span: [0, duration] });
  * monitor.playhead = map.playhead = playhead;
- * playhead.on('at', (at) => (scrubber.value = String(at)));
+ * playhead.on('at', (at) => (slider.value = String(at)));
  * playhead.play(); // one axis unit per second
  * ```
  */

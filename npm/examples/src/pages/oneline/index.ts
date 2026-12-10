@@ -1,9 +1,9 @@
 /**
  * A one-line diagram of a generated grid, drawn flat with y down, as a page is drafted. Buses are
  * bars, and lines run from one bar to the next and stop where they meet it. Transformers and
- * breakers are markers along their line, and generators, loads, and capacitors are symbols.
- * Comets move the way power flows, faster and wider where more flows. Every size is in position
- * units, the comets' too, so the drawing zooms as one.
+ * breakers are markers along a line, and generators, loads, and capacitors are symbols, each
+ * generator under a gauge of how loaded it is. Comets move the way power flows, faster and wider
+ * where more flows. Every size is in position units, the comets' too, so the drawing zooms as one.
  */
 import { Data, field, reference, symbol, units, when, type Flow, type StrokeMarker } from 'latkit';
 import { choice, page, toggle } from '../../shell/page.js';
@@ -17,6 +17,8 @@ const COLORS = ['#e5486f', '#e6c84f', '#2fa49b'];
 const [ACROSS, DOWN] = [150, 190];
 /** How fast comets move for each megawatt, in position units a second. */
 const PACE = 0.6;
+/** The megawatts a generator can make, which fill its gauge. */
+const CAPACITY = 200;
 
 /** How many buses each row of a station holds, from the top row down. */
 const ROWS = [4, 8, 12];
@@ -176,14 +178,17 @@ export default page({
   settings: {
     buses: choice('Buses', { '24': 24, '120': 120, '600': 600 }),
     breakers: toggle('Breakers', { value: true, key: 'b' }),
+    loading: toggle('Loading', { value: true, key: 'g' }),
     flows: toggle('Flows', { value: true, key: 'f' }),
   },
-  async open({ settings, view, detail }) {
+  async open({ settings, signal, view, detail }) {
     const data = new Data('grid');
+    signal.addEventListener('abort', () => data.destroy());
     const count = (buses: number) =>
       detail(`${buses.toLocaleString()} buses, ${grid(data, buses).toLocaleString()} branches`);
     count(settings.buses);
     const kv = field('kv').colormap({ kind: 'categorical', colors: COLORS, values: LEVELS });
+    const loaded = field('mw').div(CAPACITY);
     const shown = await view((s) => ({
       space: { plane: { grid: 'off', y: 'down' } },
       theme: {
@@ -229,6 +234,16 @@ export default page({
           marker: symbol(DEVICES, { index: '$kind', stroke: units(1.8) }),
           color: '#c9d4e3',
           label: { text: '$mw', precision: 0, unit: ' MW', place: '$side', size: units(10) },
+        },
+        {
+          // Over each generator, a gauge fills to the share of its capacity it makes, red past 90%.
+          name: 'gauges',
+          vertices: data.table('Device'),
+          position: ['$x', field('y').sub(30)],
+          visible: field('kind').eq(0).and(s.loading),
+          radius: units(9),
+          marker: { gauge: { fill: loaded } },
+          color: when(loaded.gt(0.9)).then('#e5486f').otherwise('#3ecf8e'),
         },
       ],
     }));

@@ -1,4 +1,4 @@
-/** Golden bloom: seeds placed a golden angle apart, colored by an eight-armed spiral wave. */
+/** Seeds: points placed a golden angle apart, colored by an eight-armed spiral wave. */
 import { Data, field } from 'latkit';
 import { framed } from './look.ts';
 import type { Picture } from './render.ts';
@@ -11,7 +11,7 @@ export default function (): Picture {
   // The seed's polar angle around the center, in [0, 2π).
   const polar = (i: number) => angle(i) % (2 * Math.PI);
   const each = { length: seeds };
-  const bloom = new Data('bloom').replace('Seed', {
+  const data = new Data('seeds').replace('Seed', {
     x: Float32Array.from(each, (_, i) => r(i) * Math.cos(angle(i))),
     y: Float32Array.from(each, (_, i) => r(i) * Math.sin(angle(i))),
     // Eight spiral arms winding outward, with dark gaps between them.
@@ -29,7 +29,7 @@ export default function (): Picture {
       theme: { background: '#0b0f14' },
       marks: [
         {
-          vertices: bloom.table('Seed'),
+          vertices: data.table('Seed'),
           position: ['$x', '$y'],
           radius: '$size',
           pick: false,

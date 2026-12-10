@@ -34,7 +34,7 @@ use crate::gpu::atlas::FIELDS;
 use crate::gpu::pipelines::{Asked, Options, Projection, Urgency, Variant};
 use crate::gpu::shaders::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
 use crate::scene::mark::{MarkKind, Primitive};
-use crate::{Action, Mark, Scene, Space};
+use crate::{Action, Mark, Marker, Scene, Space};
 
 /// Writes the word of each drawn row of a paged mark from its runs.
 pub(super) const EXPAND_RUNS: Variant = Variant::raster(Shader::Lists, "expand_runs");
@@ -104,7 +104,11 @@ impl MarkVariants {
                 Mark::Vertices(vertices) => vertices.marker.code(),
                 _ => 0,
             },
-            along: std::array::from_fn(|k| mark.stroke_markers().get(k).map_or(NONE, |marker| marker.marker.code())),
+            // A marker a stroke refuses, which fails as the mark compiles, has no pipeline to ask for.
+            along: std::array::from_fn(|k| {
+                let marker = mark.stroke_markers().get(k).map(|marker| &marker.marker);
+                marker.filter(|marker| marker.along()).map_or(NONE, Marker::code)
+            }),
             options: Options::MEET.when(mark.meets())
                 | Options::TURNED.when(mark.turns())
                 | Options::PLACED.when(mark.places_labels())
@@ -862,7 +866,8 @@ mod tests {
         let spaces = [Space::Plane(Plane::default()), Space::Earth(Earth::default()), Space::Earth(globe)];
         // Each space once as its marks draw by default, and once with the options that have
         // pipelines of their own: a halo, a bearing, a label's place, ends that meet markers,
-        // markers along strokes, of each kind a stroke takes, and a place where colors change.
+        // markers along strokes, of each kind a stroke takes and a gauge it refuses, and a place
+        // where colors change.
         let dark = Theme::dark();
         let haloed = Theme {
             edge: EdgeTheme { halo: 2.0.into(), ..dark.edge },
@@ -886,7 +891,8 @@ mod tests {
             }
             let along = || {
                 let pictures = [Marker::Icon { images: vec![], index: field("i") }, Marker::symbol(["M0 0V-1"], 0.0)];
-                [Marker::Shape(Shape::Rectangle)].into_iter().chain(pictures).filter(|_| options)
+                let refused = Marker::Gauge { fill: field("f"), shape: Shape::Ellipse };
+                [Marker::Shape(Shape::Rectangle)].into_iter().chain(pictures).chain([refused]).filter(|_| options)
             };
             let edges = || {
                 let edges = Edges::of("g", "E").ends("a", "b").markers(along());

@@ -37,14 +37,15 @@ export let canvasOf: (view: View) => Canvas | undefined;
  * (`hovered`, `selection`, `camera`, `at`, `area`, `waiting`, `failures`) are named after the
  * property that changed and carry only its latest value. An `error` event says the view can't draw, and its
  * detail is a {@link LatkitError}. Setters emit nothing, so events report only what the application
- * did not do itself. Views share their selection, hover, and time through these events:
+ * did not do itself. Views share their selection and hover through these events, and their time
+ * through one {@link Playhead}:
  *
  * ```ts
  * for (const [from, to] of [[map, monitor], [monitor, map]]) {
  *   from.on('selection', ({ rows }) => (to.selection = rows));
  *   from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
- *   from.on('at', (at) => (to.at = at));
  * }
+ * map.playhead = monitor.playhead = playhead;
  * ```
  */
 export type ViewEvents = {

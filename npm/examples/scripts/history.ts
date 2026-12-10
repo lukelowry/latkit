@@ -1,6 +1,6 @@
 /**
  * Writes the recorded day that the Telemetry page reads as time tiles, into `public/history/`. It
- * contains the voltages of 64 buses in six areas, every 15 s for a day. A load curve swings them,
+ * contains the voltages of 64 buses every 15 s for a day, and the six areas they reference. A load curve swings them,
  * and three disturbances pull areas down before they recover. Every run writes the same bytes. Run
  * it from the examples with `node scripts/history.ts`. It tiles the day with the repository's
  * `latkit tile`.
@@ -9,12 +9,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Patch } from 'latkit';
+import { Patch, reference } from 'latkit';
+import { AREAS, AREA_TABLE } from '../src/areas.ts';
 import { random } from '../src/random.ts';
 
-/** The bus count, the area names, the seconds between samples, and the seconds in a day. */
+/** The bus count, the seconds between samples, and the seconds in a day. */
 const BUSES = 64;
-const AREAS = ['North', 'South', 'East', 'West', 'Coast', 'Valley'];
 const EVERY = 15;
 const DAY = 24 * 60 * 60;
 /** Each disturbance's start in seconds of the day, its area as an index into `AREAS`, and how far
@@ -64,7 +64,8 @@ for (const [k, t] of at.entries()) {
 }
 const day = new Patch('scada')
   .axis('time', 's')
-  .set('Signal', { count: BUSES }, { name, area })
+  .set('Area', AREA_TABLE)
+  .set('Signal', { count: BUSES }, { name, area, zone: reference('Area', area) })
   .append('Signal', at, { value: values });
 
 const examples = path.resolve(import.meta.dirname, '..');

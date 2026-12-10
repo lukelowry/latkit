@@ -164,6 +164,9 @@ impl Lines {
                     Read::Coordinate => true,
                 }
         });
+        // A trace still waiting for its field's first frame draws nothing, so its color waits with
+        // it, as it may read the same field.
+        let waiting = traces && drawing.trace == wgsl::NONE;
         match (&self.style.color, sampled) {
             (_, Some((mapped, (read, terms)))) => {
                 let (column, coordinates) = match &read {
@@ -176,8 +179,8 @@ impl Lines {
                 let curve = mapped.0.curve;
                 drawing.sampled = compiled.map(|[op, domain]| SampledColor { column, coordinates, op, domain, curve });
             }
-            (Some(expr), None) => c.channel("color", expr, color)?,
-            (None, None) => c.theme("color", wgsl::THEME_LINE, color)?,
+            (Some(expr), None) if !waiting => c.channel("color", expr, color)?,
+            (_, None) => c.theme("color", wgsl::THEME_LINE, color)?,
         }
         c.channel(
             "visible",

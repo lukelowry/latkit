@@ -2,6 +2,9 @@ import type { Mesh } from './mesh.js';
 
 export type Vec3 = [number, number, number];
 
+/** `v`, held between `lo` and `hi`. */
+export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
 /** A cut vertex follows a weighted combination of the original surface vertices. */
 export interface CutVertex {
   p: Vec3;

@@ -1,18 +1,21 @@
 /**
- * A page's timeline: the recorded span of a dataset with an axis, played live, paused, or
- * replayed, with playback controls under the canvas. It moves a playhead that every view of the
- * page follows. Live, the playhead sits on the newest sample, moved there as each batch lands, and
- * the timeline forgets frames older than the span it keeps.
+ * A page's timeline: playback under the canvas for a playhead every view of the page follows. A
+ * live timeline sits on the newest sample, moved there as the page extends it, and spans the last
+ * `keep` seconds. A recorded timeline plays its span in a loop.
  */
 import { Playhead } from 'latkit';
 import { h } from './dom.js';
 import type { Timeline as Shown, TimelineOptions } from './page.js';
 
 export class Timeline implements Shown {
-  mode: 'live' | 'playing' | 'paused' = 'live';
+  mode: 'live' | 'playing' | 'paused';
   /** The playhead the page's views follow. */
-  readonly playhead = new Playhead({ span: [0, 0], atEnd: 'wait' });
-  #span: readonly [number, number] = [0, 0];
+  readonly playhead: Playhead;
+  #span: readonly [number, number];
+  /** The first coordinate a live timeline was extended to, where its span starts. */
+  #first?: number;
+  readonly #rates: readonly number[];
+  #rate = 0;
   readonly #toggle = h('button', { type: 'button', class: 'primary' });
   readonly #slider = h('input', {
     type: 'range',
@@ -29,6 +32,11 @@ export class Timeline implements Shown {
     key: (key: string, run: () => void) => void,
     signal: AbortSignal,
   ) {
+    const { span, replay } = options;
+    this.#span = span ?? [0, 0];
+    this.#rates = options.rates ?? [1];
+    this.mode = span ? 'playing' : 'live';
+    this.playhead = new Playhead({ span: this.#span, atEnd: span ? 'loop' : 'wait' });
     const transport = h('div', { class: 'transport' }, this.#toggle);
     const flip = () => (this.mode === 'paused' ? this.play() : this.#pause());
     this.#toggle.addEventListener('click', flip, { signal });
@@ -36,26 +44,35 @@ export class Timeline implements Shown {
     this.#slider.addEventListener('input', () => this.#seek(this.#slider.valueAsNumber), {
       signal,
     });
-    if (options.replay) {
-      const replay = h('button', { type: 'button' }, 'Replay', h('kbd', {}, 'R'));
-      replay.addEventListener('click', () => this.replay(), { signal });
-      key('r', () => this.replay());
-      transport.append(replay);
+    // R replays the last seconds of a live timeline, or plays a recorded one at its next rate.
+    const again = replay ? () => this.replay() : this.#rates.length > 1 && (() => this.#speed());
+    if (again) {
+      const button = h(
+        'button',
+        { type: 'button' },
+        replay ? 'Replay' : 'Speed',
+        h('kbd', {}, 'R'),
+      );
+      button.addEventListener('click', again, { signal });
+      key('r', again);
+      transport.append(button);
     }
     transport.append(this.#time);
     footer.append(transport, this.#slider);
+    this.#range();
     document.addEventListener('visibilitychange', () => document.hidden && this.#pause(), {
       signal,
     });
     this.playhead.on('at', (at) => {
       this.#show(at);
+      if (span) return;
       const end = at >= this.#span[1];
       // Dragging the playhead or clicking a view moves it off the end, which leaves live, and a
       // replay that reaches the end waits there, live.
       if (this.mode === 'live' && !end) this.#pause();
       else if (this.mode === 'playing' && end) this.#set('live');
     });
-    this.playhead.play();
+    this.playhead.play(this.#rates[0]);
     signal.addEventListener('abort', () => this.playhead.destroy());
     this.#label();
   }
@@ -64,11 +81,14 @@ export class Timeline implements Shown {
     return this.playhead.at;
   }
 
-  /** Goes live: shows the end of the data as it records. */
+  /** Goes live at the end of the recording, or plays a recorded span on. */
   play(): void {
-    this.#set('live');
-    this.playhead.at = this.#span[1];
-    this.playhead.play();
+    if (this.options.span) this.#set('playing');
+    else {
+      this.#set('live');
+      this.playhead.at = this.#span[1];
+    }
+    this.playhead.play(this.#rates[this.#rate]);
   }
 
   /** Plays the last `replay.seconds` at `replay.rate`, then goes live. */
@@ -80,20 +100,18 @@ export class Timeline implements Shown {
     this.playhead.play(replay.rate);
   }
 
-  /**
-   * Runs every animation frame: gives the playhead the data's newest span, forgetting what a live
-   * recording no longer keeps.
-   */
-  tick(): void {
-    const span = this.options.data.describe().span;
-    if (span && span[1] !== this.#span[1]) {
-      const { keep } = this.options;
-      if (keep !== undefined && span[1] - span[0] > keep) this.options.data.forget(span[1] - keep);
-      this.#span = [Math.max(span[0], span[1] - (keep ?? Infinity)), span[1]];
-      this.#slider.min = String(this.#span[0]);
-      this.#slider.max = String(Math.max(this.#span[1], this.#span[0] + 1e-3));
-      this.playhead.span = this.#span;
-    }
+  extend(end: number): void {
+    this.#first ??= end;
+    this.#span = [Math.max(this.#first, end - (this.options.keep ?? Infinity)), end];
+    this.playhead.span = this.#span;
+    this.#range();
+  }
+
+  /** Plays at the next of the rates. */
+  #speed(): void {
+    this.#rate = (this.#rate + 1) % this.#rates.length;
+    this.#set('playing');
+    this.playhead.play(this.#rates[this.#rate]);
   }
 
   #pause(): void {
@@ -114,8 +132,15 @@ export class Timeline implements Shown {
   }
 
   #label(): void {
-    this.#toggle.textContent = this.mode === 'paused' ? 'Live' : 'Pause';
+    this.#toggle.textContent =
+      this.mode !== 'paused' ? 'Pause' : this.options.span ? 'Play' : 'Live';
     this.#toggle.append(h('kbd', {}, 'K'));
+  }
+
+  /** Sets the slider's ends to the span. */
+  #range(): void {
+    this.#slider.min = String(this.#span[0]);
+    this.#slider.max = String(Math.max(this.#span[1], this.#span[0] + 1e-3));
   }
 
   /** Shows where the playhead is, whenever it moves. */

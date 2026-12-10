@@ -23,7 +23,7 @@ import { Playhead } from 'latkit';
 
 const playhead = new Playhead({ span: [0, 1] });
 map.playhead = monitor.playhead = playhead;
-playhead.on('at', (at) => (scrubber.value = String(at)));
+playhead.on('at', (at) => (slider.value = String(at)));
 playhead.on('playing', (playing) => (button.textContent = playing ? 'Pause' : 'Play'));
 playhead.play(); // one axis unit per second
 ```

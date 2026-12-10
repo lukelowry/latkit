@@ -25,7 +25,7 @@ export default page({
   settings: { tool: choice('Tool', tools, { section: 'Drafting' }) },
   async open({ view, canvas, actions, caption, detail, settings, signal }) {
     const data = new Data('substation');
-    signal.addEventListener('abort', () => data.destroy(), { once: true });
+    signal.addEventListener('abort', () => data.destroy());
     let sheet = empty;
     const history: Drawing[] = [];
     function guide() {

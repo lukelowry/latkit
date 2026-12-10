@@ -1,6 +1,6 @@
 import { congruential } from '../../random.js';
 import type { Frame } from './body.js';
-import { fracture, type Piece, type Vec3 } from './fracture.js';
+import { clamp, fracture, type Piece, type Vec3 } from './fracture.js';
 import type { Mesh } from './mesh.js';
 
 interface Chunk {
@@ -16,8 +16,6 @@ interface Chunk {
   radius: number;
   mass: number;
 }
-
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
 /** The body popped into independent capped pieces, which no original triangle or spring
  * connects. */

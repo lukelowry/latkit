@@ -3,7 +3,7 @@
  * function that builds its data and views. Each view's scene is a function of the settings. The
  * shell redraws it whenever a setting changes, so a page has no code that restyles its views.
  */
-import type { Camera, Data, Rect, Scene, View } from 'latkit';
+import type { Camera, Rect, Scene, Source, View } from 'latkit';
 
 /** One value of a page's settings and the control that sets it. */
 export type Setting<T> = {
@@ -72,19 +72,25 @@ export interface Action {
   readonly release?: () => void;
 }
 
-/** The recorded span of a dataset with an axis, played live, paused, or replayed. */
+/** A page's playback: a recording growing live, which it can pause or replay, or a recorded span. */
 export interface Timeline {
   readonly mode: 'live' | 'playing' | 'paused';
   /** The axis coordinate every view of the page shows. */
   readonly at: number;
-  /** Goes live, following the end of the data. */
+  /** Goes live, at the end of the recording, or plays a recorded span. */
   play(): void;
+  /** Extends a live timeline to `end`, the newest coordinate the page recorded. */
+  extend(end: number): void;
 }
 
 export interface TimelineOptions {
-  data: Data;
+  /** A recorded span, played in a loop. Without one, the timeline is live: the page extends it. */
+  span?: readonly [number, number];
+  /** The seconds a live timeline spans, back from its end. Defaults to all of it. */
   keep?: number;
-  /** Plays back the last `seconds` at `rate`. */
+  /** The rates R steps through, the first played. Defaults to `[1]`. */
+  rates?: readonly number[];
+  /** Plays back the last `seconds` of a live timeline at `rate`, by R. */
   replay?: { seconds: number; rate: number };
   /** Called when the playhead moves to coordinate `at`. */
   show?(at: number): void;
@@ -96,6 +102,8 @@ export interface ViewOptions {
   region?: Rect;
   camera?: Camera;
   label?: string;
+  /** Datasets to draw besides those the scene names. */
+  sources?: readonly Source[];
 }
 
 /** What a page can do while it is open. Everything made through it closes with the page. */
@@ -114,11 +122,12 @@ export interface Context<V> {
   /** Adds buttons to the side panel, in section `title`. */
   actions(title: string, actions: readonly Action[]): void;
   /**
-   * Plays `data`'s axis in a timeline under the canvas. Live, it plays along the end of the data
-   * at the pace the data arrives, and forgets frames older than `keep` seconds. Paused or
-   * replaying, it shows earlier frames. Every view on the page follows the timeline's playhead.
+   * Shows playback under the canvas, for a playhead every view of the page follows. Live, it sits
+   * on the newest sample the page records. Paused or replaying, it shows earlier frames.
    */
-  timeline(options: TimelineOptions): Timeline;
+  timeline(options?: TimelineOptions): Timeline;
+  /** Shares the selection and hover of `views`, as each changes. */
+  link(...views: readonly View[]): void;
   /** Calls `step` every animation frame while the page is live, with the seconds since the last. */
   frame(step: (dt: number) => void): void;
   /** Lists the colors of a view's series in the side panel. */

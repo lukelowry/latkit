@@ -70,9 +70,10 @@ view.on('failures', (failures) => show(failures.map((f) => `${f.path}: ${f.messa
 view.on('error', (error) => console.error(error.code, error.message));
 ```
 
-Views share their selection, hover, and time through these events. In every view, the rows one
-reference from a selected or hovered row, such as the machines of a selected bus, draw on top. A
-selection keeps them bright while the rest dim, and `related()` styles them:
+Views share their selection and hover through these events, and their time through one
+[playhead](time-series.md). In every view, the rows one reference from a selected or hovered row,
+such as the machines of a selected bus, draw on top. A selection keeps them bright while the rest
+dim, and `related()` styles them:
 
 ```ts
 for (const [from, to] of [
@@ -81,8 +82,8 @@ for (const [from, to] of [
 ]) {
   from.on('selection', ({ rows }) => (to.selection = rows));
   from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
-  from.on('at', (at) => (to.at = at));
 }
+map.playhead = monitor.playhead = playhead;
 ```
 
 ## Rows

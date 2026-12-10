@@ -39,7 +39,7 @@
 
 [![A Clifford strange attractor of 260,000 translucent points, colored by the direction of each step](../images/clifford.png) Plot a strange attractor](clifford.md)
 
-[![Thirty-two thousand seeds a golden angle apart, in arms of sapphire, rose, and amber](../images/bloom.png) Color a spiral of points](bloom.md)
+[![Thirty-two thousand seeds a golden angle apart, in arms of sapphire, rose, and amber](../images/seeds.png) Color a spiral of points](seeds.md)
 
 [![Over a thousand streamlines swirling around seven vortices, slow ones deep blue and fast ones pale](../images/currents.png) Trace streamlines](currents.md)
 
@@ -60,16 +60,16 @@ cargo build --locked -p latkit-cli --profile cli
 
 From a checkout, run `cargo xtask examples --open` and choose an example.
 
-| Example               | What to try                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| Hawaiʻi one-line      | Zoom into a circuit, inspect the drafting paths, or toggle device symbols and bus numbers. |
-| One-line editor       | Place busbars, connect circuits, and attach equipment on a 69/138 kV drawing.              |
-| One-line              | Toggle breakers and flow animation on a generated schematic.                               |
-| Power grids           | Explore synthetic cases on a map or globe.                                                 |
-| Bus voltage monitor   | Zoom in on the voltage dip at John Day.                                                    |
-| Setpoint and response | Compare a step command with the output on the same time axis.                              |
-| Soft body             | Inspect the Stanford bunny mesh as it deforms.                                             |
-| Orbits                | Move the pointer through the galaxy to magnify nearby bodies.                              |
+| Example         | What to try                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| Power grids     | Explore synthetic cases on a map or globe.                                                  |
+| One-line        | Toggle breakers, loading gauges, and flow animation on a generated schematic.               |
+| One-line editor | Place busbars, connect circuits, and attach equipment on a 69/138 kV drawing.               |
+| Soft body       | Fling the Stanford bunny, then replay its history.                                          |
+| Orbits          | Move the pointer through the galaxy to magnify nearby bodies.                               |
+| Telemetry       | Monitor up to 10,000 signals live, replay a recording, or play a day fetched as time tiles. |
+| Chaos           | Watch hundreds of runs pull apart, and drag the playhead to rewind them.                    |
+| Gallery         | Open the pictures on this page live, to hover, inspect, and export them.                    |
 
 In **One-line editor**, choose **New drawing** to start a blank sheet. Place a 69 kV bus and a 138 kV bus, then use **Connect buses** to draw between them. The circuit takes a transformer at the voltage change. **Undo** reverses one edit, including a complete drag.
 
@@ -92,7 +92,7 @@ helios
 torus
 terrain
 clifford
-bloom
+seeds
 currents
 tides
 ```

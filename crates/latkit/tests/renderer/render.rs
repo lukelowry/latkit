@@ -1763,20 +1763,24 @@ fn lines_wait_for_the_first_frame_of_the_field_they_trace() {
     let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)))).expect("valid");
+    // The color reads the traced field too, and maps every value to coolwarm's red end.
+    let red = field("v").colormap(Colormap::named("coolwarm").expect("a catalog colormap")).domain(-1.0..=0.0);
     let scene = Scene::new(Plot::default())
         .theme(plain_theme())
-        .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(4.0));
+        .draw(Lines::of("signals", "Signal").trace("v").color(red).width(4.0));
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     assert_eq!(common::errors(&mut view), Vec::new(), "a field not recorded yet is no error");
+    assert_eq!(view.failures().count(), 0, "nor for the color that reads it");
     for t in 0..3 {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t)])])).expect("valid");
     }
     view.set_camera(Camera::Plot { x: [0.0, 2.0], y: Some([0.0, 2.0]), follow: None });
     let pixels = frame(&gpu, &mut view).pixels();
-    assert!(pixels.iter().any(|p| p[0] > 200 && p[1] < 60), "the trace draws once recorded");
+    assert!(pixels.iter().any(|p| p[0] > 150 && p[1] < 60), "the trace draws once recorded");
     assert_eq!(common::errors(&mut view), Vec::new());
+    assert_eq!(view.failures().count(), 0);
 }
 
 #[test]

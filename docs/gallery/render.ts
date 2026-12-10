@@ -44,7 +44,7 @@ export const PIECES = [
   'torus',
   'terrain',
   'clifford',
-  'bloom',
+  'seeds',
   'currents',
   'tides',
 ] as const;

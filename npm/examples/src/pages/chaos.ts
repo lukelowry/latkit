@@ -7,22 +7,11 @@
  *
  * A line's color maps a sampled field or the time at each of its samples, so a run shades from
  * its first moment to its last, or by how fast it moves there. Colored by where each run started,
- * neighbors share a color until chaos mixes them. The plot over time groups its frames into
- * extrema, where a color of another field has no sample to take, so it colors by start. Both plots
- * draw only up to the playhead, so the runs draw themselves in as it plays. Drag the playhead line
- * on the plot over time, or click where to go, to rewind them.
+ * neighbors share a color until chaos mixes them. Both plots color alike, and draw only up to the
+ * playhead, so the runs draw themselves in as it plays. Drag the playhead line on the plot over
+ * time, or click where to go, to rewind them.
  */
-import {
-  Data,
-  Playhead,
-  coordinate,
-  field,
-  selected,
-  when,
-  type Camera,
-  type Scene,
-  type Table,
-} from 'latkit';
+import { Data, coordinate, field, selected, when, type Scene, type Table } from 'latkit';
 import { choice, page, toggle, type Context, type Values } from '../shell/page.js';
 
 /**
@@ -117,7 +106,7 @@ type Chosen = Values<typeof settings>;
 type Marks = NonNullable<Scene['marks']>;
 
 /**
- * Each color of the phase plot, with its legend: the time or speed at each sample, or where each
+ * Each color of the plots, with its legend: the time or speed at each sample, or where each
  * run started.
  */
 const COLORS = {
@@ -212,6 +201,7 @@ async function open(c: Context<Chosen>) {
     start: Float64Array.from({ length: n }, (_, i) => i),
   });
   data.append('Run', made.times, { x: made.x, y: made.y, speed: made.speed });
+  c.signal.addEventListener('abort', () => data.destroy());
   const table = data.table('Run');
   const [across, up] = system.labels;
   const phase = await c.view(
@@ -229,44 +219,23 @@ async function open(c: Context<Chosen>) {
       label: `Every run, ${up} against ${across}`,
     },
   );
-  const span: Camera = { x: [0, system.duration] };
   const time = await c.view(
     (chosen) => ({
       space: { plot: { x: { unit: ' s' }, y: { label: across }, ahead: !chosen.past } },
       theme,
       ease: 0,
-      marks: [{ ...runs(table, chosen, 'x'), color: COLORS.start.color }],
+      marks: [{ ...runs(table, chosen, 'x'), color: COLORS[chosen.color].color }],
     }),
-    { region: [0.62, 0, 0.38, 1], camera: span, label: 'Every run over time' },
+    {
+      region: [0.62, 0, 0.38, 1],
+      camera: { x: [0, system.duration] },
+      label: 'Every run over time',
+    },
   );
-  // The plots share their selection and hover.
-  for (const [from, to] of [
-    [phase, time],
-    [time, phase],
-  ] as const) {
-    from.on('selection', ({ rows }) => (to.selection = rows));
-    from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
-  }
-  // The playhead plays the whole run in twenty seconds, and loops.
-  const playhead = new Playhead({ span: [0, system.duration], atEnd: 'loop' });
-  c.signal.addEventListener('abort', () => playhead.destroy());
-  phase.playhead = time.playhead = playhead;
+  c.link(phase, time);
+  // The timeline plays the whole run in twenty seconds, in ten, or in eighty, and loops.
   const rates = [1, 2, 0.25].map((r) => (r * system.duration) / 20);
-  let rate = 0;
-  playhead.play(rates[rate]);
-  c.actions('Playback', [
-    {
-      label: 'Play or pause',
-      key: 'k',
-      run: () => (playhead.playing ? playhead.pause() : playhead.play(rates[rate])),
-    },
-    {
-      label: 'Change speed',
-      key: 'r',
-      run: () => playhead.play(rates[(rate = (rate + 1) % rates.length)]),
-    },
-    { label: 'Restart', key: '0', run: () => ((playhead.at = 0), playhead.play(rates[rate])) },
-  ]);
+  c.timeline({ span: [0, system.duration], rates });
   c.detail(
     `${n.toLocaleString()} runs of ${system.frames.toLocaleString()} frames, started 1e-4 apart`,
   );
