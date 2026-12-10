@@ -105,8 +105,9 @@ Elsewhere, `coordinate()` is the coordinate shown. Without a domain, the colorma
 or coordinates the plot draws, and a missing sample takes the theme's `missing` color. A trace
 colored by its own field keeps its sample colors at every detail level. A color from another field
 needs that field's frames at the trace's timestamps, and colors the frames each pixel column draws.
-Where the timestamps differ, or a column spans buckets of frames, the whole line takes the
-`missing` color.
+Where the timestamps differ, the whole line takes the `missing` color. Where a column draws buckets
+of frames, the line runs from each bucket's least value to its greatest, colored from the color's
+least to its greatest.
 
 With a fixed domain or `'all'`, a color can scale each row by fields without frames, of the row or
 joined to it: `field('v').mul(field('base'))` with `'all'` spans every row's values at its own
