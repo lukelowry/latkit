@@ -91,7 +91,11 @@ async function recorded(gpu: Gpu): Promise<void> {
     canvas.style.width = canvas.style.height = '128px';
     document.body.append(canvas);
     const space = { plot: { x: hidden, y: hidden } };
-    const view = await View.create(canvas, { space, ease: 0, marks }, { gpu, sources: [source], camera });
+    const view = await View.create(
+      canvas,
+      { space, ease: 0, marks },
+      { gpu, sources: [source], camera },
+    );
     view.on('error', (error) => {
       throw error;
     });
@@ -114,7 +118,9 @@ async function recorded(gpu: Gpu): Promise<void> {
   const frames = 16;
   for (let batch = 0; batch < 8; batch++) {
     const t = Float64Array.from({ length: frames }, (_, i) => (batch * frames + i + 1) * 0.005);
-    const v = Float32Array.from({ length: frames * rows }, (_, k) => Math.sin(t[(k / rows) | 0]! * 9));
+    const v = Float32Array.from({ length: frames * rows }, (_, k) =>
+      Math.sin(t[(k / rows) | 0]! * 9),
+    );
     await writer.append(new Patch().append('Bus', t, { v }));
     const end = t[frames - 1]!;
     playhead.span = [0, end];

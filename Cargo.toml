@@ -24,7 +24,7 @@ blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # One raster design: native graphics backends and browser WebGL2. Each crate adds the backends and
 # shader languages it needs.
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot"] }
-bytemuck = { version = "1", features = ["derive"] }
+bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 glam = "0.34"
 web-time = "1"
 

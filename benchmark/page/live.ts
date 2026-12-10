@@ -197,7 +197,8 @@ export async function recording(
         if (view.stats.gpuMs) device.push(view.stats.gpuMs);
       }
       if (errors.length) throw new Error(errors[0]);
-      if (view.complete && !view.stats.tilesLoading && !view.wantsFrame) return { cpu, device, frames };
+      if (view.complete && !view.stats.tilesLoading && !view.wantsFrame)
+        return { cpu, device, frames };
       await gpu.done();
       if (view.stats.tilesLoading) await new Promise((resolve) => setTimeout(resolve, 0));
     } while (performance.now() < until);
