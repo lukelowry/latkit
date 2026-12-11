@@ -1040,7 +1040,11 @@ impl<'a> Compiler<'a> {
     /// times a value plus a value. `None` for a field of another kind, whose values are all shown,
     /// so a fit spans them.
     fn history(&mut self, input: &Expr) -> Result<Option<(FieldRef, u32, bool, Terms)>> {
-        let (f, terms) = match (&*input.0, linear(input)) {
+        // The field with frames, where the input reads one, else any field.
+        let sampled = |read: &Read| matches!(read, Read::Field(f) if self.kind_of(f) == Some(Kind::Sampled));
+        let field = |read: &Read| matches!(read, Read::Field(_));
+        let read = linear(input, &sampled).or_else(|| linear(input, &field));
+        let (f, terms) = match (&*input.0, read) {
             (Node::Field(f), _) => (f.clone(), Terms::Same([1.0, 0.0])),
             (_, Some((Read::Field(f), terms))) => (f, Terms::of(&terms)),
             _ => return Err(invalid("a domain over all values needs a field, times a value plus a value")),

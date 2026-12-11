@@ -89,6 +89,9 @@ fn scenes_match_builders() {
     assert_eq!(change.field().map(|name| &**name), Some("vm"), "the first field it reads");
     assert_eq!(change.terms(), Some(&[field("gain"), -field("nominal") * field("gain")]));
     assert_eq!((change.scale(), Trace::from(field("vm") * field("gain")).y.scale()), (None, None));
+    let joined = Trace::from(field("gain").of("bus") * field("vm")).y;
+    assert_eq!(joined.field().map(|name| &**name), Some("vm"), "a joined gain scales the row's own field");
+    assert_eq!(joined.terms(), Some(&[field("gain").of("bus"), 0.0.into()]));
     let zero = field("vm") * 0.0;
     for (trace, scale) in [
         (zero.clone() * field("gain"), Expr::from(0.0) * field("gain")),
@@ -299,6 +302,9 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
         draw((field("v") * field("x").from_table("joined", "T")).colormap(Colormap::VIRIDIS).domain_all().into());
     let terms = Terms::Rows(std::sync::Arc::new([field("x").from_table("joined", "T"), 0.0.into()]));
     assert!(matches!(&base.extents[..], [e] if e.terms == terms), "a scale joined to each row");
+    let first =
+        draw((field("x").from_table("joined", "T") * field("v")).colormap(Colormap::VIRIDIS).domain_all().into());
+    assert!(matches!(&first.extents[..], [e] if e.terms == terms), "the field with frames, read second");
     let input = field("v").from_table("joined", "T") * field("x");
     let through = draw(input.clone().colormap(Colormap::VIRIDIS).domain_all().into());
     let terms = Terms::Rows(std::sync::Arc::new([field("x"), 0.0.into()]));
@@ -376,8 +382,9 @@ fn a_line_of_x_and_y_traces_two_sides_straight_and_unfilled_beside_no_other_trac
     let compiled = compile(Scene::new(crate::Plot::default()).draw(phasor()), 0).unwrap().unwrap();
     assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
     assert!(compiled.drawing.trace != NONE && compiled.drawing.trace_x != NONE, "a column for each side");
+    assert_eq!(Trace::from((coordinate(), field("vi"))), Trace::from("vi"), "the coordinate itself runs across");
     for (sides, flag) in [
-        ((coordinate(), field("vi")), TRACE_ACROSS_COORDINATE),
+        ((coordinate() * 2.0, field("vi")), TRACE_ACROSS_COORDINATE),
         ((field("vr"), coordinate() * 2.0), TRACE_UP_COORDINATE),
     ] {
         let line = Lines::of("d", "T").trace(sides);

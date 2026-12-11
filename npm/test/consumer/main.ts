@@ -130,6 +130,9 @@ async function recorded(gpu: Gpu): Promise<void> {
     const late = monitor.view.stats.frames - drawn;
     check(batch === 0 || late <= 2, `a batch drew whole ${late} frames after it landed`);
   }
+  // One that waited on the end stops there once it no longer waits.
+  playhead.atEnd = 'stop';
+  await until(() => !playhead.playing);
 
   // Across the phasor's plot at half its height: its y lands first, then its x.
   const at = Float64Array.from({ length: frames }, (_, i) => i);

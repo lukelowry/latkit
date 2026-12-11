@@ -1446,13 +1446,14 @@ stay unbroken across the antimeridian.
   `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
   number it holds. `[x, y]` draws two sides against each other, one across the plot and one up it,
   through each row's samples in the order they were recorded. A side is such a field, or
-  `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. Fields on
-  both sides need frames at matching timestamps. Required on a plot, and allowed only there. A
-  field with no frames yet draws nothing until its first frame arrives. A continuous colormap can
-  color each sample. A separate color field needs frames at matching timestamps, and the line
-  takes the theme's missing color where they differ. Where a pixel column draws buckets of frames,
-  the line runs from each bucket's least value to its greatest, colored from its color's least to
-  its greatest. A fitted domain with a per-row gain or offset colors each row at the playhead.
+  `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. An `x` of
+  exactly the coordinate traces `y` across it. Fields on both sides need frames at matching
+  timestamps. Required on a plot, and allowed only there. A field with no frames yet draws nothing
+  until its first frame arrives. A continuous colormap can color each sample. A separate color
+  field needs frames at matching timestamps, and the line takes the theme's missing color where
+  they differ. Where a pixel column draws buckets of frames, the line runs from each bucket's
+  least value to its greatest, colored from its color's least to its greatest. A fitted domain
+  with a per-row gain or offset colors each row at the playhead.
 
 {#lines-interpolation .member}
 **`interpolation`**`?:` [`Interpolation`](#interpolation) [¶](#lines-interpolation){.headerlink}
@@ -1495,7 +1496,8 @@ A sampled field's name, with or without `$`, or an expression that multiplies th
 value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
 expression that does not read the field. `[x, y]` draws two sides against each other, one across
 the plot and one up it. A side is such a field or `{ "state": "coordinate" }`, the sample's axis
-coordinate, times a value plus a value, so time can run up the plot.
+coordinate, times a value plus a value, so time can run up the plot. An `x` of exactly the
+coordinate traces `y` across it.
 
 (fill)=
 

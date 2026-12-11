@@ -43,14 +43,14 @@ Lines("lines") + stroke {
     /// `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
     /// number it holds. `[x, y]` draws two sides against each other, one across the plot and one
     /// up it, through each row's samples in the order they were recorded. A side is such a field,
-    /// or `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot.
-    /// Fields on both sides need frames at matching timestamps. Required on a plot, and allowed
-    /// only there. A field with no frames yet draws nothing until its first frame arrives. A
-    /// continuous colormap can color each sample. A separate color field needs frames at matching
-    /// timestamps, and the line takes the theme's missing color where they differ. Where a pixel
-    /// column draws buckets of frames, the line runs from each bucket's least value to its
-    /// greatest, colored from its color's least to its greatest. A fitted domain with a per-row
-    /// gain or offset colors each row at the playhead.
+    /// or `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. An
+    /// `x` of exactly the coordinate traces `y` across it. Fields on both sides need frames at
+    /// matching timestamps. Required on a plot, and allowed only there. A field with no frames yet
+    /// draws nothing until its first frame arrives. A continuous colormap can color each sample. A
+    /// separate color field needs frames at matching timestamps, and the line takes the theme's
+    /// missing color where they differ. Where a pixel column draws buckets of frames, the line runs
+    /// from each bucket's least value to its greatest, colored from its color's least to its
+    /// greatest. A fitted domain with a per-row gain or offset colors each row at the playhead.
     trace: Option<Trace> as "string | ExprInput | [string | ExprInput, string | ExprInput]",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
@@ -300,7 +300,7 @@ fn sampled_color(color: &Expr) -> Option<((&Mapping, &Colormap), Linear)> {
     if colormap.kind() == ColormapKind::Categorical {
         return None;
     }
-    let linear = linear(&mapping.input)?;
+    let linear = linear(&mapping.input, &Read::traced)?;
     // A fitted domain with row-dependent terms needs the ordinary reduction across rows.
     if mapping.domain == Domain::Fit && linear.1.iter().any(|term| number(term).is_none()) {
         return None;
@@ -317,8 +317,7 @@ fn side<'t>(
     side: Option<usize>,
     values: [u32; 2],
 ) -> Result<Option<&'t Name>> {
-    let read_here = |(read, _): &&Linear| read.own().is_some() || *read == Read::Coordinate;
-    let Some((read, terms)) = traced.0.as_ref().filter(read_here) else {
+    let Some((read, terms)) = &traced.0 else {
         let invalid = Error::invalid("trace a sampled field of the row or coordinate(), times a value plus a value");
         return Err(match side {
             Some(side) => invalid.at(side).at("trace"),
@@ -387,7 +386,8 @@ impl From<Name> for Fill {
 /// `field("vm") - field("nominal")` draws each row's change from a number it holds. A value is a
 /// number or any expression that does not read the field, and where it differs by row, each row
 /// draws at its own. A row draws nothing where one is missing. The line, its hits, and the plot's
-/// fit all use the values drawn. A name traces that field.
+/// fit all use the values drawn. A name traces that field, and an `x` of exactly
+/// [`coordinate()`](crate::coordinate) traces `y` across the axis coordinate.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Trace {
     /// What each row draws across the plot, where it is not the axis coordinate.
@@ -418,7 +418,7 @@ impl Trace {
 impl Traced {
     /// `expr`, where it reads a sampled field or the coordinate times a value plus a value.
     fn of(expr: &Expr) -> Traced {
-        Traced(linear(expr))
+        Traced(linear(expr, &Read::traced))
     }
 
     /// The sampled field drawn, unless the side draws the coordinate or the expression draws none.
@@ -470,7 +470,9 @@ impl From<Expr> for Trace {
 
 impl<X: Into<Expr>, Y: Into<Expr>> From<(X, Y)> for Trace {
     fn from((x, y): (X, Y)) -> Trace {
-        Trace { x: Some(Traced::of(&x.into())), y: Traced::of(&y.into()) }
+        let x = Traced::of(&x.into());
+        let across = matches!(&x.0, Some((Read::Coordinate, _))) && x.scale() == Some([1.0, 0.0]);
+        Trace { x: (!across).then_some(x), y: Traced::of(&y.into()) }
     }
 }
 
@@ -548,7 +550,7 @@ impl JsonSchema for Trace {
         let expr = generator.subschema_for::<Expr>();
         let side = json_schema!({ "anyOf": [{ "type": "string" }, expr] });
         json_schema!({
-            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws two sides against each other, one across the plot and one up it. A side is such a field or `{ \"state\": \"coordinate\" }`, the sample's axis coordinate, times a value plus a value, so time can run up the plot.",
+            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws two sides against each other, one across the plot and one up it. A side is such a field or `{ \"state\": \"coordinate\" }`, the sample's axis coordinate, times a value plus a value, so time can run up the plot. An `x` of exactly the coordinate traces `y` across it.",
             "anyOf": [
                 { "type": "string" },
                 expr,

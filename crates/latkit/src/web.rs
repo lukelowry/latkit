@@ -648,9 +648,19 @@ impl Playhead {
         self.0.borrow().at_end
     }
 
-    /// Sets what it does at the end of its span it plays toward.
+    /// Sets what it does at the end of its span it plays toward. One that waited on the end there
+    /// moves again, so its next frame stops or loops it.
     pub fn set_at_end(&self, at_end: AtEnd) {
-        self.0.borrow_mut().at_end = at_end;
+        let waited = {
+            let mut moving = self.0.borrow_mut();
+            let waited = moving.waits();
+            moving.at_end = at_end;
+            waited
+        };
+        if waited && self.moves() {
+            self.wake();
+            self.tell();
+        }
     }
 
     /// Calls `listener` whenever it moves, at most once per animation frame while it plays and on

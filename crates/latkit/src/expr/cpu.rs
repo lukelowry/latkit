@@ -144,6 +144,12 @@ impl<'a> Rows<'a> {
         Some((table, reference))
     }
 
+    /// Whether `read` reads a field with frames, of the row or joined to it.
+    fn sampled(&self, read: &Read) -> bool {
+        let Read::Field(f) = read else { return false };
+        self.source(f).is_some_and(|(table, _)| matches!(table.field_named(&f.name), Some(Field::Sampled(..))))
+    }
+
     /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id,
     /// from the row that its `of` reference names, or with both, from the joined table's row with
     /// the id the reference names. A sampled field is read its lag behind the coordinate.
@@ -237,7 +243,7 @@ impl<'a> Rows<'a> {
         {
             table.history_extent(&f.name, samples).unwrap_or([0., 1.]).map(f64::from)
         } else if history
-            && let Some((Read::Field(f), terms)) = linear(input)
+            && let Some((Read::Field(f), terms)) = linear(input, &|read| self.sampled(read))
             && let Some(extent) = self.history(&f, false, &Terms::of(&terms))
         {
             extent
