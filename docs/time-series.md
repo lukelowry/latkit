@@ -301,7 +301,7 @@ views can draw the archive after the final publication. New readers open the che
 part of its batch, so keep replaying from the checkpoint's cursor.
 
 A reader keeps the entries a publication archives while they fit within `maxPendingBytes`, and
-releases the earliest first. A view that seeks back, was hidden, or opens later reads those from
+past it releases the earliest that no view draws. A view that seeks back, was hidden, or opens later reads those from
 memory, and fetches only the spans the reader released.
 
 For a network that only needs bus voltage, name the fields its feed carries:

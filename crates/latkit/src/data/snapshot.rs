@@ -213,6 +213,13 @@ impl Snapshot {
     /// anything changed: false if `change` returns false, the table does not exist, or the field is
     /// not sampled.
     pub(crate) fn sampled(&mut self, table: &str, field: &str, change: impl FnOnce(&mut Samples) -> bool) -> bool {
+        let mut change = Some(change);
+        self.change_sampled(table, field, &mut |samples| change.take().is_some_and(|change| change(samples)))
+    }
+
+    /// [`sampled`](Snapshot::sampled), compiled once rather than at each caller.
+    #[inline(never)]
+    fn change_sampled(&mut self, table: &str, field: &str, change: &mut dyn FnMut(&mut Samples) -> bool) -> bool {
         let Ok(i) = self.0.position(table) else { return false };
         let fields = &self.0.tables[i].fields;
         let slot = fields.binary_search_by(|(name, _)| name.as_str().cmp(field));
