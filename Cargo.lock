@@ -2473,6 +2473,7 @@ name = "xtask"
 version = "0.19.0"
 dependencies = [
  "serde_json",
+ "tempfile",
  "toml_edit",
 ]
 

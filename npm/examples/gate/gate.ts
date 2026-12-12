@@ -75,6 +75,9 @@ async function monitor(page: Page, colors: number[]): Promise<void> {
     (colors) => {
       const error = document.querySelector('[role="alert"]:not([hidden])');
       if (error) throw new Error(error.textContent ?? 'Monitor failed');
+      // A monitor draws its axes before the traces. Read pixels only on a complete frame.
+      const { stage } = window as unknown as { stage?: { views: { complete: boolean }[] } };
+      if (!stage?.views[0]?.complete) return false;
       const canvas = document.querySelector<HTMLCanvasElement>('main canvas');
       if (!canvas?.width || !canvas.height) return false;
       const copy = document.createElement('canvas');
@@ -101,7 +104,7 @@ async function monitor(page: Page, colors: number[]): Promise<void> {
       });
     },
     colors,
-    { timeout: STEP, polling: 50 },
+    { timeout: STEP },
   );
 }
 

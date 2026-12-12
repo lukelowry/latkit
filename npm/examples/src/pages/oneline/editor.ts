@@ -53,7 +53,7 @@ export default page({
         sheet.buses.length !== next.buses.length ||
         sheet.circuits.length !== next.circuits.length
       )
-        detail(`${next.buses.length} buses · ${next.circuits.length} circuits`);
+        detail(`${next.buses.length} buses, ${next.circuits.length} circuits`);
       const wasEmpty = !sheet.buses.length;
       sheet = next;
       if (wasEmpty !== !sheet.buses.length) guide();

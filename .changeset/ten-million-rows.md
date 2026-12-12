@@ -2,9 +2,8 @@
 'latkit': patch
 ---
 
-Networks of ten million vertices load and draw.
+Large networks load with less CPU work and fewer copies.
 
-- Changed: `Data.apply` and `Patch::from_bytes` read a frame of any length, into at most eight times its length of storage. Frames past 256 MiB used to fail as over the limit. `Patch::stream` still reads within `DecodeLimits`.
-- Changed: the jobs worker is built for speed, so paged tables of a million rows and more land about a third sooner. It downloads as 298 KB with brotli.
-- Changed: paged tables arrive from the worker ranked, and the view reads them in one copy, with no work per row. Building them takes less time and memory.
-- Changed: each frame writes only the bytes of the marks' uniforms that changed, about a seventh of what a pan wrote.
+- `Data.apply` and `Patch::from_bytes` accept frames larger than 256 MiB. Decoding a complete frame allows up to eight times its byte length. `Patch::stream` still uses `DecodeLimits`.
+- The jobs worker ranks paged tables before transfer. Views load the result in one copy.
+- Each frame uploads only the uniform bytes that changed.

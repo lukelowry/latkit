@@ -9,7 +9,10 @@
 //! never drift from the caller's clock. A sample is its NAL units with 4-byte lengths in place of
 //! start codes, with access unit delimiters dropped and SPS and PPS kept in band.
 
-use super::Unit;
+use std::io::Write;
+
+use super::{Unit, written};
+use crate::{Error, Result};
 
 /// The one track's id.
 const TRACK: u32 = 1;
@@ -26,7 +29,7 @@ const DELTA: u32 = 0x0101_0000;
 /// The identity transform, in 16.16 and 2.30 fixed point.
 const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 
-/// A fragmented MP4 muxer for one H.264 track: takes access units and returns the bytes to write.
+/// A fragmented MP4 muxer for one H.264 track.
 pub(crate) struct Muxer {
     size: [u32; 2],
     timescale: u32,
@@ -57,56 +60,49 @@ impl Muxer {
         Muxer { size, timescale, headed: false, sequence: 0, run: Vec::new(), data: Vec::new(), last: None }
     }
 
-    /// Takes one access unit and returns the bytes to write next, in order: `ftyp` and `moov`
-    /// before the first keyframe's fragment, and a fragment (`moof` + `mdat`) whenever a keyframe
-    /// closes the run of frames before it. A frame lasts until the next frame's time, so frames
-    /// skipped because nothing moved take no space (variable frame rate). Units before the first
-    /// keyframe are dropped. Errors with a reason when the first keyframe lacks an SPS and PPS, or
-    /// its SPS is too short.
-    ///
-    /// A unit whose time is not after the last one's is shown one tick after it. A unit holding
-    /// only access unit delimiters is dropped, and the previous frame lasts longer.
-    pub(crate) fn push(&mut self, unit: &Unit) -> Result<Vec<u8>, String> {
-        let mut out = Vec::new();
-        if self.run.is_empty() && !unit.key {
-            return Ok(out);
-        }
+    /// Write the header on the first keyframe and close each fragment at the next keyframe.
+    /// Skip leading deltas and delimiter-only units. Keep timestamps strictly increasing.
+    pub(crate) fn push(&mut self, unit: &Unit, out: &mut impl Write) -> Result<()> {
         if !self.headed {
+            if !unit.key {
+                return Ok(());
+            }
             let first = |kind| nals(&unit.annex_b).find(|nal| nal[0] & 0x1f == kind);
             let (Some(sps), Some(pps)) = (first(SPS), first(PPS)) else {
-                return Err("the first keyframe holds no SPS and PPS".into());
+                return Err(Error::Unsupported("the first keyframe holds no SPS and PPS".into()));
             };
             if sps.len() < 4 {
-                return Err(format!("the first keyframe's SPS is {} bytes, too short to name a profile", sps.len()));
+                return Err(Error::Unsupported("the first keyframe's SPS is too short to name a profile".into()));
             }
-            self.header(sps, pps, &mut out);
+            let mut header = Vec::with_capacity(768);
+            self.header(sps, pps, &mut header);
+            out.write_all(&header).map_err(|e| written(&e))?;
             self.headed = true;
         }
-        if !nals(&unit.annex_b).any(|nal| nal[0] & 0x1f != AUD) {
-            return Ok(out);
+        let mut payload = nals(&unit.annex_b).filter(|nal| nal[0] & 0x1f != AUD).peekable();
+        if payload.peek().is_none() {
+            return Ok(());
         }
         let time = self.last.map_or(unit.time, |last| unit.time.max(last + 1));
         if unit.key && !self.run.is_empty() {
-            self.fragment(time, &mut out);
+            self.fragment(time, out)?;
         }
         let start = self.data.len();
-        for nal in nals(&unit.annex_b).filter(|nal| nal[0] & 0x1f != AUD) {
+        for nal in payload {
             self.data.extend((nal.len() as u32).to_be_bytes());
             self.data.extend_from_slice(nal);
         }
         self.run.push(Sample { time, size: (self.data.len() - start) as u32 });
         self.last = Some(time);
-        Ok(out)
+        Ok(())
     }
 
-    /// Ends the video at `end` ticks. The last frame lasts until then, and at least one tick.
-    /// Returns the last fragment's bytes, or nothing if no frame is pending.
-    pub(crate) fn finish(&mut self, end: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        if let Some(last) = self.run.last().map(|sample| sample.time) {
-            self.fragment(end.max(last + 1), &mut out);
+    /// Extend the last frame to `end`, with a minimum duration of one tick.
+    pub(crate) fn finish(&mut self, end: u64, out: &mut impl Write) -> Result<()> {
+        if let Some(last) = self.run.last() {
+            self.fragment(end.max(last.time + 1), out)?;
         }
-        out
+        Ok(())
     }
 
     /// Writes `ftyp` and the `moov` describing the track, built from the first keyframe's `sps` and
@@ -226,12 +222,12 @@ impl Muxer {
 
     /// Writes a fragment of the current run, the last frame lasting until `end`, and clears the
     /// run.
-    fn fragment(&mut self, end: u64, out: &mut Vec<u8>) {
+    fn fragment(&mut self, end: u64, out: &mut impl Write) -> Result<()> {
         self.sequence += 1;
-        out.reserve(100 + 12 * self.run.len() + self.data.len());
-        let start = out.len();
+        // Only the box headers and sample table need staging. Stream the payload in place.
+        let mut header = Vec::with_capacity(96 + 12 * self.run.len());
         let mut offset = 0;
-        boxed(out, *b"moof", |o| {
+        boxed(&mut header, *b"moof", |o| {
             full(o, *b"mfhd", 0, 0, |o| o.extend(self.sequence.to_be_bytes()));
             boxed(o, *b"traf", |o| {
                 full(o, *b"tfhd", 0, 0x02_0000, |o| o.extend(TRACK.to_be_bytes()));
@@ -250,11 +246,14 @@ impl Muxer {
                 });
             });
         });
-        let data_offset = (out.len() - start + 8) as u32;
-        out[offset..offset + 4].copy_from_slice(&data_offset.to_be_bytes());
-        boxed(out, *b"mdat", |o| o.extend_from_slice(&self.data));
+        let data_offset = (header.len() + 8) as u32;
+        header[offset..offset + 4].copy_from_slice(&data_offset.to_be_bytes());
+        header.extend(((8 + self.data.len()) as u32).to_be_bytes());
+        header.extend(*b"mdat");
+        out.write_all(&header).and_then(|()| out.write_all(&self.data)).map_err(|e| written(&e))?;
         self.run.clear();
         self.data.clear();
+        Ok(())
     }
 }
 
@@ -420,21 +419,19 @@ mod tests {
     fn the_header_comes_with_the_first_keyframe_and_fragments_with_later_ones() {
         let mut mp4 = Muxer::new([640, 360], 90_000);
         let mut file = Vec::new();
-        let head = mp4.push(&key(0)).unwrap();
-        assert_eq!(kinds(&head), ["ftyp", "moov"]);
-        file.extend(head);
+        mp4.push(&key(0), &mut file).unwrap();
+        assert_eq!(kinds(&file), ["ftyp", "moov"]);
+        let header = file.len();
         for time in [3000, 6000] {
-            assert_eq!(mp4.push(&delta(time)).unwrap(), b"");
+            mp4.push(&delta(time), &mut file).unwrap();
         }
-        let fragment = mp4.push(&key(9000)).unwrap();
-        assert_eq!(kinds(&fragment), ["moof", "mdat"]);
-        file.extend(fragment);
-        assert_eq!(mp4.push(&delta(12_000)).unwrap(), b"");
-        let last = mp4.finish(15_000);
-        assert_eq!(kinds(&last), ["moof", "mdat"]);
-        file.extend(last);
+        assert_eq!(file.len(), header);
+        mp4.push(&key(9000), &mut file).unwrap();
+        assert_eq!(kinds(&file[header..]), ["moof", "mdat"]);
+        mp4.push(&delta(12_000), &mut file).unwrap();
+        mp4.finish(15_000, &mut file).unwrap();
+        mp4.finish(18_000, &mut file).unwrap();
         assert_eq!(kinds(&file), ["ftyp", "moov", "moof", "mdat", "moof", "mdat"]);
-        assert_eq!(mp4.finish(18_000), b"", "nothing left");
 
         let ftyp = boxes(&file)[0].1;
         assert_eq!(ftyp, b"isom\0\0\x02\0isomiso6avc1mp41");
@@ -459,7 +456,8 @@ mod tests {
     #[test]
     fn the_sample_entry_holds_the_parameter_sets_and_bt709() {
         let mut mp4 = Muxer::new([1920, 1080], 90_000);
-        let head = mp4.push(&key(0)).unwrap();
+        let mut head = Vec::new();
+        mp4.push(&key(0), &mut head).unwrap();
         let moov = boxes(&head)[1].1;
         let stbl = [b"trak", b"mdia", b"minf", b"stbl"].into_iter().fold(moov, |body, kind| child(body, 0, *kind));
         let avc1 = child(child(stbl, 0, *b"stsd"), 8, *b"avc1");
@@ -480,9 +478,9 @@ mod tests {
         let mut file = Vec::new();
         let units = [key(0), delta(1500), delta(3000), key(9000), delta(10_500)];
         for unit in &units {
-            file.extend(mp4.push(unit).unwrap());
+            mp4.push(unit, &mut file).unwrap();
         }
-        file.extend(mp4.finish(12_000));
+        mp4.finish(12_000, &mut file).unwrap();
         let fragments = fragments(&file);
         let durations: Vec<Vec<u32>> = fragments.iter().map(|f| f.samples.iter().map(|s| s[0]).collect()).collect();
         assert_eq!(durations, [vec![1500, 1500, 6000], vec![1500, 1500]]);
@@ -509,11 +507,12 @@ mod tests {
     #[test]
     fn late_units_move_a_tick_past_the_last_and_empty_units_are_dropped() {
         let mut mp4 = Muxer::new([64, 64], 1000);
-        let mut file = mp4.push(&key(100)).unwrap();
+        let mut file = Vec::new();
+        mp4.push(&key(100), &mut file).unwrap();
         for unit in [delta(100), delta(50), Unit { time: 300, key: false, annex_b: annex_b(&[AUD_NAL]) }, delta(400)] {
-            file.extend(mp4.push(&unit).unwrap());
+            mp4.push(&unit, &mut file).unwrap();
         }
-        file.extend(mp4.finish(0));
+        mp4.finish(0, &mut file).unwrap();
         let fragment = &fragments(&file)[0];
         assert_eq!(fragment.time, 100);
         assert_eq!(fragment.samples.iter().map(|s| s[0]).collect::<Vec<_>>(), [1, 1, 298, 1]);
@@ -522,11 +521,13 @@ mod tests {
     #[test]
     fn frames_before_the_first_keyframe_are_dropped() {
         let mut mp4 = Muxer::new([64, 64], 1000);
-        assert_eq!(mp4.push(&delta(0)).unwrap(), b"");
-        assert_eq!(mp4.push(&delta(10)).unwrap(), b"");
-        let mut file = mp4.push(&key(20)).unwrap();
+        let mut file = Vec::new();
+        mp4.push(&delta(0), &mut file).unwrap();
+        mp4.push(&delta(10), &mut file).unwrap();
+        assert_eq!(file, b"");
+        mp4.push(&key(20), &mut file).unwrap();
         assert_eq!(kinds(&file), ["ftyp", "moov"]);
-        file.extend(mp4.finish(30));
+        mp4.finish(30, &mut file).unwrap();
         let fragments = fragments(&file);
         assert_eq!(fragments.len(), 1);
         assert_eq!((fragments[0].time, &fragments[0].samples[..]), (20, &[[10, 31, KEY]][..]));
@@ -536,11 +537,14 @@ mod tests {
     fn a_first_keyframe_without_parameter_sets_fails() {
         let mut mp4 = Muxer::new([64, 64], 1000);
         let bare = Unit { time: 0, key: true, annex_b: annex_b(&[AUD_NAL, IDR]) };
-        assert!(mp4.push(&bare).is_err());
+        let mut file = Vec::new();
+        assert!(mp4.push(&bare, &mut file).is_err());
         let no_pps = Unit { time: 0, key: true, annex_b: annex_b(&[SPS_NAL, IDR]) };
-        assert!(mp4.push(&no_pps).is_err());
-        assert_eq!(mp4.finish(10), b"");
-        assert_eq!(kinds(&mp4.push(&key(0)).unwrap()), ["ftyp", "moov"]);
+        assert!(mp4.push(&no_pps, &mut file).is_err());
+        mp4.finish(10, &mut file).unwrap();
+        assert_eq!(file, b"");
+        mp4.push(&key(0), &mut file).unwrap();
+        assert_eq!(kinds(&file), ["ftyp", "moov"]);
     }
 
     #[test]
@@ -556,11 +560,11 @@ mod tests {
             annex_b: if key { annex_b(&[SPS_NAL, PPS_NAL, IDR]) } else { vec![0, 0, 1, 0x41] },
         };
         for (i, &time) in times.iter().enumerate() {
-            file.extend(mp4.push(&tiny(time, i % 60 == 0)).unwrap());
+            mp4.push(&tiny(time, i % 60 == 0), &mut file).unwrap();
         }
         let last = *times.last().unwrap();
         let end = last + 3003;
-        file.extend(mp4.finish(end));
+        mp4.finish(end, &mut file).unwrap();
         let mut clock = times[0];
         let mut samples = 0;
         for fragment in fragments(&file) {

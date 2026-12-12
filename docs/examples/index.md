@@ -48,7 +48,7 @@
 
 ## Reproduce a gallery image
 
-For the TypeScript examples, install the [build prerequisites](https://github.com/lukelowry/latkit/blob/develop/CONTRIBUTING.md), then run these commands once from the repository root. Each example gives its own render command.
+Install the [build prerequisites](https://github.com/lukelowry/latkit/blob/main/CONTRIBUTING.md) and run these commands once from the repository root. Each TypeScript example includes a render command.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -68,12 +68,12 @@ From a checkout, run `cargo xtask examples --open` and choose an example.
 | Soft body       | Fling the Stanford bunny, then replay its history.                                          |
 | Orbits          | Move the pointer through the galaxy to magnify nearby bodies.                               |
 | Telemetry       | Monitor up to 10,000 signals live, replay a recording, or play a day fetched as time tiles. |
-| Chaos           | Watch hundreds of runs pull apart, and drag the playhead to rewind them.                    |
-| Gallery         | Open the pictures on this page live, to hover, inspect, and export them.                    |
+| Chaos           | Compare a phase portrait with its time plot. Drag the playhead to rewind.                   |
+| Gallery         | Explore and export selected examples from this page.                                        |
 
 In **One-line editor**, choose **New drawing** to start a blank sheet. Place a 69 kV bus and a 138 kV bus, then use **Connect buses** to draw between them. The circuit takes a transformer at the voltage change. **Undo** reverses one edit, including a complete drag.
 
-[Browser example source](https://github.com/lukelowry/latkit/tree/develop/npm/examples).
+[Browser example source](https://github.com/lukelowry/latkit/tree/main/npm/examples).
 
 ```{toctree}
 :hidden:

@@ -323,12 +323,10 @@ export class View extends Handle {
   }
 
   /**
-   * The values at the ends of the domain each mark's color maps through, by the mark's place in
-   * `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
-   * (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
-   * colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
-   * event reports each change. Marks whose colors map the same input through the same colormap
-   * over every value share these ends, from the least to the greatest each spans.
+   * Color domains in mark order. Each entry is a fixed range, `[0, categories]`, the range of
+   * a plotted trace, or the full range for `'all'`. Marks with the same input and colormap share
+   * the full range across tables in this view. An entry is `null` for a mark without a colormap
+   * or a range fitted on the GPU. The `domains` event reports changes.
    *
    * ```ts
    * view.on('domains', ([buses]) => (colorbar.domain = buses));

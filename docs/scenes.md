@@ -26,7 +26,7 @@ In JavaScript, `scene.tables` and `Data.replace` accept the same columns, includ
 | --------- | ------------------------------------------------------ |
 | `'plane'` | plane units with elevation; the camera turns and tilts |
 | `'earth'` | longitude and latitude in degrees, on a map or a globe |
-| `'plot'`  | the axis coordinate across, values up                  |
+| `'plot'`  | a sampled field over time or a pair of values          |
 
 Write a space as an object to give it options: `{ earth: { projection: 'globe' } }`,
 `{ plane: { grid: { lines: { step: 10 } } } }`, or a plot's `{ plot: { x, y } }` axes. A plane's y
@@ -54,8 +54,8 @@ point on each marker. An edge inherits its endpoint colors unless you set its co
 
 Use `flow` to show direction along a stroke. Negative speeds reverse the comets. Set their
 spacing, length, and width in `theme.flow`. For a net that connects several vertices, use
-`joins: [table, reference]`. On a plot, `trace` draws a sampled field over time, in
-[another unit](time-series.md#trace-a-change-or-another-unit) if you scale it.
+`joins: [table, reference]`. On a plot, `trace` draws a sampled field [over time](time-series.md)
+or [against another field](time-series.md#trace-one-field-against-another).
 
 Set `label` to a text field or an expression. Missing values hide the label.
 When labels overlap, the row drawn on top takes priority. For a live numeric label, use

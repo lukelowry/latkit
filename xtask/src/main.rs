@@ -1,6 +1,6 @@
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
-//! - `check`: every CI job's steps (`ci <job>`), in CI's order. Locally, the crates package with
+//! - `check`: local checks including the native CLI in the workspace tests. The crates package with
 //!   uncommitted work, and the browser gate judges frame budgets on the GPU.
 //! - `ci <job>`: the steps of one job of `.github/workflows/ci.yml`, which runs each job this way:
 //!   - `format`: Prettier over every file. CI's `format` job has no Rust toolchain, so it runs
@@ -58,8 +58,8 @@ fn main() -> ExitCode {
         "wasm" => build_wasm(dev, "npm", ShaderGate::Skip).map(drop),
         "bindgen-version" => bindgen_version().map(|version| println!("{version}")),
         "version" => version(),
-        "package" => package(),
-        "package-test" => package_test(),
+        "package" => in_scratch(package),
+        "package-test" => in_scratch(package_test),
         "package-browser" => run("node", &["npm/examples/gate/package.ts"]),
         "release" => run("node", &["npm/release.mjs"]),
         "examples" => build_wasm(true, "npm", ShaderGate::Skip).and_then(|_| {
@@ -117,8 +117,8 @@ const JOBS: [&str; 4] = ["format", "rust", "native-cli", "npm"];
 /// Runs the CI checks, then uses the same npm build for the local browser checks.
 fn check() -> Result {
     ci("format")?;
+    // The workspace run already tested the native host, contracts and CLI on this platform.
     rust()?;
-    native_cli()?;
     browser_gate(&npm_checks(ShaderGate::Generate)?)
 }
 
@@ -266,26 +266,29 @@ fn build_wasm(dev: bool, output: &str, gate: ShaderGate) -> Result<String> {
     Ok(shaders)
 }
 
-fn package() -> Result {
-    let stamp =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
-    let stage = format!("target/npm/stage-{stamp}");
-    run("node", &["npm/build.mjs", "prepare", &stage, env!("CARGO_PKG_VERSION")])?;
-    build_wasm(false, &stage, ShaderGate::Skip)?;
-    run(
-        if cfg!(windows) { "npm.cmd" } else { "npm" },
-        &["pack", &format!("./{stage}"), "--ignore-scripts", "--pack-destination", "target/npm"],
-    )?;
-    run("node", &["npm/build.mjs", "report", &stage])
+/// Discard the staging tree or isolated install on exit, including after a failed check.
+fn in_scratch(task: fn(&str) -> Result) -> Result {
+    let output = root().join("target/npm");
+    std::fs::create_dir_all(&output).map_err(|e| e.to_string())?;
+    let scratch = tempfile::tempdir_in(output).map_err(|e| e.to_string())?;
+    task(scratch.path().to_str().ok_or("package path is not UTF-8")?)
 }
 
-fn package_test() -> Result {
-    // Creates an isolated consumer. The local browser task can reuse its bundled output.
-    run("node", &["npm/build.mjs", "consumer"])?;
+fn package(stage: &str) -> Result {
+    run("node", &["npm/build.mjs", "prepare", stage, env!("CARGO_PKG_VERSION")])?;
+    build_wasm(false, stage, ShaderGate::Skip)?;
+    run(
+        if cfg!(windows) { "npm.cmd" } else { "npm" },
+        &["pack", stage, "--ignore-scripts", "--pack-destination", "target/npm"],
+    )?;
+    run("node", &["npm/build.mjs", "report", stage])
+}
+
+fn package_test(consumer: &str) -> Result {
+    run("node", &["npm/build.mjs", "consumer", consumer])?;
     let report = std::fs::read_to_string(root().join("target/npm/package.json")).map_err(|e| e.to_string())?;
     let report: serde_json::Value = serde_json::from_str(&report).map_err(|e| e.to_string())?;
     let tarball = report["tarball"].as_str().ok_or("package report has no tarball")?;
-    let consumer = report["consumer"].as_str().ok_or("package report has no consumer")?;
     let sha256 = report["sha256"].as_str().ok_or("package report has no tarball digest")?;
     run(
         if cfg!(windows) { "npm.cmd" } else { "npm" },

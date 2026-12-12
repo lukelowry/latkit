@@ -4,10 +4,8 @@ import type * as bindings from '../pkg/latkit.js';
 import { emit, Handle, inner, wasm } from './internal.js';
 
 /**
- * A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
- * while it plays. Views that follow it show the same coordinate in the same frame, and the page
- * runs nothing per frame to move them. Dragging the playhead line of a view that follows it, or
- * clicking elsewhere on its plot, moves it, and every other view that follows it.
+ * Synchronizes the axis coordinate across views. Playback, dragging the playhead line, and
+ * clicking a time plot update all attached views in the same frame.
  *
  * ```ts
  * const playhead = new Playhead({ span: [0, duration] });
@@ -20,7 +18,7 @@ export class Playhead extends Handle {
   #listeners = new Map<PlayheadEvent, Set<(value: never) => void>>();
   #bound = new Map<PlayheadEvent, bindings.Listener>();
 
-  /** A paused playhead, which plays forward at one axis unit per second once it plays. */
+  /** Creates a paused playhead. The default playback rate is one axis unit per second. */
   constructor(
     options: {
       /** The axis coordinate it starts at. Defaults to 0. */
@@ -37,7 +35,7 @@ export class Playhead extends Handle {
   }
 
   /**
-   * The axis coordinate it is at. Setting it moves every view that follows it at once.
+   * Current axis coordinate. Setting it moves every attached view.
    */
   get at(): number {
     return playhead(this).at;
@@ -53,17 +51,15 @@ export class Playhead extends Handle {
   }
 
   /**
-   * Whether it moves or, with `atEnd` `wait`, waits on the end of its span for the span to grow.
-   * `on('playing')` tells each change.
+   * True during playback, including while waiting for a longer span with `atEnd: 'wait'`.
    */
   get playing(): boolean {
     return playhead(this).playing;
   }
 
   /**
-   * Plays at `rate` axis units per second from the next frame, backward when negative. At the end of
-   * its span it does what `atEnd` says. A frame moves it at most a quarter second's worth, so a page
-   * that stalls or is hidden resumes where it was.
+   * Plays at `rate` axis units per second. Negative rates play backward. Zero or a nonfinite rate
+   * pauses playback. Each frame advances by at most 250 ms of playback time.
    */
   play(rate = 1): void {
     playhead(this).play(rate);
@@ -85,10 +81,10 @@ export class Playhead extends Handle {
   }
 
   /**
-   * What it does at the end of its span it plays toward.
+   * Behavior at the end of the span in the current playback direction.
    *
    * ```ts
-   * // Play a recording under way four times faster than it grows, then sit on its newest sample.
+   * // Catch up at 4x speed, then follow the newest sample.
    * playhead.atEnd = 'wait';
    * playhead.play(4);
    * // As each batch lands:
@@ -109,8 +105,8 @@ export class Playhead extends Handle {
    */
   on(type: 'at', listener: (at: number) => void): () => void;
   /**
-   * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span.
-   * One that waits there plays on. Returns a function that stops it.
+   * Calls `listener` when playback starts or stops. Waiting at the end keeps playback active.
+   * Returns an unsubscribe function.
    */
   on(type: 'playing', listener: (playing: boolean) => void): () => void;
   on(type: PlayheadEvent, listener: (value: never) => void): () => void {
@@ -145,12 +141,11 @@ export class Playhead extends Handle {
 type PlayheadEvent = 'at' | 'playing';
 
 /**
- * What a playhead does at the end of its span it plays toward.
+ * Playback behavior at the end of a span.
  *
- * - `stop`: it stops.
- * - `loop`: it wraps to the other end.
- * - `wait`: playing forward, it waits there, still playing, and moves to each new end as the span
- *   grows, so it sits on a growing recording's newest sample. Playing backward, it stops.
+ * - `stop` pauses playback.
+ * - `loop` wraps to the opposite end.
+ * - `wait` follows the newest sample as the span grows. Reverse playback stops at the start.
  */
 export type AtEnd = 'stop' | 'loop' | 'wait';
 

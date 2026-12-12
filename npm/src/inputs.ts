@@ -375,10 +375,9 @@ export interface ColormapNode {
    */
   value: ExprInput;
   /**
-   * The values mapped to the colormap's ends, or `all` for every value the input takes, in every
-   * frame of a sampled field, across every mark of the view that maps the same input through the
-   * same colormap: the input is then a field of the row, or joined to it, times a value plus a
-   * value. Defaults to the extent of the values shown. A categorical map ignores it.
+   * Fixed input limits. Defaults to the visible range. Use `all` to share the full range across
+   * rows, frames, and marks in this view with the same input and colormap. The input can be a local
+   * or joined field with a scale and offset. Categorical maps ignore this.
    */
   domain?: [low: number, high: number] | 'all';
   /**
@@ -1080,19 +1079,15 @@ export interface Lines extends MarkOptions, StrokeOptions {
    */
   geometry?: string | null;
   /**
-   * What each row traces up the plot, across the data's axis: a sampled field's name, with or
-   * without `$`, or an expression that multiplies the field by a value and adds one, such as
-   * `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
-   * number it holds. `[x, y]` draws two sides against each other, one across the plot and one up it,
-   * through each row's samples in the order they were recorded. A side is such a field, or
-   * `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. An `x` of
-   * exactly the coordinate traces `y` across it. Fields on both sides need frames at matching
-   * timestamps. Required on a plot, and allowed only there. A field with no frames yet draws nothing
-   * until its first frame arrives. A continuous colormap can color each sample. A separate color
-   * field needs frames at matching timestamps, and the line takes the theme's missing color where
-   * they differ. Where a pixel column draws buckets of frames, the line runs from each bucket's
-   * least value to its greatest, colored from its color's least to its greatest. A fitted domain
-   * with a per-row gain or offset colors each row at the playhead.
+   * Required on plots only. Use a sampled field name, such as `"vm"`, or scale and offset it with an
+   * expression such as `{ "mul": ["$vm", 100] }`.
+   *
+   * `[x, y]` connects samples in recording order. Use fields with matching timestamps or set one
+   * side to `{ "state": "coordinate" }` for the sample's axis coordinate. Either side can have a
+   * scale and offset. An unmodified coordinate on x gives the same plot as `y` alone.
+   *
+   * A trace waits for its first sample. A continuous colormap can color each sample. A separate
+   * color field needs matching timestamps or the line uses the theme's missing color.
    */
   trace?: string | ExprInput | [string | ExprInput, string | ExprInput];
   /** How each row runs between its samples on a plot. Defaults to `linear`. */
@@ -1329,16 +1324,15 @@ export interface Plane {
   y?: Vertical;
 }
 
-/** A plot: x is the data's axis, y the values. */
+/** A plot of sampled values over the data's axis or against another sampled value. */
 export interface Plot {
   /** The horizontal axis. */
   x?: Axis;
   /** The vertical axis. */
   y?: Axis;
   /**
-   * Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`. With
-   * `false` they draw only up to it, so a playhead that moves across the plot draws them in from the
-   * left. Lines that trace `[x, y]` draw only their samples up to it.
+   * Whether to draw samples after the current axis coordinate. Defaults to `true`. Set to `false` to
+   * reveal the path as playback advances, including on parametric plots.
    */
   ahead?: boolean;
 }
@@ -1455,10 +1449,9 @@ export interface ScaleNode {
   /** The value mapped. */
   value: ExprInput;
   /**
-   * The values mapped to the range's ends, or `all` for every value the input takes, in every frame
-   * of a sampled field, across every mark of the view that maps the same input: the input is then a
-   * field of the row, or joined to it, times a value plus a value. Defaults to the extent of the
-   * values shown.
+   * Fixed input limits. Defaults to the visible range. Use `all` to share the full range across
+   * rows, frames, and marks in this view that scale the same input. The input can be a local or
+   * joined field with a scale and offset.
    */
   domain?: [low: number, high: number] | 'all';
   /**
@@ -1705,12 +1698,9 @@ export type Title =
     };
 
 /**
- * A sampled field's name, with or without `$`, or an expression that multiplies the field by a
- * value and adds one, drawn up the plot across the axis coordinate. A value is a number or any
- * expression that does not read the field. `[x, y]` draws two sides against each other, one across
- * the plot and one up it. A side is such a field or `{ "state": "coordinate" }`, the sample's axis
- * coordinate, times a value plus a value, so time can run up the plot. An `x` of exactly the
- * coordinate traces `y` across it.
+ * A sampled field name (with or without `$`), a scaled or offset field, or a pair `[x, y]` in
+ * recording order. One side of a pair can use `{ "state": "coordinate" }` for the sample
+ * coordinate. With an unmodified coordinate on x, the pair is equivalent to `y` alone.
  */
 export type Trace = string | ExprInput | [string | ExprInput, string | ExprInput];
 

@@ -64,10 +64,8 @@ export interface LivePublished {
 export type LiveUpdate = LiveFrames | LivePublished;
 
 /**
- * Options for opening a recording with {@link Tiles.live}. A reader holds the entries of the
- * fields its feed delivers within the recording's `maxPendingBytes`: those not yet archived, and
- * archived ones while they fit, releasing first the earliest that no view draws. Views read those
- * without fetching.
+ * Options for {@link Tiles.live}. Above `maxPendingBytes`, readers evict the oldest archived
+ * entries that no view uses. Visible entries stay in memory even above the limit.
  */
 export type LiveTilesOptions = TilesOptions & Wait;
 
@@ -95,11 +93,10 @@ export interface TileWriterOptions {
    */
   chunk?: number;
   /**
-   * The most bytes of recorded entries held. The writer holds those not yet archived, and an
-   * append past it waits for the archive. A reader holds entries archived or not, and past it
-   * releases archived entries no view draws, earliest first. Each field reserves one span of
-   * every level of it when it joins, and the append a field finds no room with fails as `limit`.
-   * It stays the recording's, resumed or not. Defaults to 256 MiB.
+   * Budget for unarchived entries, in bytes. Defaults to 256 MiB and persists across restarts.
+   * Appends wait for archiving when needed. A new field reserves one span per level and fails
+   * with `limit` if it cannot fit. Readers also cache archived entries within this budget and
+   * keep visible entries even above it.
    */
   maxPendingBytes?: number;
 }

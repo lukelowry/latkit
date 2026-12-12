@@ -11,4 +11,4 @@ The fault at John Day, bus 4005, starts at 1.00 s and clears at 1.15 s. The whit
 - **Upper plot.** Rotor speed deviation for machine 4039_G, which has the largest absolute speed excursion among the 103 synchronous machines in the recording.
 - **Lower plot.** Voltage magnitude at the faulted bus, in per unit.
 
-The GridKit recording ships with the example. [Render a still or a video](../cli.md) or [inspect the case, recording and rendering script](https://github.com/lukelowry/latkit/tree/develop/crates/latkit-cli/examples/wecc240-fault).
+The example includes the GridKit recording. [Render a still or video](../cli.md#render-a-recording) or [inspect the case, recording and script](https://github.com/lukelowry/latkit/tree/main/crates/latkit-cli/examples/wecc240-fault).

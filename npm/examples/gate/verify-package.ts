@@ -37,5 +37,10 @@ await build({
   root: consumer,
   base: '/nested/app/',
   configFile: false,
-  build: { target: 'es2022' },
+  // Only the production bundle is needed by the local browser check.
+  build: {
+    target: 'es2022',
+    outDir: path.join(root, 'target/npm/consumer/dist'),
+    emptyOutDir: true,
+  },
 });

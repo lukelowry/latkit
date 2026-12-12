@@ -144,9 +144,13 @@ fn trace_entry(base: TraceCursor, point: u32) -> vec4u {
         at = scaled_coordinate(y.xy, base.scale_x);
         value = select(value, MISSING, missing_bits(at.x));
     } else if mark.trace_x != NONE {
-        let x = scaled(ring_entry(base, mark.trace_x, mark.trace_x_head, point).z, base.scale_x);
+        // A paired trace plans one entry per point, even at the corners of a bucket.
+        // The aligned x record already addresses that entry.
+        let record = ring_record(base, mark.trace_x, mark.trace_x_head, point);
+        let x = scaled(word(record.z + base.row), base.scale_x);
+        let gone = (record.z == NONE) | (base.row >= (record.w & TRACE_ROWS)) | missing_bits(x);
         at = vec2u(x, 0u);
-        value = select(value, MISSING, missing_bits(x));
+        value = select(value, MISSING, gone);
     }
     return vec4u(at, value, y.w);
 }
@@ -162,18 +166,16 @@ fn ring_entry(base: TraceCursor, ring: u32, head: u32, point: u32) -> vec4u {
     let per = cursor.w & TRACE_ROWS;
     let count = clamp((cursor.w >> TRACE_COUNT) & 0xFFu, 1u, TRACE_MOST);
     let greatest = (cursor.w & TRACE_GREATEST) != 0u;
-    var value = MISSING;
-    var best = 0.0;
+    // Only a pixel column can have more than one entry.
+    var value = word(cursor.z + base.row);
     var entry = 0u;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 1u; i < count; i++) {
         let bits = word(cursor.z + i * per + base.row);
         let v = bitcast<f32>(bits);
-        let below = v < best;
-        let above = v > best;
-        let better = missing_bits(value) | select(below, above, greatest);
+        let best = bitcast<f32>(value);
+        let better = missing_bits(value) | select((v < best), (v > best), greatest);
         let takes = !missing_bits(bits) & better;
         value = select(value, bits, takes);
-        best = select(best, v, takes);
         entry = select(entry, i, takes);
     }
     let missing = (point >= base.points) | (cursor.z == NONE) | (base.row >= per);
@@ -206,7 +208,8 @@ fn trace_fill(base: TraceCursor, k: u32, right: bool) -> vec4u {
     }
     let end = k + u32(right);
     let place = trace_read(base, end);
-    let top = trace_read(base, select(end, end + u32(right), columns)).z;
+    var top = place.z;
+    if columns && right { top = trace_read(base, end + 1u).z; }
     var low = trace_drawn(base, bitcast<u32>(mark.fill_value));
     if mark.fill != NONE {
         low = trace_drawn(base, ring_entry(base, mark.fill, mark.fill_head, select(end, end - u32(!right), columns)).z);

@@ -528,9 +528,10 @@ pub(crate) struct Pipelines {
     render: HashMap<Variant, wgpu::RenderPipeline>,
     /// Pipelines requested ahead by views, shots, and the GPU, each with its compile state.
     asked: HashMap<Asked, Arc<Ahead>>,
-    /// Requested pipelines waiting to start compiling: most urgent first, and largest first within
-    /// an urgency, since a browser compiles in request order.
+    /// Pop the most urgent, largest pending compile from the end.
     queue: Vec<(Urgency, Asked)>,
+    /// Sort once before dispatch, after all the views have queued their requests.
+    reorder: bool,
     /// Compiles started and not finished, by urgency. A browser compiles them on the same threads,
     /// so less urgent ones wait until these finish.
     #[cfg(target_arch = "wasm32")]
@@ -626,6 +627,7 @@ impl Pipelines {
             render: HashMap::new(),
             asked: HashMap::new(),
             queue: Vec::new(),
+            reorder: false,
             #[cfg(target_arch = "wasm32")]
             started: Vec::new(),
             #[cfg(target_arch = "wasm32")]
@@ -657,9 +659,12 @@ impl Pipelines {
             if let Some(ahead) = self.asked.get(need) {
                 if !ahead.landed() {
                     ahead.wait(waker);
-                }
-                if let Some(queued) = self.queue.iter_mut().find(|(_, queued)| queued == need) {
-                    queued.0 = queued.0.min(urgency);
+                    if let Some((priority, _)) = self.queue.iter_mut().find(|(_, queued)| queued == need)
+                        && urgency < *priority
+                    {
+                        *priority = urgency;
+                        self.reorder = true;
+                    }
                 }
                 continue;
             }
@@ -667,11 +672,8 @@ impl Pipelines {
             ahead.wait(waker);
             self.asked.insert(need.clone(), ahead);
             self.queue.push((urgency, need.clone()));
+            self.reorder = true;
         }
-        // Largest first, so the last one finishes soonest.
-        crate::order::by_key(&mut self.queue, |(urgency, need)| {
-            crate::order::pair(*urgency as u32, !(need.size().min(u32::MAX as usize) as u32))
-        });
         #[cfg(target_arch = "wasm32")]
         self.schedule();
     }
@@ -721,16 +723,18 @@ impl Pipelines {
         });
     }
 
-    /// Compile requested pipelines in priority order. Browser work yields between pipelines;
-    /// each pipeline is cached once and becomes ready only after creation succeeds. In a browser, a
-    /// pipeline waits while more urgent ones still compile, so they have the browser's compile
-    /// threads to themselves. Once those finish, the GPU first finishes the frames drawn with them
-    /// (see [`SETTLE`]). Returns whether a pipeline waits.
+    /// Compile the backdrop and guides before the marks. Text and interaction wait for more
+    /// urgent passes and their first draws (see [`SETTLE`]). Returns whether a pipeline waits.
     fn pump(&mut self, device: &wgpu::Device) -> bool {
         let started = web_time::Instant::now();
         #[cfg(target_arch = "wasm32")]
         self.started.retain(|(_, ahead)| !ahead.landed());
-        while let Some(&(urgency, _)) = self.queue.first() {
+        if std::mem::take(&mut self.reorder) && self.queue.len() > 1 {
+            crate::order::by_key(&mut self.queue, |(urgency, need)| {
+                crate::order::pair(!(*urgency as u32), need.size().min(u32::MAX as usize) as u32)
+            });
+        }
+        while let Some(&(urgency, _)) = self.queue.last() {
             #[cfg(target_arch = "wasm32")]
             {
                 if self.started.iter().any(|&(before, _)| before < urgency) {
@@ -741,7 +745,7 @@ impl Pipelines {
                     return true;
                 }
             }
-            let (_, need) = self.queue.remove(0);
+            let (_, need) = self.queue.pop().expect("pending compile");
             let ahead = self.asked[&need].clone();
             #[cfg(target_arch = "wasm32")]
             {

@@ -10,15 +10,12 @@ grid.append('Bus', [0, 1], { voltage: [1.02, 1.0, 0.98, 1.01, 0.99, 0.96] });
 view.at = 0.5;
 ```
 
-An append takes a batch of timestamps as a `Float64Array` and its values frame-major, and writes
-one operation. Both buffers can be refilled once the call returns.
+For batches, pass timestamps and frame-major values as `Float64Array` buffers. You can reuse both
+buffers after `append` returns. Call `grid.forget(t)` to discard samples before `t`.
 
-Use the sampled field `voltage` as a bus color or a plot trace. Marks interpolate between samples,
-and `field('voltage').step()` holds each value until the next. `grid.forget(t)` discards history
-before `t` as a stream grows.
+Marks interpolate by default. Use `field('voltage').step()` to hold each value until the next sample.
 
-To play the axis, give views a `Playhead`. Views that follow one show the same coordinate in the
-same frame, and dragging the playhead line in any of them moves it:
+Share a `Playhead` to synchronize views. Drag the playhead line or click a time plot to move it.
 
 ```ts
 import { Playhead } from 'latkit';
@@ -35,8 +32,8 @@ recording stores these extrema in buckets of `8^k` frames at level `k`.
 
 ## Follow the data in a plot
 
-A plot's camera says how its x range follows the coordinate shown, so a page moves nothing per
-frame. A playhead that waits at the end of its span sits on the newest sample as the span grows:
+Set `follow` on the plot camera to track the playhead. To follow a live feed, start playback at
+the end of the span with `atEnd: 'wait'`. Extend the span after each append.
 
 ```ts
 const playhead = new Playhead({ at: t0, span: [t0, t0], atEnd: 'wait' });
@@ -48,17 +45,15 @@ grid.append('Bus', t, { voltage }); // as each batch arrives
 playhead.span = [t0, t];
 ```
 
-`trail` keeps the range's width and ends it at the coordinate, `grow` keeps its start, `page` moves
-it a whole width at a time, and `center` centers it on the coordinate. Zooming keeps following;
-panning along x stops it.
+`trail` ends a fixed-width window at the playhead. `grow` keeps the start fixed. `page` advances
+by a full window. `center` keeps the playhead in the middle. Zooming preserves follow mode.
+Panning along x stops it.
 
-A plot draws traces on both sides of the coordinate. With `space: { plot: { ahead: false } }` it
-draws them only up to it, so a playhead crossing the plot draws them in from the left.
+Set `space: { plot: { ahead: false } }` to hide samples after the current coordinate.
 
 ## Trace a change or another unit
 
-A trace draws its field times a value plus a value. A number changes the unit, and a field of the
-table gives each row its own:
+Scale or offset a sampled field with a number or a field from the same row.
 
 ```ts
 marks: [
@@ -67,14 +62,13 @@ marks: [
 ];
 ```
 
-Writing another `nominal` moves the traces at once, with no new frame, and a plot without a value
-range fits them again. The line, its hits, and the plot's fit all use the value drawn. A row draws
-nothing where its value is missing.
+Changing `nominal` updates the trace and its fitted range without appending a sample.
+Drawing, picking, and fitting use the transformed values and skip missing samples.
 
 ## Fill to a field or a value
 
-A line on a plot fills from its trace to another sampled field, or to a value, in its row's color
-at the theme's `line.fill` opacity:
+Use `fill` to shade the area between a trace and another field or a constant. The fill uses
+the row color and the theme's `line.fill` opacity.
 
 ```ts
 marks: [
@@ -84,14 +78,12 @@ marks: [
 ];
 ```
 
-The field draws at the trace's scale, and a plot without a value range fits it too. To show
-thousands of signals as a few bands, fold each frame into its groups' least, greatest, and mean as
-you append it, and trace those: a frame then costs the groups, not the signals.
+The fill follows the trace's scale and offset and contributes to the fitted range.
+For large groups of signals, append just the minimum, maximum, and mean for each group.
 
 ## Color each sample
 
-A color that maps a sampled field, or `coordinate()`, through a colormap colors a trace at each
-sample and blends between samples:
+Map a sampled field or `coordinate()` through a continuous colormap to blend colors between samples.
 
 ```ts
 marks: [
@@ -101,21 +93,19 @@ marks: [
 ];
 ```
 
-Elsewhere, `coordinate()` is the coordinate shown. Without a domain, the colormap spans the values
-or coordinates the plot draws, and a missing sample takes the theme's `missing` color. A trace
-colored by its own field keeps its sample colors at every detail level. A color from another field
-needs that field's frames at the trace's timestamps, and colors the frames each pixel column draws.
-Where the timestamps differ, the whole line takes the `missing` color. Where a column draws buckets
-of frames, the line runs from each bucket's least value to its greatest, colored from the color's
-least to its greatest.
+By default the domain fits the visible values. Use `.domain(low, high)` for fixed limits or
+`.domain('all')` for the full history. In one view, marks with the same input and colormap share
+that full range across tables.
 
-With a fixed domain or `'all'`, a color can scale each row by fields without frames, of the row or
-joined to it: `field('v').mul(field('base'))` with `'all'` spans every row's values at its own
-base. With a fitted domain, such a color colors each row at the playhead. Categorical maps also
-color whole rows.
+A separate color field must match the trace's timestamps. Otherwise the line uses the theme's
+`missing` color. At lower detail, each bucket spans the trace's minimum and maximum and uses
+the corresponding range of the color field.
 
-`view.domains` holds the ends each mark's colormap spans, and the `domains` event reports each
-change, so a page can label its own colorbar or give another view the same domain:
+For per-row scaling such as `field('v').mul(field('base'))`, use a fixed domain or `'all'` to
+color each sample. A fitted domain colors the row at the playhead. Categorical maps also color
+whole rows.
+
+Read `view.domains` in mark order, or listen for changes to update a colorbar.
 
 ```ts
 view.on('domains', ([buses]) => (colorbar.domain = buses));
@@ -123,9 +113,8 @@ view.on('domains', ([buses]) => (colorbar.domain = buses));
 
 ## Trace one field against another
 
-`trace: [x, y]` draws one sampled field across the plot and another up it, through each row's
-samples in the order they were recorded. A phasor's real and imaginary parts, from the earliest
-sample to the latest:
+`trace: [x, y]` connects each row's samples in recording order. For a phasor, plot the real and
+imaginary components and color the path by time.
 
 ```ts
 marks: [
@@ -134,45 +123,42 @@ marks: [
 ];
 ```
 
-Each side is a field times a value plus a value, and both need frames at matching timestamps, or
-the line draws nothing. The x range shows values, so the plot has no playhead, follows no
-coordinate, and every drag pans it. Every line of such a plot traces `[x, y]`, runs straight
-between samples, and fills nothing. It draws every sample (with `ahead: false`, those up to the
-coordinate shown) from its samples each frame, and a fit frames the values drawn. A hit carries its
-`sample`: the nearest frame, with the coordinate and both values at the hit, so where the line
-crosses itself each branch gives its own.
+The two fields need matching timestamps. Either axis can use the sample coordinate, and both
+axes accept a scale and offset. For example, plot voltage horizontally and time in milliseconds
+vertically with the following mark.
 
-A bucket of frames that lie within a pixel each way, in every row, draws as one segment: the
-diagonal of the box they lie in, from both fields' least to their greatest. A line that rests or
-creeps costs a few segments, not one a frame. Past its budget, the line draws every bucket that
-way, whatever it spans. A color runs across each bucket from its least to its greatest.
+```ts
+marks: [{ lines: buses, trace: ['voltage', coordinate().mul(1000)] }];
+```
+
+`[coordinate(), 'voltage']` is equivalent to `'voltage'`. Both use a time plot with a playhead.
+For any other pair, all lines in the plot must use pairs. They connect samples with straight
+segments, without fill, a playhead line, or camera following. `ahead: false` still limits the
+path to the current coordinate.
+
+On a parametric line, `hit.sample` includes the nearest frame, the coordinate at the hit, and
+both plotted values (`across` and `value`). At a crossing, the result identifies the branch hit.
+
+When every row in a bucket fits within one pixel on both axes, the plot draws one diagonal
+per row from the two minima to the two maxima. A tight draw budget can also group wider buckets.
 
 ## What a plot draws each frame
 
-A plot keeps each trace mark's rows as drawn, in a texture the size of the view, and draws only
-the pixel columns that changed: those a sliding range brings into view and those with new frames.
-A frame of a live monitor costs the newest few columns of every row, however long the range.
+Time plots cache traces at the view's resolution. Scrolling or appending redraws only changed
+columns. Resizing, rescaling, and changing a row's width, dash, or visibility redraw all columns.
 
-A new scale, value range, or size redraws every column, as does a change to a row's width, dash, or
-visibility. Up to `gpu.budget.drawPerFrame` segments (defaults to 250,000), that happens within the
-frame. Past it, the plot shows the traces it has, stretched to the new range, and draws the newest
-columns first over the next frames, 32 at most. The view is [complete](views.md#events) once
-every column is drawn, and a frame drawn for a picture or a video draws them all. Raise the
-budget on a fast GPU to redraw at once, and lower it where frames run long.
+`gpu.budget.drawPerFrame` defaults to 250,000 segments. Over budget, a plot stretches the
+previous image and redraws the newest columns first, over at most 32 frames. The view is
+[complete](views.md#events) once every column is ready. Images and videos draw all columns
+before capture.
 
-A plot never shows less while it has more to draw. A trace that replaces another, in a new scene or
-from a new source, shows the traces before it until its own draw whole, and so does one whose data
-is on its way: a dataset a source has yet to deliver, or time tiles still loading.
+Most traces keep the previous image while a replacement scene or source loads. Traces whose
+colors depend on the playhead, clock, or selection can cache row IDs instead. These traces
+recolor without redrawing the lines, but disappear while replacement data loads. At overlaps,
+rows below the top one share the second row's color. Glow, halo, fill, and per-sample colors
+require cached colors.
 
-A new color redraws every column too, unless the color reads something that moves on its own: a
-sampled field at the coordinate shown, the clock, or the selection. Such a mark keeps which rows
-cover each pixel instead of their colors, and colors them as it shows them, so moving the playhead
-across a plot colored by the value shown costs one screen of pixels. Where more than two traces
-cover a pixel, those beneath the top one show in the color of the row just beneath it. A mark with
-a glow, a halo, or a fill, or one that colors each sample, keeps its colors. A mark that keeps rows
-shows nothing while a trace replaces it or its data is on its way.
-
-A trace strokes at most 64 CSS pixels wide.
+Trace width is limited to 64 CSS pixels.
 
 ## Fetch long histories in spans
 
@@ -195,10 +181,8 @@ records the order of its timestamps and which rows have gaps. Other marks fetch 
 
 ## Record a live feed
 
-A `TileWriter` records batches of appends, and its views draw each batch as it arrives. In the
-background, each span the batches complete is archived to a store, which frees its memory, and
-views fetch it again when they need it. Start from a dataset with the rows and the axis. A sampled
-field joins the recording with its first append:
+Create a `TileWriter` from a dataset with rows and an axis. Each field joins on its first append.
+Views can draw a batch as soon as `append` resolves, while the writer archives completed spans.
 
 ```ts
 const writer = await TileWriter.create(grid, { store });
@@ -208,18 +192,15 @@ await writer.finish();
 await writer.destroy();
 ```
 
-Each batch appends every row of the fields it names, at coordinates that do not decrease. Await
-each append before the next: it resolves once views can draw the batch, and waits for the archive
-only when the entries not yet archived would pass `maxPendingBytes`. `finish()` archives the rest
-and writes a `frames.json` that `Tiles` read. The [store](reference/api.md#tilestore) writes files
-under the recording's directory, each path once with the same bytes, and must accept the same
-bytes written twice.
+Append all rows of each named field at nondecreasing coordinates. Await each call. If pending
+entries would exceed `maxPendingBytes`, the writer waits for the archive. `finish()` writes the
+remaining spans and a `frames.json` for `Tiles`. The [store](reference/api.md#tilestore) must
+accept repeated writes of identical bytes to the same path.
 
-A field's spans hold the most entries, from 8 to 256, that keep one span of its frames under
-1 MiB. `chunk` sets one size for every field. When a field joins, it reserves one span of every
-level within `maxPendingBytes`, about 13 MiB for a table of a thousand rows or more. An append of
-a field that finds no room fails as `limit`: to record more fields, raise `maxPendingBytes` or
-lower `chunk`.
+By default, a span holds 8 to 256 entries, targeting 1 MiB per field. Set `chunk` to use the
+same size for all fields. Each field reserves one span per level, about 13 MiB for tables of
+1,000 rows or more. If a new field fails with `limit`, increase `maxPendingBytes` or reduce
+`chunk`.
 
 A producer that only archives passes serialized base bytes to `create` and never calls `source()`
 ([loading without rendering](deploying.md#assets-and-workers)). Rendering bindings load only when a
@@ -245,8 +226,8 @@ const writer = await TileWriter.create(grid, { store });
 A worker writes its files, so the page needs no writable streams. Safari before 26 has none, and
 rewrites an index in place there.
 
-Archiving that fails emits `error`, and the next append archives again. A new recording takes a
-new name: the rows of one never change.
+If archiving fails, the writer emits `error` and retries on the next append. A recording has fixed
+rows. Use a new recording name to change them.
 
 ## Join a field whose history is elsewhere
 
@@ -294,15 +275,12 @@ view.sources = [live];
 for await (const update of subscribe(live.cursor)) await live.apply(update);
 ```
 
-An update a reader already took does nothing. After a gap, replay from its cursor. A reader
-installs prepared frames directly, and a publication may arrive before the batches it covers. Its
-views can draw the archive after the final publication. New readers open the checkpoint written by
-`writer.checkpoint()`, so the feed may forget the batches before it. A publication can cover only
-part of its batch, so keep replaying from the checkpoint's cursor.
+Readers ignore duplicate updates. After a gap, replay from `live.cursor`. A publication may
+precede its batches or cover only part of one. Retain updates after the cursor saved by
+`writer.checkpoint()` for new readers. After the final publication, views can use the archive.
 
-A reader keeps the entries a publication archives while they fit within `maxPendingBytes`, and
-past it releases the earliest that no view draws. A view that seeks back, was hidden, or opens later reads those from
-memory, and fetches only the spans the reader released.
+Above `maxPendingBytes`, a reader evicts the oldest archived entries that no view uses. Visible
+entries stay in memory even above the limit. Seeking back fetches only the evicted spans.
 
 For a network that only needs bus voltage, name the fields its feed carries:
 
@@ -312,15 +290,13 @@ const network = await Tiles.live('grid', '/runs/42/live.json');
 for await (const update of subscribe(network.cursor)) await network.apply(update);
 ```
 
-Every batch advances the recording's cursor, even one that changes only other fields. A reader
-opens a checkpoint, which holds every field, and keeps the fields its feed carries. To change a
-feed's fields, call `on` again with the same listener. Its next batch carries all that is not yet
-archived of each field added, so its readers go on from their cursors.
+Every batch advances the cursor, even when it changes only other fields. To change the filter,
+call `on` again with the same listener. The next batch includes all unarchived entries for newly
+added fields.
 
-After a restart, `TileWriter.resume('grid', store)` opens the last checkpoint. Replay the original
-producer patches after its cursor, in order, then go on. A recording whose `finish()` began takes
-the batches up to its end again, then only `finish()`. See the
-[index format](formats.md#live-recording-index).
+After a restart, call `TileWriter.resume('grid', store)` and replay the original patches after
+the checkpoint cursor in order. If `finish()` had started, replay through the original end and
+call `finish()` again. See the [index format](formats.md#live-recording-index).
 
 ## Stream
 

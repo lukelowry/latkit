@@ -38,22 +38,22 @@ cargo test -p latkit --test contracts
 cargo test -p latkit --test renderer -- --test-threads=1
 ```
 
-The full Rust job runs the workspace serially with a graphics adapter. The native CLI job
-exercises the platform host, contracts and CLI commands that run without an adapter. On Windows,
+The workspace tests run serially with a graphics adapter. `cargo xtask check` runs them once.
+The native CLI job tests the host, contracts, and CLI commands that run without an adapter. On Windows,
 the software H.264 encoder is required. Run the optional hardware encoder test on a machine
 with that encoder using `cargo test -p latkit --features native --lib the_hardware_encoder -- --ignored`.
 
 ## Documentation
 
-The site builds with Python alone, from checked-in files. To rebuild the site and its generated
-parts:
+The site builds with Python from checked-in files. Regenerate the reference after editing API comments or schemas.
 
 ```sh
 uv run --project docs --group docs sphinx-build -W -b html docs target/docs   # the site
 LATKIT_BLESS=1 cargo test -p latkit-cli --bin latkit cli_reference_matches_help    # docs/reference/cli.json
-node npm/build.mjs compile npm                        # refresh declarations and bundle the browser worker
+LATKIT_BLESS=1 cargo test --workspace --test contracts schema::  # schema, colormaps, and themes
+node npm/build.mjs schema                             # regenerate the npm types
+node npm/build.mjs compile npm                        # rebuild declarations, page modules, and worker
 node npm/docs.mjs                                    # regenerate the three reference pages
-LATKIT_BLESS=1 cargo test -p latkit --test contracts schema::    # the palette: latkit's default themes
 cargo build --locked -p latkit-cli --profile cli
 node docs/gallery/render.ts [name...]                # the pictures, drawn by the latkit CLI
 node benchmark/docs.ts                               # the performance table, from a baseline
@@ -68,7 +68,7 @@ Drawing the pictures also needs the npm package, built with `cargo xtask wasm`.
 ## Browser performance checks
 
 The browser gate compiles each pipeline cold in Chrome (800 ms limit), then opens each example
-without a shader cache. It checks the traces on standalone monitors and exercises input and
+without a shader cache. It checks the gallery's monitor traces and exercises input and
 image export on pages with the example controls. Console errors, first-use
 pipeline compilation, and missing exports fail immediately. A page gets one cold retry if a
 view takes over 1,000 ms to draw its first frame or the page misses consecutive display frames.

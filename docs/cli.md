@@ -26,8 +26,8 @@ Run the script with `--prepare-only` to inspect its scenes, frame file and CLI c
 
 ## Frames
 
-`--frames` is a JSON Lines file with one line per output frame, or with [`--span`](#spans), lines
-at axis coordinates. Line `n` shows at `n / --fps` seconds. Every key is optional:
+`--frames` reads JSON Lines. Without `--span`, line `n` sets output frame `n` at `n / fps`
+seconds, starting at zero. With [`--span`](#spans), each line must specify `at`.
 
 ```json
 {
@@ -59,18 +59,17 @@ at axis coordinates. Line `n` shows at `n / --fps` seconds. Every key is optiona
 | `insets` | CSS pixels each view keeps clear                                               |
 | `orbit`  | degrees per second a map or plane turns                                        |
 
-`camera`, `fly`, and `fit` take one value for every view, or a list with one value per view (`null`
-leaves that view unchanged). A camera or flight replaces a pending fit. The CLI loads up to two
-frames ahead of the one it draws. Changes ease over each scene's `ease`; `"ease": 0` shows each
-frame's data as is.
+`camera`, `fly`, and `fit` accept a shared value or one per view. Use `null` to leave a view
+unchanged. A camera or flight cancels a pending fit. Set `"ease": 0` for exact frame changes.
 
 ## Spans
 
 `--span FROM,TO` plays an axis interval at `--rate` units per second (default 1). A video or image
 sequence without `--frames` plays the datasets' span.
 
-With `--span`, each line needs `at`, in order, and applies when playback reaches it. Between lines
-that set a view's camera, the view flies from one to the next:
+List `at` values in nondecreasing order. The CLI reads the frame descriptions to plan camera
+flights, then loads referenced data a few frames ahead. Each change applies when playback reaches
+its coordinate. The camera flies between consecutive `camera` settings.
 
 ```text
 {"at": 0.6, "camera": {"center": [-92, 36.5], "zoom": 5.09, "pitch": 48, "bearing": -10}}
@@ -88,11 +87,13 @@ that set a view's camera, the view flies from one to the next:
 | `.y4m`                   | YUV4MPEG2, 4:2:0 BT.709, for any encoder            |
 | `.mp4`                   | H.264 in fragmented MP4 from the platform's encoder |
 
-A still picture waits until every view is complete and motion has settled. `--elapsed` sets the
-time its animated effects show. A video frame where nothing moved repeats the frame before. An
-output file is replaced only once the new file is completely written. MP4 needs Windows (Media
-Foundation). On other systems, pipe Y4M to an encoder. `--deadline` limits how long each picture or
-video frame may take, and defaults to 30 seconds.
+Stills wait for motion to settle. Set `--elapsed` to choose the time for animated effects.
+`--deadline` limits each picture or video frame to 30 seconds by default.
+
+MP4 uses Windows Media Foundation. On other systems, pipe Y4M to an encoder. Both formats
+round width down to a multiple of four and height down to an even number. MP4 extends the
+previous sample when nothing changes. Other formats repeat the frame. Files are replaced only
+after a successful write.
 
 ## Diagnostics
 

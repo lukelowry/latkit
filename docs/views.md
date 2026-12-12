@@ -52,9 +52,12 @@ three more levels and pan one fitted width or height. A gesture slows into these
 `{ reach: { zoomIn: 8 } }` allows eight levels of zooming in, and `{ reach: 'space' }` keeps only
 the limits of the space.
 
-A fit waits until rows have positions, and the view shows its background until the first fit.
-`await view.framed()` resolves once it applies, so a page can hide a spinner then. On the earth, a
-fit zooms in at most to street scale.
+A fit waits for row positions and excludes vector tiles. Tile requests start once the camera
+is set. A tile-only view uses the default camera. Use `await view.framed()` to wait for the
+first fit. Earth views fit at most to street scale.
+
+On a time plot, drag the playhead line or click the plot to set `at`. Drag elsewhere to pan
+by default. Parametric plots have no playhead line.
 
 ## Events
 
@@ -71,10 +74,9 @@ view.on('failures', (failures) => show(failures.map((f) => `${f.path}: ${f.messa
 view.on('error', (error) => console.error(error.code, error.message));
 ```
 
-`view.complete` is true, and `view.done()` resolves, once nothing in `view.waiting` is left: a new
-scene, a source's data, tiles, a recording's spans, or the view's own drawing. Code that holds
-something back until the view catches up, such as a playhead, waits on that, not on its own appends
-or fetches.
+The backdrop, guides, and marks appear as their pipelines become ready. `view.waiting` lists
+pending work, including data, tiles, and drawing. `view.complete` is true when that list is
+empty. Use `await view.done()` to wait for a complete frame.
 
 Views share their selection and hover through these events, and their time through one
 [playhead](time-series.md). In every view, the rows one reference from a selected or hovered row,
@@ -102,6 +104,8 @@ const joined = view.neighbors({ data: 'grid', table: 'Bus', id: 101 }); // acros
 const hits = await view.pick([x, y], { radius: 8 }); // rows within 8 CSS pixels, nearest first
 const at = await view.screenOf({ data: 'grid', table: 'Bus', id: 101 }); // [x, y] on screen, or null
 ```
+
+If no mark accepts picks, `pick()` returns an empty list. `screenOf()` returns `null` for an undrawn row.
 
 ## Layouts into data
 

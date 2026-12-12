@@ -38,19 +38,15 @@ Lines("lines") + stroke {
     /// The path or polygon field each row runs along. Defaults to the field named `geometry`. Not
     /// allowed on a plot.
     geometry: Option<Name>,
-    /// What each row traces up the plot, across the data's axis: a sampled field's name, with or
-    /// without `$`, or an expression that multiplies the field by a value and adds one, such as
-    /// `{ "mul": ["$vm", 100] }`, or `{ "sub": ["$vm", "$nominal"] }` for each row's change from a
-    /// number it holds. `[x, y]` draws two sides against each other, one across the plot and one
-    /// up it, through each row's samples in the order they were recorded. A side is such a field,
-    /// or `{ "state": "coordinate" }` times a value plus a value, so time can run up the plot. An
-    /// `x` of exactly the coordinate traces `y` across it. Fields on both sides need frames at
-    /// matching timestamps. Required on a plot, and allowed only there. A field with no frames yet
-    /// draws nothing until its first frame arrives. A continuous colormap can color each sample. A
-    /// separate color field needs frames at matching timestamps, and the line takes the theme's
-    /// missing color where they differ. Where a pixel column draws buckets of frames, the line runs
-    /// from each bucket's least value to its greatest, colored from its color's least to its
-    /// greatest. A fitted domain with a per-row gain or offset colors each row at the playhead.
+    /// Required on plots only. Use a sampled field name, such as `"vm"`, or scale and offset it
+    /// with an expression such as `{ "mul": ["$vm", 100] }`.
+    ///
+    /// `[x, y]` connects samples in recording order. Use fields with matching timestamps or set
+    /// one side to `{ "state": "coordinate" }` for the sample's axis coordinate. Either side can
+    /// have a scale and offset. An unmodified coordinate on x gives the same plot as `y` alone.
+    ///
+    /// A trace waits for its first sample. A continuous colormap can color each sample. A separate
+    /// color field needs matching timestamps or the line uses the theme's missing color.
     trace: Option<Trace> as "string | ExprInput | [string | ExprInput, string | ExprInput]",
     /// How each row runs between its samples on a plot. Defaults to `linear`.
     interpolation: Interpolation,
@@ -83,14 +79,10 @@ impl Lines {
         self
     }
 
-    /// Sets what each row traces up the plot, across the data's axis: a sampled field, or the field
-    /// times a value plus a value, such as `field("vm") * 100.0` or `field("vm") - field("nominal")`.
-    /// `(x, y)`, as `(field("vr"), field("vi"))`, draws one side across the plot and the other up
-    /// it, and a side of [`coordinate()`](crate::coordinate) runs time across or up. Plots only.
-    /// Unless the mark is [named](Lines::named), the name of the field up the plot, else across it,
-    /// identifies it across scenes. A color that maps a sampled field through a colormap colors
-    /// each sample. Where a pixel column draws buckets of frames, the line runs from each bucket's
-    /// least value to its greatest, colored from its color's least to its greatest.
+    /// Plots a sampled field against the axis coordinate, or two expressions as a pair.
+    /// See [`Trace`] for scaling and [`coordinate()`](crate::coordinate) for vertical time.
+    /// Unless [named](Lines::named), the mark uses the y field's name across scenes, or the
+    /// x field's name if y is the coordinate.
     #[must_use]
     pub fn trace(mut self, trace: impl Into<Trace>) -> Lines {
         self.trace = Some(trace.into());
@@ -378,16 +370,13 @@ impl From<Name> for Fill {
     }
 }
 
-/// What a line traces on a plot: a sampled field up the plot, across the data's axis coordinate,
-/// or `(x, y)`, two sides drawn against each other, which draws each row's samples at the two
-/// values it holds there, in the order they were recorded. Each side is a sampled field, or
-/// [`coordinate()`](crate::coordinate) for each sample's axis coordinate, so time can run up the
-/// plot, times a value plus a value. `field("vm") * 100.0` draws per-unit values as percent, and
-/// `field("vm") - field("nominal")` draws each row's change from a number it holds. A value is a
-/// number or any expression that does not read the field, and where it differs by row, each row
-/// draws at its own. A row draws nothing where one is missing. The line, its hits, and the plot's
-/// fit all use the values drawn. A name traces that field, and an `x` of exactly
-/// [`coordinate()`](crate::coordinate) traces `y` across the axis coordinate.
+/// A sampled field against the axis coordinate, or a pair `(x, y)` in recording order.
+/// One side of a pair can use [`coordinate()`](crate::coordinate) for the sample's axis
+/// coordinate. With an unmodified coordinate on x, the pair is equivalent to `y` alone.
+///
+/// Each side accepts a scale and offset. For example, `field("vm") * 100.0` converts per unit
+/// to percent and `field("vm") - field("nominal")` subtracts each row's nominal value.
+/// Drawing, picking, and fitting use the transformed values and skip missing samples.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Trace {
     /// What each row draws across the plot, where it is not the axis coordinate.
@@ -550,7 +539,7 @@ impl JsonSchema for Trace {
         let expr = generator.subschema_for::<Expr>();
         let side = json_schema!({ "anyOf": [{ "type": "string" }, expr] });
         json_schema!({
-            "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws two sides against each other, one across the plot and one up it. A side is such a field or `{ \"state\": \"coordinate\" }`, the sample's axis coordinate, times a value plus a value, so time can run up the plot. An `x` of exactly the coordinate traces `y` across it.",
+            "description": "A sampled field name (with or without `$`), a scaled or offset field, or a pair `[x, y]` in recording order. One side of a pair can use `{ \"state\": \"coordinate\" }` for the sample coordinate. With an unmodified coordinate on x, the pair is equivalent to `y` alone.",
             "anyOf": [
                 { "type": "string" },
                 expr,

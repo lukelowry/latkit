@@ -597,9 +597,9 @@ const png = (): Phase => ({
 const video = (moving: boolean): Phase => ({
   name: moving ? 'video' : 'held',
   order: moving ? { time: 1 } : {},
-  run: (s) => {
+  run: async (s) => {
     const start = s.view.camera as MapCamera;
-    return s.once(async () => {
+    const cost = await s.once(async () => {
       const video = shot(s).video({ fps: 30, output: new WritableStream<Uint8Array>() });
       for (let i = 0; i < 30; i++) {
         if (moving)
@@ -608,6 +608,8 @@ const video = (moving: boolean): Phase => ({
       }
       await video.finish();
     });
+    if (cost.work.readbacks) throw new Error('WebCodecs video must stay on the GPU canvas');
+    return cost;
   },
 });
 
