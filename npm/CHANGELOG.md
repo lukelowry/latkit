@@ -1,5 +1,46 @@
 # latkit
 
+## 0.20.0
+
+### Minor Changes
+
+- eeb14eb: Live plots draw complete batches as they arrive. Each view extends its existing spans and draws each mark as soon as its pipelines are ready.
+
+  - Readers keep archived entries in use by a view, even above `maxPendingBytes`. They evict the oldest unused entries first.
+  - A forward playhead with `atEnd: 'wait'` follows the newest sample once it reaches the end of its span.
+  - Removed `playhead.live` and Rust's `Playhead::set_live`. Start at the end of the span, set `atEnd: 'wait'`, call `play()`, and update `span` after each batch.
+
+- eeb14eb: On time plots, drag the playhead line or click the plot to set the coordinate. Both actions emit `at`. Other drags follow the configured binding and pan by default.
+
+  Removed the `'scrub'` action and Rust's `Action::Scrub`. Delete bindings such as `{ primary: 'scrub' }`.
+
+- eeb14eb: Views reuse static rows and keep completed spatial indexes across device recovery. Queries skip unrelated IDs and sort only the requested page. Large XY traces draw fewer segments during interaction.
+
+  Use `interactivePixelRatio` to limit canvas resolution during camera movement and `Video.prepare()` to start codec setup before recording. Windows MP4 export avoids a frame copy.
+
+- eeb14eb: Switching between `mercator` and `globe` reuses geometry, shaders, and visible tiles. Both projections subdivide lines and areas on a 2° grid. Long segments may curve slightly on flat maps, and large areas use more GPU memory.
+
+  Views decode each requested table once per tile. Adding another table preserves the order and opacity of existing rows. Tile requests start after the initial fit. Tiles do not affect the fit, and tile-only views use the default camera.
+
+- eeb14eb: Use `coordinate()` on either side of `trace: [x, y]` to plot a sampled field against its axis coordinate. For example, `trace: ['voltage', coordinate()]` puts time on the vertical axis.
+
+  - `domain('all')` shares one range across marks in a view that use the same input and colormap, including marks from different tables.
+  - Parametric trace hits include `sample.across` even when x arrives after y.
+  - A trace and its color wait for the first sample of a shared field. At lower detail, a second field colors each bucket from its minimum to its maximum.
+
+### Patch Changes
+
+- eeb14eb: `view.pick()` and box selection now return empty results when no mark accepts picks. `view.screenOf()` returns `null` for an undrawn row. These queries no longer stall the view.
+- eeb14eb: Polar polygons now fill correctly on flat maps. Rings that close along a pole retain their longitudes. Rings that encircle a pole include the polar cap.
+- eeb14eb: Gauge and pie markers on strokes now report a mark failure without stopping the browser view.
+- eeb14eb: Large networks load with less CPU work and fewer copies.
+
+  - `Data.apply` and `Patch::from_bytes` accept frames larger than 256 MiB. Decoding a complete frame allows up to eight times its byte length. `Patch::stream` still uses `DecodeLimits`.
+  - The jobs worker ranks paged tables before transfer. Views load the result in one copy.
+  - Each frame uploads only the uniform bytes that changed.
+
+- eeb14eb: Video export bounds queued frames during long holds and writes MP4 fragments with fewer copies. The CLI loads external patch data a few frames ahead during span playback. In the browser, aborting during a pending write rejects the frame.
+
 ## 0.19.0
 
 ### Minor Changes
