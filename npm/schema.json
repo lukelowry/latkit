@@ -120,7 +120,7 @@
       "properties": {
         "projection": {
           "$ref": "#/$defs/Projection",
-          "description": "A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`."
+          "description": "A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`.\nSwitching it compiles, decodes, and fades nothing."
         },
         "grid": {
           "$ref": "#/$defs/Grid",
@@ -265,10 +265,10 @@
         },
         "ahead": {
           "type": "boolean",
-          "description": "Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.\nWith `false` they draw only up to it, so a playhead that moves across the plot draws them in\nfrom the left. Lines that trace `[x, y]` draw only their samples up to it."
+          "description": "Whether to draw samples after the current axis coordinate. Defaults to `true`.\nSet to `false` to reveal the path as playback advances, including on parametric plots."
         }
       },
-      "description": "A plot: x is the data's axis, y the values."
+      "description": "A plot of sampled values over the data's axis or against another sampled value."
     },
     "Axis": {
       "type": "object",
@@ -956,7 +956,7 @@
               "type": "null"
             }
           ],
-          "description": "The values mapped to the range's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown.",
+          "description": "Fixed input limits. Defaults to the visible range. Use `all` to share the full range\nacross rows, frames, and marks in this view that scale the same input. The input can\nbe a local or joined field with a scale and offset.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -1022,7 +1022,7 @@
               "type": "null"
             }
           ],
-          "description": "The values mapped to the colormap's ends, or `all` for every value the input takes, in\nevery frame of a sampled field: the input is then a field, times a value plus a value.\nDefaults to the extent of the values shown. A categorical map ignores it.",
+          "description": "Fixed input limits. Defaults to the visible range. Use `all` to share the full range\nacross rows, frames, and marks in this view with the same input and colormap. The input\ncan be a local or joined field with a scale and offset. Categorical maps ignore this.",
           "tsType": "[low: number, high: number] | 'all'"
         },
         "center": {
@@ -3189,7 +3189,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What each row traces up the plot, across the data's axis: a sampled field's name, with or\nwithout `$`, or an expression that multiplies the field by a value and adds one, such as\n`{ \"mul\": [\"$vm\", 100] }`, or `{ \"sub\": [\"$vm\", \"$nominal\"] }` for each row's change from a\nnumber it holds. `[x, y]` draws one such field across the plot and another up it, through\neach row's samples in the order they were recorded, where both have frames at matching\ntimestamps. Required on a plot, and allowed only there. A field with no frames yet draws\nnothing until its first frame arrives. A continuous colormap can color each sample. A\nseparate color field needs frames at matching timestamps, and the line takes the theme's\nmissing color where they differ or a pixel column draws buckets of frames rather than\nframes. A fitted domain with a per-row gain or offset colors each row at the playhead.",
+              "description": "Required on plots only. Use a sampled field name, such as `\"vm\"`, or scale and offset it\nwith an expression such as `{ \"mul\": [\"$vm\", 100] }`.\n\n`[x, y]` connects samples in recording order. Use fields with matching timestamps or set\none side to `{ \"state\": \"coordinate\" }` for the sample's axis coordinate. Either side can\nhave a scale and offset. An unmodified coordinate on x gives the same plot as `y` alone.\n\nA trace waits for its first sample. A continuous colormap can color each sample. A separate\ncolor field needs matching timestamps or the line uses the theme's missing color.",
               "tsType": "string | ExprInput | [string | ExprInput, string | ExprInput]"
             },
             "interpolation": {
@@ -3258,7 +3258,7 @@
       "description": "Rows drawn as lines along a path field (roads, rivers, borders) or a polygon field's rings (area outlines). On a plot, each row traces a sampled field's history across the data's axis, like a monitor, or one sampled field against another. On the earth, paths follow the globe's curve and stay unbroken across the antimeridian."
     },
     "Trace": {
-      "description": "A sampled field's name, with or without `$`, or an expression that multiplies the field by a value and adds one, drawn up the plot across the axis coordinate. A value is a number or any expression that does not read the field. `[x, y]` draws one such field across the plot and another up it.",
+      "description": "A sampled field name (with or without `$`), a scaled or offset field, or a pair `[x, y]` in recording order. One side of a pair can use `{ \"state\": \"coordinate\" }` for the sample coordinate. With an unmodified coordinate on x, the pair is equivalent to `y` alone.",
       "anyOf": [
         {
           "type": "string"
@@ -3502,7 +3502,7 @@
           "type": "object",
           "properties": {
             "gestures": {
-              "description": "What each input does, as in `{ \"shift+primary\": \"box\", \"wheel\": \"pan\" }`. Each key names an\ninput after any modifier keys held with it (`shift+`, `control+`, `alt+`, `meta+`), and each\nvalue is the [`Action`](crate::Action) it takes. Each key given replaces its default, and `none` turns the\ninput off. An input held with modifier keys no key names takes the action of the input alone.\n\nThe inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as\n`primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about\neach other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,\n`scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a\ntwist can `turn`, and a slide can `pan` or `tilt`.\n\nDefaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and\n`pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a\ndraggable mark drags the row, unless the input turns, tilts, or draws a box.\n\nEvery camera move is about the ground under the pointer, or between two fingers: a pan\ntakes it along, and a turn, a tilt, and a zoom leave it where it is. A released drag or\npinch coasts, and a finger left down after a pinch pans on. A browser sends a trackpad\npinch as the wheel with Control held, which then zooms as far as the fingers spread.",
+              "description": "What each input does, as in `{ \"shift+primary\": \"box\", \"wheel\": \"pan\" }`. Each key names an\ninput after any modifier keys held with it (`shift+`, `control+`, `alt+`, `meta+`), and each\nvalue is the [`Action`](crate::Action) it takes. Each key given replaces its default, and `none` turns the\ninput off. An input held with modifier keys no key names takes the action of the input alone.\n\nThe inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as\n`primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about\neach other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,\nor `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a twist\ncan `turn`, and a slide can `pan` or `tilt`.\n\nDefaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and\n`pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a\ndraggable mark drags the row, unless the input turns, tilts, or draws a box.\n\nOn a plot that shows an axis coordinate, a `primary` drag that starts on its playhead line\nmoves the line, and a click elsewhere moves it there, each reported as\n[`Event::At`](crate::Event).\n\nEvery camera move is about the ground under the pointer, or between two fingers: a pan\ntakes it along, and a turn, a tilt, and a zoom leave it where it is. A released drag or\npinch coasts, and a finger left down after a pinch pans on. A browser sends a trackpad\npinch as the wheel with Control held, which then zooms as far as the fingers spread.",
               "$ref": "#/$defs/Gestures"
             },
             "keyboard": {
@@ -3592,11 +3592,6 @@
           "type": "string",
           "const": "zoomBox",
           "description": "Zooms to frame the box dragged, whatever lies under the press."
-        },
-        {
-          "type": "string",
-          "const": "scrub",
-          "description": "On a plot, moves the axis coordinate shown with the pointer, reported as\n[`Event::At`](crate::Event), and a click there moves it too. Elsewhere, and on a plot whose\nlines trace `[x, y]`, it pans."
         },
         {
           "type": "string",
@@ -5087,7 +5082,7 @@
             "type",
             "detail"
           ],
-          "description": "The hovered row changed: [`View::hovered`](crate::View::hovered)."
+          "description": "The hovered row changed, or the sample hovered on a line tracing a sampled field:\n[`View::hovered`](crate::View::hovered)."
         },
         {
           "type": "object",
@@ -5163,7 +5158,7 @@
             "type",
             "detail"
           ],
-          "description": "The axis coordinate shown changed: [`View::at`](crate::View::at). A press on a plot whose\ninput scrubs, as [`Controls::gestures`](crate::Controls) says, moved it."
+          "description": "The axis coordinate shown changed: [`View::at`](crate::View::at). A drag of a plot's playhead\nline, or a click elsewhere on the plot, moved it (see [`Controls::gestures`](crate::Controls))."
         },
         {
           "type": "object",
@@ -5391,7 +5386,7 @@
             "null"
           ],
           "format": "double",
-          "description": "For a line of `[x, y]`, the value it draws across the plot at the hit."
+          "description": "For a line of `[x, y]`, the value it draws across the plot at the hit. Every hit on such a\nline has it."
         }
       },
       "required": [

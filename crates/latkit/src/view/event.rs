@@ -80,7 +80,8 @@ pub enum Event {
         /// The key.
         trigger: Trigger,
     },
-    /// The hovered row changed: [`View::hovered`](crate::View::hovered).
+    /// The hovered row changed, or the sample hovered on a line tracing a sampled field:
+    /// [`View::hovered`](crate::View::hovered).
     Hovered {
         /// The row now hovered, or `None` if no row is.
         hit: Option<Hit>,
@@ -98,8 +99,8 @@ pub enum Event {
     /// orbit moved it, or it moved back within its zoom and pan limits after the view's size,
     /// insets, or space changed.
     Camera(Camera),
-    /// The axis coordinate shown changed: [`View::at`](crate::View::at). A press on a plot whose
-    /// input scrubs, as [`Controls::gestures`](crate::Controls) says, moved it.
+    /// The axis coordinate shown changed: [`View::at`](crate::View::at). A drag of a plot's playhead
+    /// line, or a click elsewhere on the plot, moved it (see [`Controls::gestures`](crate::Controls)).
     At(f64),
     /// Where marks draw changed: [`View::area`](crate::View::area), `[x, y, width, height]` in CSS
     /// pixels. The view's size, its insets, or its guides changed it.
@@ -312,7 +313,8 @@ pub struct Sample {
     pub at: f64,
     /// The value the line draws up the plot at the hit, at the trace's scale.
     pub value: f64,
-    /// For a line of `[x, y]`, the value it draws across the plot at the hit.
+    /// For a line of `[x, y]`, the value it draws across the plot at the hit. Every hit on such a
+    /// line has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub across: Option<f64>,
 }
@@ -380,6 +382,8 @@ pub enum Cursor {
     Grabbing,
     /// While selecting a box or drawing a connection.
     Crosshair,
+    /// Over or dragging a plot's playhead line, which moves across.
+    Across,
 }
 
 /// Counters describing a view's frames.

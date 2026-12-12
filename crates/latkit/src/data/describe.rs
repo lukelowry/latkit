@@ -154,24 +154,24 @@ impl Table {
         Some([least, most])
     }
 
-    /// The least and greatest of each value sampled field `field` holds in any row and frame, times
-    /// the row's scale plus its offset, which `terms` gives, or `None` to leave the row out. Read
-    /// from the coarsest levels of detail. A field of time tiles records only its least and
-    /// greatest value over every row, which each row spans.
+    /// The least and greatest of each value sampled field `field` holds in any frame of each row
+    /// `rows` names, times the scale plus the offset it names with the row. Read from the coarsest
+    /// levels of detail. A field of time tiles records only its least and greatest value over every
+    /// row, which each row spans.
     pub(crate) fn row_history(
         &self,
         field: &str,
         samples: &super::Samples,
-        terms: impl Fn(usize) -> Option<[f64; 2]>,
+        rows: impl Iterator<Item = (usize, [f64; 2])>,
     ) -> Option<[f64; 2]> {
         #[cfg(feature = "gpu")]
         if let Some((_, domain)) = samples.recorded {
             let every = domain?.map(f64::from);
-            return (0..self.len()).filter_map(|row| Some(applied(every, terms(row)?))).reduce(union);
+            return rows.map(|(_, terms)| applied(every, terms)).reduce(union);
         }
         let envelope = self.envelope(field, samples.span()?, 1, None).ok()?;
-        let own = |row: usize| Some([envelope.least[row], envelope.greatest[row]]).filter(|e| e[0] <= e[1]);
-        (0..self.len()).filter_map(|row| Some(applied(own(row)?.map(f64::from), terms(row)?))).reduce(union)
+        let own = |row: usize| Some([*envelope.least.get(row)?, *envelope.greatest.get(row)?]).filter(|e| e[0] <= e[1]);
+        rows.filter_map(|(row, terms)| Some(applied(own(row)?.map(f64::from), terms))).reduce(union)
     }
 
     /// Each row's least and greatest value of sampled field `field` over `spans` equal spans of the

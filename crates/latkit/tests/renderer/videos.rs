@@ -89,13 +89,14 @@ fn frames_compose_into_nv12_and_hold_where_nothing_moved() {
         for _ in 0..6 {
             video.frame(&mut [&mut view]).await.expect("a frame");
         }
+        assert_eq!(pictures.lock().unwrap().len(), 1, "a held run drains the pending picture");
         view.set_sources([dot(30.0)]).expect("a source");
         for _ in 0..3 {
             video.frame(&mut [&mut view]).await.expect("a frame");
         }
     });
     assert_eq!(video.frames(), 9);
-    assert!(!view.lent() || video.frames() > 0, "the view is lent to the video while it lasts");
+    assert!(view.lent(), "the view stays lent until the video ends");
     let file = pollster::block_on(video.finish()).expect("a file").into_inner();
     assert!(!view.lent(), "a finished video gives the view back");
     let pictures = pictures.lock().unwrap_or_else(PoisonError::into_inner);
@@ -194,6 +195,7 @@ fn any_sink_takes_every_frame_in_order_and_held_ones_without_pixels() {
         for _ in 0..4 {
             video.frame(&mut [&mut view]).await.expect("a frame");
         }
+        assert!(video.frame(&mut []).await.is_err(), "a held frame still needs its view");
         view.set_sources([dot(30.0)]).expect("a source");
         video.frame(&mut [&mut view]).await.expect("a frame");
     });

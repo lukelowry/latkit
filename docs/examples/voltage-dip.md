@@ -7,12 +7,17 @@
 
 A fault at bus 4005 in the WECC240 simulation starts at 1.00 s and clears at 1.15 s. This monitor shows the bus voltage over 0.8 seconds. The recording retains a sample on each side of both switching events.
 
-With the [browser examples](index.md#try-the-browser-examples) running, [open the standalone monitor](http://127.0.0.1:5200/monitor.html?plot=voltage). To reproduce the image:
+[Start the lab](index.md#try-the-browser-examples) and [open the scene](http://127.0.0.1:5370/#scenes/voltage). To reproduce the image, run
 
 ```sh
 node docs/gallery/render.ts voltage-dip
 ```
 
-```{literalinclude} ../gallery/voltage.ts
+```{literalinclude} ../gallery/voltage-dip.ts
 :language: typescript
+```
+
+```{literalinclude} ../../npm/lab/src/gallery/voltage.ts
+:language: typescript
+:start-at: export function voltageDip
 ```

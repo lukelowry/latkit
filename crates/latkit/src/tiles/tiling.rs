@@ -3,8 +3,10 @@
 //! A piece keeps its fetched bytes together with what was decoded from them, until the cache
 //! evicts it for its budget, least recently drawn first. Every set drawing
 //! one source shares its tiling, so a piece one set fetched draws in another, and a set that
-//! returns to a source finds what it drew before. Each set decodes for a stamp that identifies
-//! what its decoding reads. A wanted key draws once it is decoded for that stamp. Until then its
+//! returns to a source finds what it drew before. A set draws one or more layers, each decoded for
+//! a stamp that identifies what its decoding reads, and one job decodes every layer a piece lacks.
+//! A layer decodes once per piece, so a set that comes to draw other layers decodes only those. A
+//! wanted key draws in a layer once it is decoded for the layer's stamp. Until then its
 //! nearest decoded ancestor is drawn as a placeholder, and so are the finer keys the set drew
 //! before within it, and missing pieces are fetched, nearest first. So a set never draws less than
 //! it did while what replaces it loads. A renewed piece is fetched again and draws what it holds
@@ -25,7 +27,7 @@ use super::retry::Retry;
 use super::{Key, ancestry};
 use crate::data::Patch;
 use crate::derive::Jobs;
-use crate::host::Request;
+use crate::host::{Request, tile_answer};
 use crate::{Error, Pending};
 
 /// The most fetches a tiling runs at once, and separately the most decodes.
@@ -47,10 +49,10 @@ pub(crate) enum Requested {
     Failed(Retry, Error),
 }
 
-/// The job decoding a piece's bytes: into a patch, or into the samples of a time span, which every
-/// set shares.
+/// The job decoding a piece's bytes: into a patch per layer asked, as [`tile_answer`] reads, or
+/// into the samples of a time span, which every set shares.
 pub(crate) enum Decoding {
-    Job(Pending<Vec<u8>>),
+    Patches(Pending<Vec<u8>>),
     TimeSpan(Pending<Vec<u8>>),
 }
 
@@ -63,8 +65,8 @@ pub(crate) trait Pieces<K: Key> {
     /// How to fetch `key`.
     fn request(&mut self, key: K, jobs: &Jobs<'_>) -> Requested;
 
-    /// Decodes `key`'s fetched `bytes`, which are never empty.
-    fn decode(&self, key: K, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding;
+    /// Decodes `key`'s fetched `bytes`, which are never empty, for each layer of `layers`, by stamp.
+    fn decode(&self, key: K, layers: &[u64], bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding;
 }
 
 /// What the cache asks of a tiling, whatever its keys, to keep every source within one budget.
@@ -96,13 +98,18 @@ pub(crate) struct Drawn<K> {
     pub(crate) failure: Option<Error>,
 }
 
-/// One set's claim on a tiling: the stamp it decodes for, the keys it drew at its last update, and
-/// the keys it keeps. Those are the keys it draws, the keys it wants, and their ancestors, which
-/// are drawn as placeholders.
+/// One set's claim on a tiling for one layer: the keys it drew at its last update, and the keys it
+/// keeps. Those are the keys it draws, the keys it wants, and their ancestors, which are drawn as
+/// placeholders.
 struct Claim<K> {
-    stamp: u64,
     drawn: Vec<K>,
     keys: FxHashSet<K>,
+}
+
+impl<K> Default for Claim<K> {
+    fn default() -> Claim<K> {
+        Claim { drawn: Vec::new(), keys: FxHashSet::default() }
+    }
 }
 
 /// A fetched piece, with the patches decoded from it. Empty bytes mean the source has no such
@@ -111,7 +118,8 @@ struct Held {
     /// The samples of a time span, decoded once for every view, and their bytes.
     samples: Option<(crate::data::Samples, usize)>,
     bytes: Arc<Vec<u8>>,
-    /// Each patch decoded from the bytes: the stamp it was decoded for, and the bytes it takes.
+    /// Each patch decoded from the bytes: the layer's stamp it was decoded for, and the bytes it
+    /// takes.
     decoded: Vec<(u64, Patch, usize)>,
     /// When the piece last drew, as a count of updates.
     used: u64,
@@ -150,7 +158,7 @@ impl Held {
     }
 }
 
-/// A source's pieces: their fetched bytes, and the patches decoded from them for each decoding
+/// A source's pieces: their fetched bytes, and the patches decoded from them for each layer's
 /// stamp.
 pub(crate) struct Tiling<K: Key> {
     held: FxHashMap<K, Held>,
@@ -160,16 +168,18 @@ pub(crate) struct Tiling<K: Key> {
     /// Pieces renewed while their fetch was under way. Each takes what that fetch brings, then is
     /// fetched once more.
     stale: FxHashSet<K>,
-    /// Decodes in progress, by key and stamp.
-    decoding: FxHashMap<(K, u64), DecodeJob>,
-    /// Each drawing set's claim, by set.
-    claims: FxHashMap<u64, Claim<K>>,
+    /// Decodes in progress, at most one per piece.
+    decoding: FxHashMap<K, DecodeJob>,
+    /// Each drawing set's claim on each layer it draws, by set and the layer's stamp.
+    claims: FxHashMap<(u64, u64), Claim<K>>,
     /// The latest update, recording when each piece last drew.
     tick: u64,
 }
 
-/// A decode in progress: its result, and whether that is a time span's samples.
+/// A decode in progress: the layers it decodes, by stamp, its result, and whether that is a time
+/// span's samples.
 struct DecodeJob {
+    layers: Vec<u64>,
     span: bool,
     pending: Pending<Vec<u8>>,
 }
@@ -189,8 +199,17 @@ impl<K: Key> Default for Tiling<K> {
 }
 
 impl<K: Key> Tiling<K> {
-    /// Updates the pieces for what set `set` wants, nearest first, decoding for `stamp`. Returns
-    /// what the set draws.
+    /// Sets the layers set `set` draws, by stamp. The set's other layers stop drawing, so their
+    /// patches may go, and a piece that lacks several of them decodes them in one job.
+    pub(crate) fn claim(&mut self, set: u64, layers: &[u64]) {
+        self.claims.retain(|&(claimer, stamp), _| claimer != set || layers.contains(&stamp));
+        for &stamp in layers {
+            self.claims.entry((set, stamp)).or_default();
+        }
+    }
+
+    /// Updates the pieces for what set `set` wants, nearest first, in its layer decoded for
+    /// `stamp`. Returns what the layer draws.
     pub(crate) fn update(
         &mut self,
         set: u64,
@@ -236,7 +255,7 @@ impl<K: Key> Tiling<K> {
         // A key drawn before goes on drawing while a wanted key covering it loads: finer spans once
         // a trace draws coarser, finer tiles once the camera zooms out, and the spans of the frames
         // a newly whole bucket holds. Coarser keys already stand in as ancestors.
-        let before = self.claims.get(&set).map(|claim| claim.drawn.as_slice()).unwrap_or_default();
+        let before = self.claims.get(&(set, stamp)).map(|claim| claim.drawn.as_slice()).unwrap_or_default();
         let mut drawn: Vec<K> = (before.iter().copied())
             .filter(|&old| self.ready(old, stamp) && ancestry(old).skip(1).any(|k| loading.contains(&k)))
             .collect();
@@ -272,13 +291,13 @@ impl<K: Key> Tiling<K> {
                 keys.insert(k);
             }
         }
-        self.claims.insert(set, Claim { stamp, drawn: drawn.clone(), keys });
-        self.forget(set);
+        self.claims.insert((set, stamp), Claim { drawn: drawn.clone(), keys });
+        self.forget(set, stamp);
         let failure = wanted.iter().find_map(|key| self.held.get(key)?.failure.as_ref().map(|(_, e)| e.clone()));
         Drawn { keys: drawn, standing_in, bare, renewing, failure }
     }
 
-    /// The patch decoded from `key` for `stamp`, once ready.
+    /// The patch decoded from `key` for the layer of `stamp`, once ready.
     pub(crate) fn decoded(&self, key: &K, stamp: u64) -> Option<&Patch> {
         let held = self.held.get(key)?;
         held.decoded.iter().find(|(decoded, ..)| *decoded == stamp).map(|(_, patch, _)| patch)
@@ -333,7 +352,7 @@ impl<K: Key> Tiling<K> {
                 }
                 Ok(bytes) => {
                     if renewed {
-                        self.decoding.retain(|(k, _), _| *k != key);
+                        self.decoding.remove(&key);
                     }
                     let prior = self.held.get_mut(&key).and_then(|h| h.failure.take());
                     let held = self.hold(key, bytes);
@@ -357,9 +376,9 @@ impl<K: Key> Tiling<K> {
     /// nothing until fetched again after its retry, and is not decoded again meanwhile.
     fn land_decodes(&mut self, waker: &Waker) {
         let decoded: Vec<_> =
-            self.decoding.iter().filter_map(|(at, job)| job.pending.take().map(|r| (*at, job.span, r))).collect();
-        for ((key, stamp), span, result) in decoded {
-            self.decoding.remove(&(key, stamp));
+            self.decoding.iter().filter_map(|(key, job)| job.pending.take().map(|r| (*key, job.span, r))).collect();
+        for (key, span, result) in decoded {
+            let Some(job) = self.decoding.remove(&key) else { continue };
             let Some(held) = self.held.get_mut(&key) else {
                 continue;
             };
@@ -383,8 +402,12 @@ impl<K: Key> Tiling<K> {
                     }
                 }
             } else {
-                let bytes = result.unwrap_or_default();
-                held.decoded.push((stamp, Patch::from_bytes(&bytes).unwrap_or_default(), bytes.len()));
+                // A failed decode draws nothing in each layer.
+                let mut patches = result.ok().and_then(|bytes| tile_answer(&bytes)).unwrap_or_default().into_iter();
+                for stamp in job.layers {
+                    let (patch, bytes) = patches.next().unwrap_or_default();
+                    held.decoded.push((stamp, patch, bytes));
+                }
             }
         }
     }
@@ -397,7 +420,7 @@ impl<K: Key> Tiling<K> {
             return;
         }
         if self.fetching.len() >= REQUESTS {
-            let others = |key: &K| self.claims.iter().any(|(&id, claim)| id != set && claim.keys.contains(key));
+            let others = |key: &K| self.claims.iter().any(|(&(id, _), claim)| id != set && claim.keys.contains(key));
             let Some(left) = self.fetching.keys().copied().find(|key| !wanted.contains(key) && !others(key)) else {
                 return;
             };
@@ -428,49 +451,72 @@ impl<K: Key> Tiling<K> {
         self.held.entry(key).insert_entry(Held::new(bytes, self.tick)).into_mut()
     }
 
-    /// Starts decoding `key` for set `set`, which needs `needed` decoded for `stamp`. Empty bytes
-    /// decode to an empty patch immediately. With [`REQUESTS`] decodes in progress, it takes the
-    /// place of one that `set` no longer needs and no other set claims, and waits when there is
-    /// none. Dropping a decode's pending bytes skips a job yet to start, and drops the result of
-    /// one that runs.
+    /// Starts decoding `key` for set `set`, whose layer of `stamp` needs `needed` decoded. One job
+    /// decodes every layer of the set the piece lacks. Empty bytes decode to empty patches
+    /// immediately. A piece decodes once at a time: a layer that a running decode leaves out waits
+    /// for it to land, unless no set draws any of its layers any more. With [`REQUESTS`] decodes
+    /// in progress, it takes the place of one for a piece that `set` no longer needs and no other
+    /// set claims, and waits when there is none. Dropping a decode's pending bytes skips a job yet
+    /// to start, and drops the result of one that runs.
     fn decode(&mut self, key: K, (set, stamp, needed): (u64, u64, &[K]), pieces: &impl Pieces<K>, jobs: &Jobs<'_>) {
-        if self.decoding.contains_key(&(key, stamp)) {
-            return;
-        }
         let Some(held) = self.held.get(&key) else { return };
         if pieces.is_time_span() && held.failure.is_some() && !held.checking {
             return;
         }
-        if !held.bytes.is_empty() && self.decoding.len() >= REQUESTS {
-            let claimed = |(key, decoded): &(K, u64)| {
-                (*decoded == stamp && needed.contains(key))
-                    || (self.claims.iter())
-                        .any(|(&id, claim)| id != set && claim.stamp == *decoded && claim.keys.contains(key))
-            };
-            let Some(left) = self.decoding.keys().copied().find(|at| !claimed(at)) else { return };
-            self.decoding.remove(&left);
+        // Whether a decode of piece `key` for `layers` is of use: the set needs the piece, or
+        // another set's claim on one of the layers keeps it.
+        let needs = |key: &K, layers: &[u64]| {
+            needed.contains(key)
+                || (self.claims.iter()).any(|(&(claimer, layer), claim)| {
+                    claimer != set && layers.contains(&layer) && claim.keys.contains(key)
+                })
+        };
+        let drawn = |layers: &[u64]| self.claims.keys().any(|(_, layer)| layers.contains(layer));
+        match self.decoding.get(&key) {
+            Some(job) if drawn(&job.layers) => return,
+            Some(_) => {
+                self.decoding.remove(&key);
+            }
+            None if !held.bytes.is_empty() && self.decoding.len() >= REQUESTS => {
+                let Some(left) = self.decoding.iter().find(|(key, job)| !needs(key, &job.layers)).map(|(key, _)| *key)
+                else {
+                    return;
+                };
+                self.decoding.remove(&left);
+            }
+            None => {}
         }
+        let mut layers: Vec<u64> = (self.claims.keys())
+            .filter(|&&(claimer, _)| claimer == set)
+            .map(|&(_, layer)| layer)
+            .chain([stamp])
+            .filter(|&layer| self.decoded(&key, layer).is_none())
+            .collect();
+        layers.sort_unstable();
+        layers.dedup();
         let held = self.held.get_mut(&key).expect("checked above");
         if held.bytes.is_empty() {
-            held.decoded.push((stamp, Patch::new(), 0));
+            held.decoded.extend(layers.into_iter().map(|layer| (layer, Patch::new(), 0)));
             return;
         }
-        let (span, pending) = match pieces.decode(key, &held.bytes, jobs) {
-            Decoding::Job(pending) => (false, pending),
+        let (span, pending) = match pieces.decode(key, &layers, &held.bytes, jobs) {
+            Decoding::Patches(pending) => (false, pending),
             Decoding::TimeSpan(pending) => (true, pending),
         };
-        self.decoding.insert((key, stamp), DecodeJob { span, pending });
+        self.decoding.insert(key, DecodeJob { layers, span, pending });
     }
 
-    /// Drops, from the pieces set `set` claims, the patches decoded for stamps none of their
-    /// claims decodes for any more, as when a scene comes to draw other layers. A piece no set
-    /// claims keeps its patches until it is evicted, so a set that returns finds them.
-    fn forget(&mut self, set: u64) {
-        let Some(claim) = self.claims.get(&set) else { return };
+    /// Drops, from the pieces the layer of `stamp` of set `set` claims, the patches decoded for
+    /// layers no claim on the piece draws any more, as when a scene comes to draw other layers. The
+    /// set's other layers count as claiming the piece too. A piece no set claims keeps its
+    /// patches until it is evicted, so a set that returns finds them.
+    fn forget(&mut self, set: u64, stamp: u64) {
+        let Some(claim) = self.claims.get(&(set, stamp)) else { return };
         for key in &claim.keys {
-            let stamps = || self.claims.values().filter(|claim| claim.keys.contains(key)).map(|claim| claim.stamp);
+            let claims =
+                || self.claims.iter().filter(|((claimer, _), claim)| *claimer == set || claim.keys.contains(key));
             if let Some(held) = self.held.get_mut(key) {
-                held.decoded.retain(|(stamp, ..)| stamps().any(|claimed| claimed == *stamp));
+                held.decoded.retain(|(decoded, ..)| claims().any(|((_, layer), _)| layer == decoded));
             }
         }
     }
@@ -483,7 +529,7 @@ impl<K: Key> Tiling<K> {
 
 impl<K: Key> Kept for Tiling<K> {
     fn release(&mut self, set: u64) {
-        self.claims.remove(&set);
+        self.claims.retain(|&(claimer, _), _| claimer != set);
     }
 
     fn bytes(&self) -> usize {
@@ -522,8 +568,8 @@ mod tests {
             if self.0.contains(&key) { Requested::Fetch(Request::new(format!("{key:?}"))) } else { Requested::Wait }
         }
 
-        fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
-            Decoding::Job(Pending::ready(Ok(Patch::new().to_bytes())))
+        fn decode(&self, _: Span, layers: &[u64], _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
+            Decoding::Patches(Pending::ready(Ok(crate::host::tile_bytes(&vec![Patch::new(); layers.len()]))))
         }
     }
 
@@ -535,10 +581,10 @@ mod tests {
             Requested::Wait
         }
 
-        fn decode(&self, _: Span, _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
+        fn decode(&self, _: Span, _: &[u64], _: &Arc<Vec<u8>>, _: &Jobs<'_>) -> Decoding {
             let (pending, resolver) = Pending::new();
             self.0.lock().expect("unpoisoned").push(resolver);
-            Decoding::Job(pending)
+            Decoding::Patches(pending)
         }
     }
 
@@ -552,7 +598,7 @@ mod tests {
             fn request(&mut self, _: Span, _: &Jobs<'_>) -> Requested {
                 Requested::Wait
             }
-            fn decode(&self, _: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
+            fn decode(&self, _: Span, _: &[u64], bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
                 Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(
                     "t",
                     "v",
@@ -658,7 +704,7 @@ mod tests {
         }
         tiling.update(1, &held[..REQUESTS], 0, &mut Slow(&decodes), &jobs);
         tiling.update(1, &held[REQUESTS..], 0, &mut Slow(&decodes), &jobs);
-        assert!(tiling.decoding.contains_key(&(held[REQUESTS], 0)) && tiling.decoding.len() == REQUESTS);
+        assert!(tiling.decoding.contains_key(&held[REQUESTS]) && tiling.decoding.len() == REQUESTS);
         let stopped = decodes.lock().expect("unpoisoned").iter().filter(|decode| decode.is_cancelled()).count();
         assert_eq!(stopped, 1, "the decode left behind stops");
     }

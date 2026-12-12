@@ -251,12 +251,12 @@ export class Expr {
 /** A value mapped through a colormap or onto a range. Its input domain and its curve can be set. */
 export class Mapped extends Expr {
   /**
-   * Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-   * the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-   * is a field, times a value plus a value, which may each read fields without frames, of the row
-   * or joined to it:
-   * `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
-   * fits the values shown.
+   * Sets fixed limits or uses `'all'` for the full range across rows and samples. The default
+   * fits the values shown. Marks in the same view share an `'all'` domain when they map the
+   * same input through the same colormap, or onto numeric ranges.
+   *
+   * The input can scale or offset a field with numbers or unsampled fields, including joins.
+   * For example, `field('v').mul(field('base'))` scales each row by its own base.
    */
   domain(low: number, high: number): Mapped;
   domain(all: 'all'): Mapped;
@@ -332,8 +332,8 @@ export const elapsed = (): Expr => state('elapsed');
 /** The camera's zoom: the web mercator level on the earth, log₂ CSS pixels per unit elsewhere. */
 export const zoom = (): Expr => state('zoom');
 /**
- * The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
- * mapped through a colormap, each sample's own.
+ * The current axis coordinate. In a trace pair or a trace's continuous colormap, this reads
+ * each sample's coordinate. Use `trace: ['voltage', coordinate()]` to put time on the y axis.
  */
 export const coordinate = (): Expr => state('coordinate');
 

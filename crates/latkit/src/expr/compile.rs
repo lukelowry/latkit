@@ -178,18 +178,25 @@ pub(crate) struct Program {
 }
 
 /// A domain spanning a sampled field's values, or with `coordinates`, its samples' axis
-/// coordinates: the constant its record starts at, the field's column, the scale and offset its
-/// mapping's input reads them at, and the curve its ends lie on. It spans all the field holds, or
-/// with `drawn`, what the field's trace draws.
+/// coordinates: the constant its record starts at, the field, of the row or joined to it, and its
+/// column, the scale and offset its mapping's input reads them at, and the curve its ends lie on.
+/// It spans all the field holds, or with `drawn`, what the field's trace draws. A domain over every
+/// value is `shared` by every mark of a view that maps the same input through the same colormap.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Extent {
     pub(crate) constant: u32,
+    pub(crate) field: FieldRef,
     pub(crate) column: u32,
     pub(crate) coordinates: bool,
     pub(crate) terms: Terms,
     pub(crate) curve: Curve,
     pub(crate) drawn: bool,
+    pub(crate) shared: Option<Arc<Sharing>>,
 }
+
+/// What the marks sharing a domain over every value map: the input, and the colormap, or `None`
+/// for a scale.
+pub(crate) type Sharing = (Expr, Option<Colormap>);
 
 impl Extent {
     /// The record's ends for what the domain spans, from `least` to `greatest` as its input reads
@@ -793,7 +800,7 @@ impl<'a> Compiler<'a> {
                 Ok(Ty::Bool)
             }
             Node::Scale(mapping, range) => {
-                let d = self.mapped(mapping, None)?;
+                let d = self.mapped(mapping, None, None)?;
                 let r = self.program.constants.len() as u32;
                 self.program.constants.extend([(range[0] as f32).to_bits(), (range[1] as f32).to_bits()]);
                 self.op(wgsl::OP_SCALE, d, r, 0, 1, 1)?;
@@ -819,7 +826,7 @@ impl<'a> Compiler<'a> {
         } else {
             Mapping { input, ..*mapping }
         };
-        let domain = self.mapped(&mapped, sampled)?;
+        let domain = self.mapped(&mapped, Some(colormap), sampled)?;
         if self.color.is_some_and(|selected| std::ptr::eq(selected, mapping)) {
             self.program.color_domain = Some(domain as usize);
         }
@@ -830,6 +837,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn field(&mut self, f: &FieldRef) -> Result<Ty> {
+        let (column, ty) = self.typed_column(f)?;
+        self.op(wgsl::OP_FIELD, column, 0, 0, 0, 1)?;
+        Ok(ty)
+    }
+
+    fn typed_column(&mut self, f: &FieldRef) -> Result<(u32, Ty)> {
         let from = self.read_from(f)?;
         let kind = self.fields.kind(from.as_ref(), &f.name).ok_or_else(|| match &from {
             Some((data, table)) => invalid(format!("no field {} in {data}.{table}", f.name)),
@@ -845,10 +858,7 @@ impl<'a> Compiler<'a> {
             (Kind::Reference, _) => return Err(invalid("a reference field holds rows, not values").at(&f.name)),
             _ => return Err(invalid("not a number, boolean, or text field").at(&f.name)),
         };
-        let column = self.field_column(f, words, sampled);
-        self.deps |= if sampled { Deps::SAMPLES } else { Deps::DATA };
-        self.op(wgsl::OP_FIELD, column, 0, 0, 0, 1)?;
-        Ok(ty)
+        Ok((self.field_column(f, words, sampled), ty))
     }
 
     fn field_column(&mut self, f: &FieldRef, words: Words, sampled: bool) -> u32 {
@@ -939,8 +949,9 @@ impl<'a> Compiler<'a> {
     /// Emits `mapping`'s input on its curve, adds its domain record to the constants, and returns
     /// the record's index. The record's ends lie on the curve too, so a mapping with a center or an
     /// exponent runs the same scale and colormap ops as one without. Where a line on a plot colors
-    /// each sample by `sampled`, each sample gives its own input, and the row's is missing.
-    fn mapped(&mut self, mapping: &Mapping, sampled: Option<Sampled>) -> Result<u32> {
+    /// each sample by `sampled`, each sample gives its own input, and the row's is missing. A
+    /// colormap maps the result, unless it is a scale's.
+    fn mapped(&mut self, mapping: &Mapping, colormap: Option<&Colormap>, sampled: Option<Sampled>) -> Result<u32> {
         let exponent = mapping.curve.exponent;
         if !(exponent > 0.0 && exponent.is_finite()) {
             return Err(invalid("an exponent is a number above 0").at("exponent"));
@@ -951,24 +962,32 @@ impl<'a> Compiler<'a> {
         } else {
             self.expect(&curved, Ty::Number)?;
         }
-        self.domain(mapping, &curved, sampled)
+        self.domain(mapping, colormap, &curved, sampled)
     }
 
     /// Adds `mapping`'s domain record to the constants and returns its index. A fitted domain also
-    /// compiles a reduction of `curved`, the mapping's input on its curve. A domain over a sampled
-    /// field's history, times a value plus a value, leaves its ends to the view, and over any other
-    /// field fits the values shown, which are all of them. Where a line on a plot colors each
-    /// sample by `sampled`, the view fills in a fitted domain too, from what the field's trace
-    /// draws.
-    fn domain(&mut self, mapping: &Mapping, curved: &Expr, sampled: Option<Sampled>) -> Result<u32> {
+    /// compiles a reduction of `curved`, the mapping's input on its curve. A domain over all
+    /// values leaves its ends to the view so every mark sharing it contributes. Where a line on a
+    /// plot colors each sample by `sampled`, the view fits it to the values the trace draws.
+    /// `colormap` maps the result, unless it is a scale's.
+    fn domain(
+        &mut self,
+        mapping: &Mapping,
+        colormap: Option<&Colormap>,
+        curved: &Expr,
+        sampled: Option<Sampled>,
+    ) -> Result<u32> {
         let at = self.program.constants.len() as u32;
         let each = sampled.is_some();
         let spanned = match (mapping.domain, sampled) {
             (Domain::Fixed(_), _) | (Domain::Fit, None) => None,
-            (_, Some(Sampled { column, coordinates, terms })) => Some((column, coordinates, terms)),
-            (Domain::All, None) => self.history(&mapping.input)?,
+            (_, Some(Sampled { column, coordinates, terms })) => {
+                let field = FieldRef::own(self.program.columns[column as usize].name.clone(), None);
+                Some((field, column, coordinates, terms))
+            }
+            (Domain::All, None) => Some(self.history(&mapping.input)?),
         };
-        if let Some((_, _, Terms::Rows(terms))) = &spanned {
+        if let Some((_, _, _, Terms::Rows(terms))) = &spanned {
             self.row_terms(terms)?;
         }
         match (mapping.domain, spanned) {
@@ -976,7 +995,7 @@ impl<'a> Compiler<'a> {
                 let [a, b] = ends.map(|v| (mapping.curve.apply(v) as f32).to_bits());
                 self.program.constants.extend([0, a, b, 0]);
             }
-            (domain, Some((column, coordinates, terms))) => {
+            (domain, Some((field, column, coordinates, terms))) => {
                 // A row's color from the field's history reads its column, so it evaluates again as
                 // the ends change. Each sample's color reads the ends where it draws.
                 if !each {
@@ -984,7 +1003,9 @@ impl<'a> Compiler<'a> {
                 }
                 self.program.constants.extend([0, 0, 1.0_f32.to_bits(), 0]);
                 let (curve, drawn) = (mapping.curve, domain == Domain::Fit);
-                self.program.extents.push(Extent { constant: at, column, coordinates, terms, curve, drawn });
+                let shared = (domain == Domain::All).then(|| Arc::new((mapping.input.clone(), colormap.cloned())));
+                let extent = Extent { constant: at, field, column, coordinates, terms, curve, drawn, shared };
+                self.program.extents.push(extent);
             }
             (Domain::Fit | Domain::All, None) => {
                 if self.reducing {
@@ -1016,19 +1037,21 @@ impl<'a> Compiler<'a> {
         Ok(at)
     }
 
-    /// The column and scale and offset of the sampled field a domain over all values of `input`
-    /// spans, where `input` reads one of the mark's own table times a value plus a value. `None`
-    /// for a field of another kind, whose values are all shown, so a fit spans them.
-    fn history(&mut self, input: &Expr) -> Result<Option<(u32, bool, Terms)>> {
-        let (f, terms) = match (&*input.0, linear(input)) {
+    /// The field a domain over all values of `input` spans, its column, and the scale and
+    /// offset it reads it at, where `input` reads a field of the row, or of a row joined to it,
+    /// times a value plus a value.
+    fn history(&mut self, input: &Expr) -> Result<(FieldRef, u32, bool, Terms)> {
+        // The field with frames, where the input reads one, else any field.
+        let sampled = |read: &Read| matches!(read, Read::Field(f) if self.kind_of(f) == Some(Kind::Sampled));
+        let field = |read: &Read| matches!(read, Read::Field(_));
+        let read = linear(input, &sampled).or_else(|| linear(input, &field));
+        let (f, terms) = match (&*input.0, read) {
             (Node::Field(f), _) => (f.clone(), Terms::Same([1.0, 0.0])),
-            (_, Some((Read::Field(name), terms))) => {
-                (FieldRef { name, from: None, of: None, step: false, lag: 0.0, component: None }, Terms::of(&terms))
-            }
+            (_, Some((Read::Field(f), terms))) => (f, Terms::of(&terms)),
             _ => return Err(invalid("a domain over all values needs a field, times a value plus a value")),
         };
-        Ok((self.kind_of(&f) == Some(Kind::Sampled))
-            .then(|| (self.field_column(&f, Words::Values, true), false, terms)))
+        let (column, _) = self.typed_column(&f)?;
+        Ok((f, column, false, terms))
     }
 
     /// Checks that each row's scale and offset for a domain over all values read only fields that

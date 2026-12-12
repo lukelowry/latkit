@@ -142,7 +142,10 @@ export interface Sample {
   at: number;
   /** The value the line draws up the plot at the hit, at the trace's scale. */
   value: number;
-  /** For a line of `[x, y]`, the value it draws across the plot at the hit. */
+  /**
+   * For a line of `[x, y]`, the value it draws across the plot at the hit. Every hit on such a line
+   * has it.
+   */
   across?: number;
 }
 
@@ -307,7 +310,10 @@ export type ViewEvent =
         trigger: Trigger;
       };
     }
-  | /** The hovered row changed: `view.hovered`. */ {
+  | /**
+     * The hovered row changed, or the sample hovered on a line tracing a sampled field:
+     * `view.hovered`.
+     */ {
       type: 'hovered';
       detail: {
         /** The row now hovered, or `null` if no row is. */
@@ -330,8 +336,8 @@ export type ViewEvent =
      * back within its zoom and pan limits after the view's size, insets, or space changed.
      */ { type: 'camera'; detail: Camera }
   | /**
-     * The axis coordinate shown changed: `view.at`. A press on a plot whose input scrubs, as
-     * `controls.gestures` says, moved it.
+     * The axis coordinate shown changed: `view.at`. A drag of a plot's playhead line, or a click
+     * elsewhere on the plot, moved it (see `controls.gestures`).
      */ { type: 'at'; detail: number }
   | /**
      * Where marks draw changed: `view.area`, `[x, y, width, height]` in CSS pixels. The view's size,

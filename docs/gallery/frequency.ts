@@ -1,7 +1,7 @@
 /** Frequency: the speed of every machine in ACTIVSg10k after a fault, traced over time. */
 import { field } from 'latkit';
 import { readCase } from './grids.ts';
-import type { Picture } from './render.ts';
+import type { Picture } from '../../npm/lab/src/gallery/picture.ts';
 
 export default async function (): Promise<Picture> {
   const { grid, header, lon, lat, machineBus, simulation } = await readCase('activsg10k');

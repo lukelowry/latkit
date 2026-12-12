@@ -11,6 +11,6 @@ Sixty-four filaments wind around a (2, 3) torus knot. Each filament connects poi
 node docs/gallery/render.ts torus
 ```
 
-```{literalinclude} ../gallery/torus.ts
+```{literalinclude} ../../npm/lab/src/gallery/torus.ts
 :language: typescript
 ```

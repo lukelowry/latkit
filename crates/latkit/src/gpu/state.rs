@@ -42,6 +42,11 @@ impl State {
         }
     }
 
+    /// Sizes the shared scratch for the largest pending batch before any mark uses it.
+    pub(crate) fn reserve(&mut self, device: &wgpu::Device, words: u32) {
+        self.rows.ensure(device, u64::from(words));
+    }
+
     /// Evaluates a batch using `entry` in one pass, returning its rows' words, `width` per row.
     /// With a kernel, a fragment writing texel `i` of a row evaluates the channels `texels[i]`
     /// names, or every channel past the list's end. This only records commands. Values stay on the
@@ -69,7 +74,7 @@ impl State {
         }
         // The widest row over a whole batch fills one layer.
         let texels = step.rows * (width / 4);
-        self.rows.ensure(raster.device, u64::from(texels) * 4);
+        self.reserve(raster.device, texels * 4);
         let layout = raster.pipelines.pass_layout(raster.device, shader);
         let uniform = raster.queue.uniform(raster.device, bytemuck::bytes_of(&step));
         let entries: Vec<_> = shader

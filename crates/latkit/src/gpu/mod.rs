@@ -10,8 +10,6 @@ pub(crate) mod colormaps;
 pub(crate) mod dictionary;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod gl;
-#[cfg(all(feature = "wgsl", target_arch = "wasm32"))]
-mod glsl;
 pub(crate) mod grown;
 pub(crate) mod icons;
 pub(crate) mod kernel;
@@ -21,7 +19,7 @@ pub(crate) mod order;
 pub(crate) mod packed;
 pub(crate) mod pipelines;
 pub(crate) mod probing;
-#[cfg(any(not(target_arch = "wasm32"), feature = "wgsl"))]
+#[cfg(not(target_arch = "wasm32"))]
 mod prune;
 pub(crate) mod raster;
 pub(crate) mod readback;
@@ -152,6 +150,7 @@ fn samples_at(pixel_ratio: f32) -> u32 {
 
 pub(crate) struct Inner {
     pub(crate) arena: Arena,
+    pub(crate) shared_rows: crate::view::words::SharedRows,
     pub(crate) state: state::State,
     pub(crate) listing: listing::Listing,
     pub(crate) bounds: bounds::Bounds,
@@ -523,6 +522,7 @@ impl Gpu {
         let shared = Arc::new_cyclic(|gpu| {
             let inner = Inner {
                 arena: Arena::new(&device, queue.retired(), budget.bytes),
+                shared_rows: crate::view::words::SharedRows::default(),
                 state: state::State::new(&device, queue.retired()),
                 listing: listing::Listing::new(&device, queue.retired()),
                 bounds: bounds::Bounds::new(&device, queue.retired()),

@@ -1,5 +1,5 @@
 /** Local Chrome recording benchmark: `node benchmark/live.ts rows chunk updates pace mode`. */
-import { launch, serve } from '../npm/examples/gate/browser.ts';
+import { launch, serve } from '../npm/lab/gate/browser.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -12,17 +12,16 @@ if (args.some((n) => !Number.isSafeInteger(n) || n < 0) || args.slice(0, 3).some
   throw new Error('invalid benchmark size');
 
 const root = import.meta.dirname;
-const server = await serve(root, 4200, 'live recording benchmark', {
+const server = await serve(4200, 'live recording benchmark', {
   watch: null,
   hmr: false,
-  fs: { allow: [path.resolve(root, '..')] },
 });
 try {
   const chrome = await launch();
   try {
     const page = await chrome.browser.newPage({ viewport: { width: 1280, height: 720 } });
     page.on('crash', () => console.error('Chrome renderer crashed during the recording'));
-    await page.goto(new URL('?live', server.url).href);
+    await page.goto(new URL('bench.html?live', server.url).href);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
     await page.exposeFunction(
@@ -33,9 +32,9 @@ try {
     );
     const result = await page.evaluate(
       async ({ args: [r, c, b, p], mode }) => {
-        const url = '/page/live.ts';
+        const url = '/src/bench/live.ts';
         const host = window as unknown as { recordingTaskTime: () => Promise<number> };
-        const module = (await import(url)) as typeof import('./page/live.ts');
+        const module = (await import(url)) as typeof import('../npm/lab/src/bench/live.ts');
         return module.recording(r!, c!, b!, p!, host.recordingTaskTime, mode);
       },
       { args, mode },

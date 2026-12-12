@@ -11,6 +11,6 @@ A wire mesh connects the mountain grid. Each edge blends the colors of its endpo
 node docs/gallery/render.ts terrain
 ```
 
-```{literalinclude} ../gallery/terrain.ts
+```{literalinclude} ../../npm/lab/src/gallery/terrain.ts
 :language: typescript
 ```

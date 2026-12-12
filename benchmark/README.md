@@ -7,7 +7,7 @@ GPU time per frame, GPU work, and WebAssembly memory, and checks them against co
 A sweep of every scenario takes about a minute and a half on a GPU. The page steps every frame itself: each frame starts when the GPU has
 finished the last one, not on the display's clock, so a run draws the same frames on any device.
 GPU time comes from WebGL2 timer queries (`EXT_disjoint_timer_query_webgl2`). The browser gate
-(`npm/examples/gate/gate.ts`) checks frame pacing.
+(`npm/lab/gate/gate.ts`) checks frame pacing.
 
 ```sh
 cargo xtask bench --quick            # each scenario once at its smallest size: phases and work
@@ -21,12 +21,11 @@ cargo xtask bench --update           # every size three times, laid over the bas
 `LATKIT_ANGLE` picks the backend Chrome draws with (`d3d11`, `vulkan`, `gl`, or `metal`). Each
 backend and browser reports its own renderer, so each keeps its own times baseline. Work counts
 don't depend on the device, so every browser is held to the one work baseline. Playwright installs
-Firefox and WebKit with `pnpm --dir npm/examples exec playwright-core install firefox webkit`.
+Firefox and WebKit with `pnpm --dir npm/lab exec playwright-core install firefox webkit`.
 
-Work counts repeat exactly, so one visit to a size judges them. Times do not. A machine stall slows
-one visit, and a regression slows every one. So a size whose times read slower than the baseline or
-the phase's order allows is visited again, up to three visits (`--repeats`), and its fastest visit
-counts. A machine can stay slow for seconds, so those visits come after the rest of the sweep. `--update` makes every visit, to record the fastest, and drops the sizes a scenario is no
+A sweep revisits a size after a slow phase or a spike in bytes retired by the GPU. A job landing
+one frame later can retire an extra texture. The same limits apply to the fastest times and least
+work across up to three visits (`--repeats`). Repeats follow the rest of the sweep. `--update` makes every visit, to record the fastest, and drops the sizes a scenario is no
 longer visited at. `cargo xtask bench` builds the release package first. `node benchmark/run.ts`
 runs against the package already built.
 
@@ -61,13 +60,14 @@ A run fails on:
   with `--update` records one. A faster machine that reaches a larger size than the baseline
   has only notes it.
 
-Cold scenarios (`start`, `start globe`, `start labels`, `start markers`) open in a fresh browser
-without a shader cache, as a first visit does. A scenario that moves on its own, such as `comets`,
-settles once a frame after each action is complete.
+Each `start` scenario opens a fresh browser with its shader cache disabled. `init` includes WebGL
+context creation. `start video` includes codec startup. `shots` prepares the encoder before timing
+moving and held frames. Scenes that move on their own, such as `comets`, settle after one complete
+frame following each action.
 
 On a machine with two GPUs, the runner makes Chrome draw on the faster one. Reports and results go
-to `target/bench/`. Scenarios are in `page/scenarios.ts`, the data they draw in `page/data.ts`, and
-how a phase is measured in `page/stage.ts`.
+to `target/bench/`. The runner and [lab](../npm/lab) share [scenarios](../npm/lab/src/bench/scenarios.ts),
+[data generators](../npm/lab/src/bench/data.ts) and [measurements](../npm/lab/src/bench/stage.ts).
 
 `node benchmark/live.ts rows chunk updates pace mode` records a live feed into a plot of a fixed 60
 seconds in Chrome, after a release wasm build: `rows` signals, `chunk` entries a span, and

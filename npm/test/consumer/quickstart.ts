@@ -1,5 +1,5 @@
 import { View, load } from 'latkit';
-import { threeBusGrid, voltageDiagram } from './three-bus';
+import { threeBusGrid, voltageDiagram } from './network';
 
 export async function quickstart(canvas: HTMLCanvasElement) {
   await load();

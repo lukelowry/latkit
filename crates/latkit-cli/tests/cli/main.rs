@@ -110,11 +110,13 @@ fn usage_errors_exit_2_before_reading_or_drawing() {
 fn validation_reads_everything_without_a_gpu_and_is_silent_on_success() {
     let dir = fixture();
     frames(dir.path(), &[[-4.0, 4.0], [0.0, 8.0]]);
+    let sequence = ["validate", "scene.json", "-d", "grid.json", "--frames", "sequence/frames.jsonl"];
     for (args, stdin) in [
         (vec!["validate", "scene.json", "-d", "grid.json"], None),
         (vec!["validate", "-", "-d", "grid.json"], Some(SCENE.as_bytes())),
         (vec!["validate", "scene.json", "-d", "-"], Some(DATA.as_bytes())),
-        (vec!["validate", "scene.json", "-d", "grid.json", "--frames", "sequence/frames.jsonl"], None),
+        (sequence.to_vec(), None),
+        ([sequence.as_slice(), &["--span", "0,1", "-o", "out.y4m"]].concat(), None),
     ] {
         let output = run(dir.path(), &args, stdin);
         ok(&output);

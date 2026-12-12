@@ -21,9 +21,8 @@ use mp4::Muxer;
 #[cfg(all(feature = "native", windows))]
 pub(crate) use mp4::nals;
 
-use crate::gpu::readback::Readback;
 use crate::host::{Encoder, Host, TIMESCALE, Unit};
-use crate::shot::{Borrowed, Drawing, Step, Views};
+use crate::shot::{Borrowed, Drawing, Step, Submitted, Views};
 use crate::{Error, Gpu, Result, Shot, View};
 
 /// The most frames in flight at once: one drawing, one reading back, one in the sink.
@@ -174,8 +173,7 @@ impl<W: Write> Mp4<W> {
     fn write(&mut self, units: Vec<Unit>) -> Result<()> {
         let Some((_, muxer, _)) = &mut self.began else { return Ok(()) };
         for unit in units {
-            let bytes = muxer.push(&unit).map_err(|reason| Error::Unsupported(reason.into()))?;
-            self.out.write_all(&bytes).map_err(|e| written(&e))?;
+            muxer.push(&unit, &mut self.out)?;
         }
         Ok(())
     }
@@ -223,8 +221,7 @@ impl<W: Write> Sink for Mp4<W> {
         let units = encoder.finish().await?;
         self.write(units)?;
         let (_, muxer, fps) = self.began.as_mut().expect("begun");
-        let last = muxer.finish(ticks(end.max(1), *fps));
-        self.out.write_all(&last).map_err(|e| written(&e))?;
+        muxer.finish(ticks(end.max(1), *fps), &mut self.out)?;
         self.out.flush().map_err(|e| written(&e))
     }
 }
@@ -238,7 +235,7 @@ pub struct Video<S: Sink> {
     index: u64,
     /// Frames drawn or held but not yet passed to the sink, oldest first. A held frame has nothing
     /// to read back.
-    flight: VecDeque<(u64, Option<Readback>)>,
+    flight: VecDeque<(u64, Option<Submitted>)>,
     /// Whether a frame was drawn. After the first, a frame where nothing moved is held instead.
     drawn: bool,
 }
@@ -259,7 +256,7 @@ impl Shot {
         let drawing = Drawing::later(shot, S::PIXELS, false);
         #[cfg(target_arch = "wasm32")]
         let drawing = if sink.takes_canvas() { drawing.on_canvas() } else { drawing };
-        Ok(Video { drawing, sink, fps, index: 0, flight: VecDeque::with_capacity(IN_FLIGHT * 2), drawn: false })
+        Ok(Video { drawing, sink, fps, index: 0, flight: VecDeque::with_capacity(IN_FLIGHT), drawn: false })
     }
 }
 
@@ -277,14 +274,22 @@ impl<S: Sink> Video<S> {
     /// Draws the next frame of `views`, one per panel, at the frame's time once they are complete,
     /// and passes it to the sink. Returns once there is room for another frame, not once the sink
     /// has taken this one. A frame where nothing moved is not drawn, and the sink shows the
-    /// previous frame again.
+    /// previous frame again. Pass the same views in panel order on every call.
     pub async fn frame(&mut self, views: &mut [&mut View]) -> Result<()> {
         self.frame_of(&mut Borrowed(views)).await
     }
 
     /// Draws the next frame of the views `views` lends.
     pub(crate) async fn frame_of(&mut self, views: &mut impl Views) -> Result<()> {
-        let held = self.drawn && !views.lend(|views| views.iter().any(|v| v.needs_render()));
+        // Held frames must also respect backpressure behind a pending readback.
+        if self.flight.len() == IN_FLIGHT {
+            self.hand_on().await?;
+        }
+        let movable = views.movable();
+        let held = views.lend(|views| {
+            self.drawing.begin(views, movable)?;
+            Ok::<_, Error>(self.drawn && !views.iter().any(|v| v.needs_render()))
+        })?;
         if held {
             self.flight.push_back((self.index, None));
         } else {
@@ -318,16 +323,11 @@ impl<S: Sink> Video<S> {
         Ok(self.sink)
     }
 
-    /// Draws the next frame and starts reading it back, once fewer than [`IN_FLIGHT`] frames wait
-    /// to be read. The first frame has none before it to show again if the device goes before it
-    /// comes back, so views that can move read it at once, and draw it again once they move.
+    /// Starts the readback. A movable view needs its first frame before it can hold one
+    /// across device loss, so read it immediately and retry if the device changed.
     async fn read_back(&mut self, views: &mut impl Views) -> Result<()> {
-        while self.flight.iter().filter(|(_, readback)| readback.is_some()).count() >= IN_FLIGHT {
-            self.hand_on().await?;
-        }
-        let (time, movable) = (self.time(), views.movable());
+        let time = self.time();
         loop {
-            views.lend(|views| self.drawing.begin(views, movable))?;
             let readback = loop {
                 match views.lend(|views| self.drawing.step(views, time, false))? {
                     Step::Done(readback) => break readback,
@@ -339,7 +339,7 @@ impl<S: Sink> Video<S> {
                     }
                 }
             };
-            if self.drawn || !movable {
+            if self.drawn || !views.movable() {
                 self.flight.push_back((self.index, Some(readback)));
                 return Ok(());
             }
@@ -360,7 +360,6 @@ impl<S: Sink> Video<S> {
         }
         let (time, movable) = (self.time(), views.movable());
         loop {
-            views.lend(|views| self.drawing.begin(views, movable))?;
             let canvas = loop {
                 match views.lend(|views| self.drawing.step(views, time, false)) {
                     Ok(Step::Shown(canvas)) => break Some(canvas),

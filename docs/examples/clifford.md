@@ -11,6 +11,6 @@ Opacity reveals where the Clifford attractor's 260,000 points cluster. A cyclic 
 node docs/gallery/render.ts clifford
 ```
 
-```{literalinclude} ../gallery/clifford.ts
+```{literalinclude} ../../npm/lab/src/gallery/clifford.ts
 :language: typescript
 ```

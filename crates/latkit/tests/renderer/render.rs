@@ -813,6 +813,52 @@ fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
     base.apply(Table::new("Bus", Ids::count(2)).field("k", vec![-1.0, f64::NAN])).expect("one valid scale");
     frame(&gpu, &mut view);
     assert_eq!(domains(&mut view), (vec![Some([-3.0, 0.0])], Some(vec![Some([-3.0, 0.0])])), "history recovers");
+    // Marks over different tables that map the same input through the same colormap share one.
+    let loads = Table::new("Load", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("k", vec![1.0]);
+    data.apply(Patch::new().set(loads).append("Load", [0.0], [("v", vec![9.0])])).expect("a load");
+    let shared = scene(field("k"));
+    let load = Vertices::of("grid", "Load").position(field("x"), field("y")).radius(8.0);
+    view.set_scene(shared.draw(load.color((field("v") * field("k")).colormap(Colormap::GRAYS).domain_all())));
+    view.set_sources([&data]).expect("a source");
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([-2.0, 9.0]); 2], "every table's values");
+}
+
+#[test]
+fn shared_domains_combine_static_values_and_referenced_history() {
+    let gpu = gpu();
+    let data = Data::new("grid");
+    let buses = Table::new("Bus", Ids::count(2));
+    let group = |target| Table::new("Group", Ids::count(1)).reference("bus", "Bus", vec![target]);
+    let values = Table::new("Static", Ids::count(1)).reference("bus", "Value", vec![0_u64]);
+    let empty = Table::new("Missing", Ids::count(1)).reference("bus", "Empty", vec![0_u64]);
+    data.apply(
+        Patch::new()
+            .set(buses)
+            .set(group(0_u64))
+            .set(values)
+            .set(Table::new("Value", Ids::count(1)).field("v", vec![10.0]))
+            .set(empty)
+            .set(Table::new("Empty", Ids::count(1)))
+            .append("Bus", [0., 1.], [("v", [100., 1000., 200., 2000.])])
+            .append("Empty", [0.], [("v", [f32::NAN])]),
+    )
+    .unwrap();
+    let mut scene = Scene::new(plane());
+    for table in ["Group", "Static", "Missing"] {
+        scene = scene.draw(
+            Vertices::of("grid", table)
+                .position(0., 0.)
+                .color(field("v").of("bus").colormap(Colormap::GRAYS).domain_all()),
+        );
+    }
+    let mut view = View::new(&gpu, scene);
+    view.set_sources([&data]).unwrap();
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([10., 200.]); 3]);
+    data.apply(group(1_u64)).unwrap();
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([10., 2000.]); 3], "rewiring changes the included history");
 }
 
 #[test]
@@ -1017,16 +1063,19 @@ fn a_plot_kept_up_to_date_column_by_column_equals_one_drawn_whole() {
 }
 
 #[test]
-fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again() {
+fn a_plot_over_its_draw_budget_shows_whole_traces_stretched_until_they_draw_again() {
     let gpu = gpu();
     gpu.set_budget(Budget { draw_per_frame: Some(64), ..gpu.budget() });
     let rows = 4_u32;
     let data = Data::new("signals");
     data.apply(Table::new("Signal", Ids::count(rows))).expect("valid");
-    for t in 0..200_u32 {
-        let values: Vec<f64> = (0..rows).map(|row| 0.5 + 0.4 * (f64::from(t * (row + 2)) * 0.11).sin()).collect();
-        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", values)])).expect("frame");
-    }
+    let append = |frames: std::ops::Range<u32>| {
+        for t in frames {
+            let values: Vec<f64> = (0..rows).map(|row| 0.5 + 0.4 * (f64::from(t * (row + 2)) * 0.11).sin()).collect();
+            data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", values)])).expect("frame");
+        }
+    };
+    append(0..200);
     let axis = Axis { grid: false, hidden: true, ..Axis::default() };
     let scene = || {
         Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
@@ -1036,13 +1085,20 @@ fn a_plot_over_its_draw_budget_shows_its_traces_stretched_until_they_draw_again(
     let limits = |x: [f64; 2]| Camera::Plot { x, y: Some([0.0, 1.0]), follow: None };
     let drawn = |pixels: &[[u8; 4]]| pixels.iter().filter(|p| p[0] > 128).count();
     let mut view = View::new(&gpu, scene());
-    view.set_camera(limits([0.0, 199.0]));
+    view.set_camera(limits([0.0, 239.0]));
     view.set_sources([&data]).expect("a source");
-    // The first frame draws the newest columns, and the frames after it the rest.
+    // A first slate past the allowance shows once whole.
     let first = step(&gpu, &mut view).pixels();
     assert!(view.needs_render() && !view.complete(), "columns are still to draw");
     let whole = frame(&gpu, &mut view).pixels();
-    assert!(drawn(&first) > 0 && drawn(&first) * 2 < drawn(&whole), "{} of {}", drawn(&first), drawn(&whole));
+    assert!(drawn(&first) == 0 && drawn(&whole) > 0, "{} of {}", drawn(&first), drawn(&whole));
+    // Frames that land draw whole in the frame they land, past the allowance.
+    append(200..240);
+    let landed = step(&gpu, &mut view).pixels();
+    let mut fresh = View::new(&gpu, scene());
+    fresh.set_camera(*view.camera());
+    fresh.set_sources([&data]).expect("a source");
+    assert!(landed == frame(&gpu, &mut fresh).pixels(), "what lands draws whole at once");
     // At another range, the traces show at once, stretched from what was drawn, and every
     // column then draws again at the new range.
     view.set_camera(limits([40.0, 120.0]));
@@ -1276,7 +1332,7 @@ fn another_fields_color_colors_the_frames_each_pixel_column_draws() {
         [white, red]
     };
     assert_eq!(drawn([0.0, 512.0]), [true, false], "4 frames a column take their colors");
-    assert_eq!(drawn([0.0, 4096.0]), [false, true], "32 a column draw buckets, which take the missing color");
+    assert_eq!(drawn([0.0, 4096.0]), [true, false], "32 a column draw buckets, colored from their least to greatest");
 }
 
 #[test]
@@ -1744,20 +1800,24 @@ fn lines_wait_for_the_first_frame_of_the_field_they_trace() {
     let gpu = gpu();
     let data = Data::new("signals");
     data.apply(Patch::new().axis("time", "s").set(Table::new("Signal", Ids::count(1)))).expect("valid");
+    // The color reads the traced field too, and maps every value to coolwarm's red end.
+    let red = field("v").colormap(Colormap::named("coolwarm").expect("a catalog colormap")).domain(-1.0..=0.0);
     let scene = Scene::new(Plot::default())
         .theme(plain_theme())
-        .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)).width(4.0));
+        .draw(Lines::of("signals", "Signal").trace("v").color(red).width(4.0));
     let mut view = View::new(&gpu, scene);
     view.set_sources([&data]).expect("a source");
     frame(&gpu, &mut view);
     assert_eq!(common::errors(&mut view), Vec::new(), "a field not recorded yet is no error");
+    assert_eq!(view.failures().count(), 0, "nor for the color that reads it");
     for t in 0..3 {
         data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![f64::from(t)])])).expect("valid");
     }
     view.set_camera(Camera::Plot { x: [0.0, 2.0], y: Some([0.0, 2.0]), follow: None });
     let pixels = frame(&gpu, &mut view).pixels();
-    assert!(pixels.iter().any(|p| p[0] > 200 && p[1] < 60), "the trace draws once recorded");
+    assert!(pixels.iter().any(|p| p[0] > 150 && p[1] < 60), "the trace draws once recorded");
     assert_eq!(common::errors(&mut view), Vec::new());
+    assert_eq!(view.failures().count(), 0);
 }
 
 #[test]

@@ -156,10 +156,7 @@ impl Stroke {
     /// Otherwise the most its width and its bounds give where their forms say (see
     /// [`Expr::most`]), which may be infinite.
     pub(crate) fn widest(&self, theme: f32) -> f32 {
-        let Some(size) = &self.width else { return theme };
-        let most = |expr: &Expr| expr.most().map_or(f32::INFINITY, |px| px as f32);
-        let width = if size.units { f32::INFINITY } else { most(&size.expr) };
-        width.min(most(&size.most)).max(most(&size.least))
+        self.width.as_ref().map_or(theme, Size::widest)
     }
 
     /// Compiles the dash, flow, and width channels, and into `drawing` the CSS pixels each row's
@@ -894,7 +891,7 @@ fn compile_markers(
     let theme = if drawing.kind == MarkKind::Edges { wgsl::THEME_EDGE } else { wgsl::THEME_LINE };
     for (k, marker) in markers.iter().enumerate() {
         let marking = c.within(k, |c| {
-            if !matches!(marker.marker, Marker::Shape(_) | Marker::Icon { .. } | Marker::Symbol { .. }) {
+            if !marker.marker.along() {
                 return Err(Error::invalid("a stroke's marker is a shape, an icon, or a symbol").at("marker"));
             }
             let mut words = [0_u32; wgsl::STROKE_MARKER_WORDS as usize];

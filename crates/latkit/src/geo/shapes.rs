@@ -1,33 +1,29 @@
 //! Converts geometry into drawable shapes: polygon triangles with a label anchor, and earth paths.
 //!
 //! On the earth, longitudes are unwrapped across the antimeridian so no shape streaks across the
-//! map. On the globe, no piece spans more than [`EARTH_STEP`] degrees either, so shapes follow
-//! its curve: triangles are split along a grid of that pitch, and paths gain points. A flat map
-//! draws straight between a shape's own points, so its shapes keep them as they are.
+//! map, and no piece spans more than [`EARTH_STEP`] degrees, so shapes follow the globe's curve:
+//! triangles are split along a grid of that pitch, and paths gain points. Points are added
+//! linearly in longitude and latitude, so one shape draws under every earth projection.
 
 use std::collections::BinaryHeap;
 
 use super::earcut::earcut;
-use crate::Projection;
 use crate::data::Value;
 
 type Point = [f64; 2];
 
-/// Largest span in degrees, in longitude or latitude, of a triangle or path segment on the globe.
-/// A chord this long sags less than 1/2000 of the globe's radius.
+/// Largest span in degrees, in longitude or latitude, of a triangle or path segment on the earth.
+/// On the globe, a chord this long sags less than 1/2000 of its radius.
 pub(crate) const EARTH_STEP: f64 = 2.0;
 
-/// The shape of a line's geometry `value` on the earth under `projection`, as [`earth_parts`]
-/// shapes each of its parts. `None` if the value is its own shape.
-pub(crate) fn earth_path(value: &Value, projection: Projection) -> Option<Value> {
+/// The shape of a line's geometry `value` on the earth, as [`earth_parts`] shapes each of its
+/// parts. `None` if the value is its own shape.
+pub(crate) fn earth_path(value: &Value) -> Option<Value> {
     match value {
-        Value::Path(path) => {
-            earth_parts(std::slice::from_ref(path), projection).and_then(|mut parts| parts.pop()).map(Value::Path)
-        }
-        Value::Parts(parts) => earth_parts(parts, projection).map(Value::Parts),
+        Value::Path(path) => earth_parts(std::slice::from_ref(path)).and_then(|mut parts| parts.pop()).map(Value::Path),
+        Value::Parts(parts) => earth_parts(parts).map(Value::Parts),
         Value::Polygons(polygons) => {
-            let shaped: Vec<Option<Vec<Vec<Point>>>> =
-                polygons.iter().map(|rings| earth_parts(rings, projection)).collect();
+            let shaped: Vec<Option<Vec<Vec<Point>>>> = polygons.iter().map(|rings| earth_parts(rings)).collect();
             shaped.iter().any(Option::is_some).then(|| {
                 Value::Polygons(
                     shaped
@@ -45,14 +41,14 @@ pub(crate) fn earth_path(value: &Value, projection: Projection) -> Option<Value>
 /// Triangulates `polygons`, each an outer ring followed by holes, into a point list: the label
 /// anchor first, then three points per triangle. The anchor lies in the polygon with the largest
 /// outer ring. Returns an empty list when there are no triangles. On the `earth`, rings are
-/// unwrapped, and on the globe triangles are split along the [`EARTH_STEP`] grid. Every triangle
-/// coordinate is finite when stored as `f32`, so GPU draws need only fetch their own corner except
-/// at the globe's horizon.
-pub(crate) fn triangles(polygons: &[Vec<Vec<Point>>], earth: Option<Projection>) -> Vec<Point> {
+/// unwrapped and triangles are split along the [`EARTH_STEP`] grid. Every triangle coordinate is
+/// finite when stored as `f32`, so GPU draws need only fetch their own corner except at the
+/// globe's horizon.
+pub(crate) fn triangles(polygons: &[Vec<Vec<Point>>], earth: bool) -> Vec<Point> {
     let mut out = vec![[f64::NAN; 2]];
     let mut largest: Option<(f64, Vec<Vec<Point>>)> = None;
     for polygon in polygons {
-        let rings: Vec<Vec<Point>> = if earth.is_some() { unwrapped(polygon) } else { polygon.clone() };
+        let rings: Vec<Vec<Point>> = if earth { unwrapped(polygon) } else { polygon.clone() };
         let Some(outer) = rings.first().filter(|r| r.len() >= 3) else { continue };
         let area = ring_area(outer).abs();
         let mut points: Vec<Point> = Vec::with_capacity(rings.iter().map(Vec::len).sum());
@@ -72,7 +68,7 @@ pub(crate) fn triangles(polygons: &[Vec<Vec<Point>>], earth: Option<Projection>)
             if !corners.iter().flatten().all(|&v| (v as f32).is_finite()) {
                 continue;
             }
-            if earth == Some(Projection::Globe) { split(corners, &mut out) } else { out.extend(corners) }
+            if earth { split(corners, &mut out) } else { out.extend(corners) }
         }
         if out.len() > start && largest.as_ref().is_none_or(|(a, _)| area > *a) {
             largest = Some((area, rings));
@@ -87,36 +83,35 @@ pub(crate) fn triangles(polygons: &[Vec<Vec<Point>>], earth: Option<Projection>)
     out
 }
 
-/// Whether the segment from `a` to `b` of an earth path is shaped under `projection`: it crosses
-/// the antimeridian, or on the globe spans more than [`EARTH_STEP`] degrees.
-pub(crate) fn bends(a: Point, b: Point, projection: Projection) -> bool {
-    let [lon, lat] = [(b[0] - a[0]).abs(), (b[1] - a[1]).abs()];
-    match projection {
-        Projection::Mercator => lon > 180.0,
-        Projection::Globe => lon > EARTH_STEP || lat > EARTH_STEP,
-    }
+/// Whether the segment from `a` to `b` of an earth path is shaped: it spans more than
+/// [`EARTH_STEP`] degrees, as one across the antimeridian does.
+pub(crate) fn bends(a: Point, b: Point) -> bool {
+    (b[0] - a[0]).abs() > EARTH_STEP || (b[1] - a[1]).abs() > EARTH_STEP
 }
 
-/// Prepares `parts` for an earth path under `projection`: longitudes unwrapped across the
-/// antimeridian, and on the globe points added every [`EARTH_STEP`] degrees along longer segments.
-/// `None` if no segment needs either (see [`bends`]).
-pub(crate) fn earth_parts(parts: &[Vec<Point>], projection: Projection) -> Option<Vec<Vec<Point>>> {
-    let changes = parts.iter().any(|part| part.windows(2).any(|w| bends(w[0], w[1], projection)));
-    let shaped = |part: &Vec<Point>| match projection {
-        Projection::Mercator => unwrap(part),
-        Projection::Globe => densified(&unwrap(part)),
-    };
-    changes.then(|| parts.iter().map(shaped).collect())
+/// Prepares `parts` for an earth path: longitudes unwrapped across the antimeridian, and points
+/// added every [`EARTH_STEP`] degrees along longer segments. `None` if no segment needs either
+/// (see [`bends`]).
+pub(crate) fn earth_parts(parts: &[Vec<Point>]) -> Option<Vec<Vec<Point>>> {
+    let changes = parts.iter().any(|part| part.windows(2).any(|w| bends(w[0], w[1])));
+    changes.then(|| parts.iter().map(|part| densified(&unwrap(part))).collect())
 }
 
 /// Unwraps each ring of `polygon` so its longitudes are continuous, then shifts it by whole turns
-/// to start within 180 degrees of the outer ring's first point.
+/// to start within 180 degrees of the outer ring's first point. A ring whose longitudes travel a
+/// whole turn circles a pole, so it is closed along the pole its points lie nearer.
 fn unwrapped(polygon: &[Vec<Point>]) -> Vec<Vec<Point>> {
     let first = polygon.first().and_then(|r| r.first()).map_or(0.0, |p| p[0]);
     polygon
         .iter()
         .map(|ring| {
             let mut ring = unwrap(ring);
+            if let (Some(&a), Some(&b)) = (ring.first(), ring.last())
+                && (b[0] - a[0]).abs() > 180.0
+            {
+                let pole = if ring.iter().map(|p| p[1]).sum::<f64>() < 0.0 { -90.0 } else { 90.0 };
+                ring.extend([[b[0], pole], [a[0], pole]]);
+            }
             if let Some(start) = ring.first().map(|p| p[0]) {
                 let shift = 360.0 * turns(first - start);
                 if shift != 0.0 {
@@ -131,14 +126,18 @@ fn unwrapped(polygon: &[Vec<Point>]) -> Vec<Vec<Point>> {
 }
 
 /// Shifts each longitude of `line` by whole turns to within 180 degrees of the previous point's.
+/// Every longitude at a pole is one point, so a step along a pole, such as the edge that closes
+/// Antarctica from 180 to -180, keeps its longitudes as given.
 fn unwrap(line: &[Point]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::with_capacity(line.len());
-    for &p in line {
-        let mut p = p;
+    for (k, &p) in line.iter().enumerate() {
+        let mut q = p;
         if let Some(prev) = out.last() {
-            p[0] += 360.0 * turns(prev[0] - p[0]);
+            let a = line[k - 1];
+            let polar = a[1].abs() >= 90.0 && a[1] == p[1];
+            q[0] = if polar { prev[0] + (p[0] - a[0]) } else { p[0] + 360.0 * turns(prev[0] - p[0]) };
         }
-        out.push(p);
+        out.push(q);
     }
     out
 }
@@ -416,9 +415,9 @@ mod tests {
     #[test]
     fn triangles_never_publish_coordinates_that_overflow_the_gpu_representation() {
         let too_large = vec![vec![vec![[0.0, 0.0], [1e40, 0.0], [0.0, 1e40]]]];
-        assert_eq!(triangles(&too_large, None), Vec::<Point>::new());
+        assert_eq!(triangles(&too_large, false), Vec::<Point>::new());
         let mixed = vec![too_large[0].clone(), vec![square(0.0, 0.0, 10.0)]];
-        let points = triangles(&mixed, None);
+        let points = triangles(&mixed, false);
         assert_eq!(points.len(), 7);
         assert!(points.iter().flatten().all(|&v| (v as f32).is_finite()));
         assert!((covered(&points) - 100.0).abs() < 1e-9);
@@ -426,7 +425,7 @@ mod tests {
 
     #[test]
     fn a_square_triangulates_with_its_label_in_the_middle() {
-        let points = triangles(&[vec![square(0.0, 0.0, 10.0)]], None);
+        let points = triangles(&[vec![square(0.0, 0.0, 10.0)]], false);
         assert_eq!(points.len(), 1 + 6);
         assert!((covered(&points) - 100.0).abs() < 1e-9);
         let [x, y] = points[0];
@@ -440,7 +439,7 @@ mod tests {
         for start in 0..4 {
             let mut ring: Vec<Point> = (0..4).map(|k| corners[(start + k) % 4]).collect();
             ring.push(ring[0]);
-            let points = triangles(&[vec![ring]], Some(Projection::Globe));
+            let points = triangles(&[vec![ring]], true);
             assert!((covered(&points) - 180.0 * 80.0).abs() < 1e-6, "from corner {start}");
             assert!(points[1..].iter().all(|p| (0.0..=180.0).contains(&p[0])), "from corner {start}");
         }
@@ -449,17 +448,15 @@ mod tests {
     #[test]
     fn a_hole_moves_the_label_off_it() {
         let polygon = vec![square(0.0, 0.0, 10.0), square(3.0, 3.0, 4.0)];
-        let points = triangles(&[polygon], None);
+        let points = triangles(&[polygon], false);
         assert!((covered(&points) - 84.0).abs() < 1e-9);
         let [x, y] = points[0];
         assert!(!(3.0..=7.0).contains(&x) || !(3.0..=7.0).contains(&y), "{:?}", points[0]);
     }
 
     #[test]
-    fn globe_triangles_split_along_the_grid_without_losing_area_and_a_flat_map_keeps_them_whole() {
-        let flat = triangles(&[vec![square(0.5, 0.5, 9.0)]], Some(Projection::Mercator));
-        assert_eq!(flat.len(), 1 + 6, "a flat map draws the square's two triangles as they are");
-        let points = triangles(&[vec![square(0.5, 0.5, 9.0)]], Some(Projection::Globe));
+    fn earth_triangles_split_along_the_grid_without_losing_area() {
+        let points = triangles(&[vec![square(0.5, 0.5, 9.0)]], true);
         assert!((covered(&points) - 81.0).abs() < 1e-6, "{}", covered(&points));
         for t in points[1..].chunks(3) {
             for k in 0..2 {
@@ -475,42 +472,43 @@ mod tests {
     #[test]
     fn rings_across_the_antimeridian_stay_whole() {
         let ring = vec![[179.0, 0.0], [-179.0, 0.0], [-179.0, 1.0], [179.0, 1.0], [179.0, 0.0]];
-        for projection in [Projection::Mercator, Projection::Globe] {
-            let points = triangles(&[vec![ring.clone()]], Some(projection));
-            assert!((covered(&points) - 2.0).abs() < 1e-9, "{}", covered(&points));
-            assert!(points[1..].iter().all(|p| p[0] >= 179.0 && p[0] <= 181.0), "unwrapped east: {points:?}");
-        }
+        let points = triangles(&[vec![ring]], true);
+        assert!((covered(&points) - 2.0).abs() < 1e-9, "{}", covered(&points));
+        assert!(points[1..].iter().all(|p| p[0] >= 179.0 && p[0] <= 181.0), "unwrapped east: {points:?}");
+        // Antarctica as Natural Earth closes it, along the pole from 180 to -180, stays on the map.
+        let land = vec![[0.0, -70.0], [180.0, -70.0], [180.0, -90.0], [-180.0, -90.0], [-180.0, -70.0], [0.0, -70.0]];
+        let points = triangles(&[vec![land]], true);
+        assert!((covered(&points) - 360.0 * 20.0).abs() < 1e-6, "{}", covered(&points));
+        assert!(points[1..].iter().all(|p| (-180.0..=180.0).contains(&p[0])), "within one world");
+        // A ring circling a pole with no points on it is closed along that pole.
+        let cap: Vec<Point> = (0..=36).map(|k| [-180.0 + 10.0 * f64::from(k), 80.0]).collect();
+        let points = triangles(&[vec![cap]], true);
+        assert!((covered(&points) - 360.0 * 10.0).abs() < 1e-6, "{}", covered(&points));
     }
 
     #[test]
-    fn earth_parts_unwrap_and_on_the_globe_bend() {
-        let globe = Projection::Globe;
-        assert!(earth_parts(&[vec![[0.0, 0.0], [1.0, 1.0]]], globe).is_none(), "short segments need no bending");
+    fn earth_parts_unwrap_and_bend() {
+        assert!(earth_parts(&[vec![[0.0, 0.0], [1.0, 1.0]]]).is_none(), "short segments need no bending");
         let across = [vec![[170.0, 10.0], [-170.0, 10.0]]];
-        let parts = earth_parts(&across, globe).expect("a long segment bends");
+        let parts = earth_parts(&across).expect("a long segment bends");
         assert_eq!(parts[0].first(), Some(&[170.0, 10.0]));
         assert_eq!(parts[0].last(), Some(&[190.0, 10.0]));
         assert!(parts[0].windows(2).all(|w| (w[1][0] - w[0][0]).abs() <= EARTH_STEP + 1e-9));
-        // A flat map only unwraps: a long segment that stays on one side keeps its two points.
-        let flat = Projection::Mercator;
-        assert_eq!(earth_parts(&across, flat), Some(vec![vec![[170.0, 10.0], [190.0, 10.0]]]));
-        assert!(earth_parts(&[vec![[0.0, 0.0], [90.0, 40.0]]], flat).is_none(), "straight on a flat map");
     }
 
     #[test]
-    fn coordinates_that_are_not_degrees_are_drawn_as_given_on_the_globe() {
-        let globe = Projection::Globe;
+    fn coordinates_that_are_not_degrees_are_drawn_as_given_on_the_earth() {
         // A file in metres, read as degrees: a segment and a triangle millions of "degrees" long.
         let metres = vec![[0.0, 0.0], [10.0, 4.0e6], [20.0, f64::INFINITY], [30.0, f64::NAN], [40.0, 8.0e6]];
-        let parts = earth_parts(std::slice::from_ref(&metres), globe).expect("its segments bend");
+        let parts = earth_parts(std::slice::from_ref(&metres)).expect("its segments bend");
         assert_eq!(parts[0].len(), metres.len(), "no points along a segment that spans more than the earth");
         let ring = vec![[0.0, 0.0], [2.0e7, 0.0], [0.0, 1.0e7], [0.0, 0.0]];
-        assert_eq!(triangles(&[vec![ring]], Some(globe)).len(), 1 + 3, "its one triangle, whole");
+        assert_eq!(triangles(&[vec![ring]], true).len(), 1 + 3, "its one triangle, whole");
         // The longest valid segment and triangles are still shaped: pole to pole, and half the earth.
-        let poles = earth_parts(&[vec![[0.0, -90.0], [0.0, 90.0]]], globe).expect("it bends");
+        let poles = earth_parts(&[vec![[0.0, -90.0], [0.0, 90.0]]]).expect("it bends");
         assert_eq!(poles[0].len(), 91);
         let half = vec![[0.0, -90.0], [180.0, -90.0], [180.0, 90.0], [0.0, 90.0], [0.0, -90.0]];
-        let points = triangles(&[vec![half]], Some(globe));
+        let points = triangles(&[vec![half]], true);
         assert!((covered(&points) - 180.0 * 180.0).abs() < 1e-6, "{}", covered(&points));
         assert!(points.len() > 1 + 6, "split along the grid");
     }
@@ -524,8 +522,8 @@ mod tests {
         let label = vec![[odd - 1.0, odd - 1.0], [odd + 2.0, odd - 1.0], [odd + 2.0, odd], [odd - 1.0, odd]];
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let split = triangles(&[vec![split]], Some(Projection::Globe)).len();
-            done.send((split, triangles(&[vec![label]], None).len()))
+            let split = triangles(&[vec![split]], true).len();
+            done.send((split, triangles(&[vec![label]], false).len()))
         });
         let (split, label) = ended.recv_timeout(std::time::Duration::from_secs(1)).expect("both grids end");
         assert!(split > 0 && label > 0, "{split} {label}");

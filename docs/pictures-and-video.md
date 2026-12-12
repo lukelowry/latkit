@@ -1,9 +1,8 @@
 # Export images and video
 
 A [`Shot`](reference/api.md#shot) draws one or more views into an image of the requested
-size, even if the views have no canvas. Use `Shot.of(view)` to capture an existing canvas at
-its current size, as sharp as the screen shows it: at the canvas's pixels per CSS pixel, unless
-you give a `scale`.
+size, even if the views have no canvas. Use `Shot.of(view)` to capture a canvas at its current
+size and pixel ratio. Set `scale` to override the pixel ratio.
 
 ```ts
 const shot = new Shot([3840, 2160], { scale: 2, views: [view] }); // 1920 by 1080 CSS pixels
@@ -14,18 +13,24 @@ image.destroy();
 
 ## Video
 
-`shot.video({ fps, output })` writes an H.264 MP4 to a `WritableStream` using WebCodecs.
-Frame `n` uses video time `n / fps`. If nothing moves, the encoder repeats the preceding frame.
+`shot.video({ fps, output })` streams fragmented H.264 MP4 to a `WritableStream`. The browser
+needs a WebCodecs H.264 encoder. Use 1 to 240 fps. Width rounds down to a multiple of four
+and height to an even number.
+
 `record(step)` calls `step(time)` before each frame and finishes when it returns `false`.
+Frame `n` starts at `n / fps` seconds. Unchanged frames extend the previous sample without
+another draw or encode.
 
 ```ts
 const file = await (await showSaveFilePicker()).createWritable();
 const video = new Shot([1920, 1080], { views: [view] }).video({ fps: 60, output: file });
 await video.record((time) => {
+  if (time >= 10) return false;
   view.at = time;
-  return time < 10;
+  return true;
 });
 ```
 
-To draw frames one at a time, call `video.frame()` for each frame and `video.finish()` at the end,
-or `video.abort()` to stop.
+For manual control, await each `video.frame()` before starting the next. Await `video.finish()`
+to flush the encoder and close the stream, or `video.abort()` to cancel. For native export, see
+[Render a recording](cli.md#render-a-recording).

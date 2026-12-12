@@ -311,29 +311,37 @@ fn picking_a_trace_returns_its_sample() {
 }
 
 #[test]
-fn picking_a_line_of_x_and_y_returns_the_sample_drawn_there() {
+fn a_line_of_x_and_y_draws_once_both_land_and_its_hits_return_the_sample_drawn_there() {
     let gpu = gpu();
-    // A phasor's quarter turn, far from where its coordinates lie along the axis.
+    // A phasor's quarter turn, far from where its coordinates lie along the axis, then its real
+    // part against time running up the plot. Its imaginary part lands first.
     let data = Data::new("grid");
     data.apply(Table::new("Bus", Ids::count(1))).expect("valid");
-    for t in 0..=16 {
-        let angle = f64::from(t) * std::f64::consts::FRAC_PI_2 / 16.0;
-        let fields = [("vr", vec![0.8 * angle.cos()]), ("vi", vec![0.8 * angle.sin()])];
-        data.apply(Patch::new().append("Bus", [f64::from(t)], fields)).expect("frame");
-    }
-    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
-    let scene = Scene::new(Plot { x: axis.clone(), y: axis, ..Plot::default() })
-        .theme(plain_theme())
-        .draw(Lines::of("grid", "Bus").trace((field("vr"), field("vi"))).width(3.0));
-    let mut view = View::new(&gpu, scene);
-    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
-    view.set_sources([&data]).expect("a source");
-    frame(&gpu, &mut view);
-    // Seven tenths of the way from frame 7 to frame 8, on the chord the line draws between them.
     let point = |t: f64| {
         let angle = t * std::f64::consts::FRAC_PI_2 / 16.0;
         [0.8 * angle.cos(), 0.8 * angle.sin()]
     };
+    let land = |name: &str, side: usize| {
+        for t in 0..=16 {
+            let value = point(f64::from(t))[side];
+            data.apply(Patch::new().append("Bus", [f64::from(t)], [(name, vec![value])])).expect("frame");
+        }
+    };
+    land("vi", 1);
+    let axis = Axis { hidden: true, grid: false, ..Axis::default() };
+    let scene = |y: latkit::Expr| {
+        Scene::new(Plot { x: axis.clone(), y: axis.clone(), ..Plot::default() })
+            .theme(plain_theme())
+            .draw(Lines::of("grid", "Bus").trace((field("vr"), y)).width(3.0))
+    };
+    let mut view = View::new(&gpu, scene(field("vi")));
+    view.set_camera(Camera::Plot { x: [-1.0, 1.0], y: Some([-1.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    let pixels = frame(&gpu, &mut view).pixels();
+    assert!(pixels.iter().all(|p| *p == pixels[0]), "nothing draws before its x lands");
+    land("vr", 0);
+    frame(&gpu, &mut view);
+    // Seven tenths of the way from frame 7 to frame 8, on the chord the line draws between them.
     let [a, b] = [point(7.0), point(8.0)];
     let [x, y] = [0, 1].map(|k| a[k] + (b[k] - a[k]) * 0.7);
     let pending = view.pick(view.screen([x, y, 0.0]).expect("on the plot"), 4.0);
@@ -342,6 +350,26 @@ fn picking_a_line_of_x_and_y_returns_the_sample_drawn_there() {
     assert_eq!(sample.frame, 8, "the nearer frame: {sample:?}");
     assert!((sample.at - 7.7).abs() < 1e-3, "the coordinate at the hit: {sample:?}");
     assert!((sample.value - y).abs() < 1e-4 && sample.across.is_some_and(|v| (v - x).abs() < 1e-4), "{sample:?}");
+    // A hover there gives the same sample.
+    let pointer = view.screen([x, y, 0.0]).expect("on the plot");
+    view.input(
+        &Input::Move { pointer: 1, point: pointer, modifiers: Modifiers::default(), device: Device::Mouse },
+        common::now(),
+    );
+    for _ in 0..30 {
+        step(&gpu, &mut view);
+    }
+    let hovered = view.events().find_map(|e| match e {
+        Event::Hovered { hit: Some(hit), .. } => hit.sample,
+        _ => None,
+    });
+    assert!(hovered.is_some_and(|s| s.across.is_some_and(|v| (v - x).abs() < 1e-4)), "{hovered:?}");
+    view.set_scene(scene(latkit::coordinate() * 0.05));
+    frame(&gpu, &mut view);
+    let pending = view.pick(view.screen([x, 7.7 * 0.05, 0.0]).expect("on the plot"), 4.0);
+    let sample = answer(&gpu, &mut view, pending).first().and_then(|h| h.sample).expect("a sample");
+    assert!((sample.at - 7.7).abs() < 1e-3 && (sample.value - 0.385).abs() < 1e-4, "time up the plot: {sample:?}");
+    assert!(sample.across.is_some_and(|v| (v - x).abs() < 1e-4), "{sample:?}");
 }
 
 #[test]

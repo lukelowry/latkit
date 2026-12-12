@@ -6,6 +6,27 @@ import { test } from 'node:test';
 const directory = process.env.LATKIT_TEST_PACKAGE ?? path.resolve(import.meta.dirname, '..');
 const { Video, Shot } = await import(pathToFileURL(path.join(directory, 'dist/shot.js')).href);
 
+test('encoder preparation coalesces requests and retries a failed probe', async () => {
+  const previous = globalThis.VideoEncoder;
+  let probes = 0;
+  globalThis.VideoEncoder = class {
+    static async isConfigSupported() {
+      if (++probes === 1) throw new Error('unavailable');
+      return { supported: true };
+    }
+  };
+  try {
+    await Promise.all([Video.prepare(), Video.prepare()]);
+    assert.equal(probes, 1);
+    await Video.prepare();
+    await Video.prepare();
+    assert.equal(probes, 2);
+  } finally {
+    if (previous) globalThis.VideoEncoder = previous;
+    else delete globalThis.VideoEncoder;
+  }
+});
+
 /** A bindings task of `promise`. Cancelling it rejects the promise, as the bindings' tasks do. */
 function task(promise) {
   let cancel;
@@ -106,13 +127,24 @@ test('abort interrupts a pending finish and is idempotent', async () => {
   await assert.rejects(video.frame(), { code: 'cancelled', cause: 'stop' });
 });
 
-test('an abort while a frame draws rejects the frame, even one that finished first', async () => {
-  const { video, stream } = recording({}, { frame: () => Promise.resolve(new Uint8Array()) });
-  const frame = video.frame();
-  const aborted = video.abort('stop');
-  await assert.rejects(frame, { code: 'cancelled', cause: 'stop' });
-  await aborted;
-  assert.equal(stream.locked, false);
+test('abort rejects the frame during drawing or a pending output write', async () => {
+  for (const writing of [false, true]) {
+    const started = Promise.withResolvers();
+    const written = Promise.withResolvers();
+    const { video, stream } = recording({
+      write() {
+        started.resolve();
+        return written.promise;
+      },
+    });
+    const frame = video.frame();
+    if (writing) await started.promise;
+    const aborted = video.abort('stop');
+    written.resolve();
+    await assert.rejects(frame, { code: 'cancelled', cause: 'stop' });
+    await aborted;
+    assert.equal(stream.locked, false);
+  }
 });
 
 test('concurrent frames reject without disrupting the frame already drawing', async () => {

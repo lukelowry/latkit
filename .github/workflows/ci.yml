@@ -68,7 +68,7 @@ jobs:
             rust:
               - *shared
               - 'crates/**'
-              - 'npm/examples/gate/driver/**'
+              - 'npm/lab/gate/driver/**'
               - 'docs/reference/**'
               - 'docs/_static/theme.json'
               - 'npm/colormaps.json'
@@ -95,7 +95,7 @@ jobs:
             docs:
               - 'docs/**'
               - '.readthedocs.yaml'
-              - 'npm/test/consumer/quickstart.ts'
+              - 'npm/lab/src/gallery/**'
               - '.github/workflows/ci.yml'
             native:
               - 'crates/latkit/src/host/**'

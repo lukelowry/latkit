@@ -109,12 +109,11 @@ fn anchored(places: &Places, domain: &Domain) -> (Vec<[u32; 2]>, Vec<u32>) {
 }
 
 /// One table's rows in the square: anchors, extents (half sizes), the coarsest level each may be
-/// assigned (0, or `NEVER` to wait for the finest), and for an edge table each row's endpoint pair.
+/// assigned (0, or `NEVER` to wait for the finest).
 struct Anchored {
     anchors: Vec<[u32; 2]>,
     extents: Vec<u32>,
     floor: Vec<u8>,
-    pairs: Option<Vec<u64>>,
 }
 
 /// Computes the pyramid of each answered table, with the table's index in `leveling`.
@@ -134,27 +133,27 @@ pub(crate) fn answer(leveling: &Leveling) -> Vec<(u32, Pyramid)> {
                     if wired { 0 } else { NEVER }
                 })
                 .collect();
-            let pairs = (ends.len() == 2).then(|| pairs(&ends[0], &ends[1]));
-            Anchored { anchors, extents, floor, pairs }
+            Anchored { anchors, extents, floor }
         } else {
             let (anchors, extents) = anchored(&table.places, &leveling.domain);
-            Anchored { anchors, extents, floor: vec![0; n], pairs: None }
+            Anchored { anchors, extents, floor: vec![0; n] }
         };
         placed.push(anchoring);
     }
     let leveled = |i: usize| tables[i].leveled && placed[i].anchors.len() == tables[i].rows as usize;
-    let mut sorted: Vec<Vec<(u64, u32)>> = Vec::with_capacity(tables.len());
-    let mut ranked: Vec<Vec<u64>> = Vec::with_capacity(tables.len());
-    for (i, table) in tables.iter().enumerate() {
-        sorted.push(if leveled(i) { along(&placed[i].anchors) } else { Vec::new() });
-        ranked.push(ranks(&table.priority, table.rows as usize));
-    }
+    let sorted: Vec<Vec<(u64, u32)>> =
+        (0..tables.len()).map(|i| if leveled(i) { along(&placed[i].anchors) } else { Vec::new() }).collect();
+    let keyed: Vec<Vec<u32>> = tables.iter().map(|table| keys(&table.priority)).collect();
     let level_of = |i: usize, ceiling: &[u8]| -> Vec<u8> {
         if !leveled(i) {
             return vec![0; tables[i].rows as usize];
         }
         let a = &placed[i];
-        place(&sorted[i], &a.extents, &ranked[i], &a.floor, a.pairs.as_deref(), ceiling)
+        let ends = tables[i].ends.as_ref().and_then(|(_, ends)| match &ends[..] {
+            [from, to] => Some((from.as_slice(), to.as_slice())),
+            _ => None,
+        });
+        place(&sorted[i], &a.extents, &keyed[i], &a.floor, ends, ceiling)
     };
     // Level edges first: a vertex is assigned no finer than the coarsest edge ending at it.
     let mut levels: Vec<Option<Vec<u8>>> = vec![None; tables.len()];
@@ -183,10 +182,10 @@ pub(crate) fn answer(leveling: &Leveling) -> Vec<(u32, Pyramid)> {
             continue;
         }
         let (order, tiles) = if leveled(i) {
-            tiled(&sorted[i], &placed[i].anchors, &placed[i].extents, &ranked[i], &level)
+            tiled(&sorted[i], &placed[i].anchors, &placed[i].extents, &keyed[i], &level)
         } else {
             let mut order: Vec<u32> = (0..table.rows).collect();
-            crate::order::by_key(&mut order, |&r| ranked[i][r as usize]);
+            crate::order::by_key(&mut order, |&r| rank(&keyed[i], r));
             let whole = Tile { key: TileKey { z: 0, x: 0, y: 0 }, rows: 0..table.rows, reach: 1.0, cells: Vec::new() };
             (order, vec![whole])
         };
@@ -239,35 +238,34 @@ fn by_ends(ends: &[Vec<u32>], at: &[[u32; 2]], wraps: bool, n: usize) -> (Vec<[u
 /// For each row, the next row joining the same two vertices, so each pair forms one cycle. A row
 /// with no parallel rows maps to itself. Parallel rows share an anchor, so they are adjacent in
 /// curve order.
-fn mates(sorted: &[(u64, u32)], pairs: &[u64]) -> Vec<u32> {
-    let mut mates: Vec<u32> = (0..sorted.len() as u32).collect();
-    let mut i = 0;
-    while i < sorted.len() {
-        let mut j = i + 1;
-        while j < sorted.len() && sorted[j].0 == sorted[i].0 {
-            j += 1;
+fn mates(sorted: &[(u64, u32)], from: &[u32], to: &[u32]) -> Vec<u32> {
+    let pair = |row: u32| {
+        let (a, b) = (from[row as usize], to[row as usize]);
+        crate::order::pair(a.min(b), a.max(b))
+    };
+    // Only coincident anchors need endpoint keys. Allocate the links only once
+    // an actual parallel pair turns up.
+    let mut links = Vec::new();
+    let mut alike = Vec::new();
+    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
+        if group.len() < 2 {
+            continue;
         }
-        if j - i > 1 {
-            let mut alike: Vec<u32> = sorted[i..j].iter().map(|&(_, r)| r).collect();
-            crate::order::by_key(&mut alike, |&r| pairs[r as usize]);
-            let mut k = 0;
-            while k < alike.len() {
-                let pair = pairs[alike[k] as usize];
-                let end = k + alike[k..].partition_point(|&r| pairs[r as usize] == pair);
-                for g in k..end {
-                    mates[alike[g] as usize] = alike[if g + 1 < end { g + 1 } else { k }];
-                }
-                k = end;
+        alike.clear();
+        alike.extend(group.iter().map(|&(_, row)| (pair(row), row)));
+        alike.sort_unstable();
+        for same in alike.chunk_by(|a, b| a.0 == b.0).filter(|rows| rows.len() > 1) {
+            if links.is_empty() {
+                links.extend(0..sorted.len() as u32);
+            }
+            let mut previous = same[same.len() - 1].1;
+            for &(_, row) in same {
+                links[previous as usize] = row;
+                previous = row;
             }
         }
-        i = j;
     }
-    mates
-}
-
-/// Each row's endpoint pair as one key, independent of the edge's direction.
-fn pairs(from: &[u32], to: &[u32]) -> Vec<u64> {
-    from.iter().zip(to).map(|(&a, &b)| u64::from(a.min(b)) << 32 | u64::from(a.max(b))).collect()
+    links
 }
 
 /// A hash of `row`, for breaking ties evenly.
@@ -275,28 +273,71 @@ fn tie(row: u32) -> u32 {
     (u64::from(row).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32
 }
 
-/// The rank of each of `n` rows, higher first: its priority (missing or NaN lowest), then a hash
-/// of its row index, so equal priorities spread evenly.
-fn ranks(priority: &[f32], n: usize) -> Vec<u64> {
-    (0..n)
-        .map(|r| {
-            let p = priority.get(r).copied().filter(|p| !p.is_nan()).map_or(0, crate::order::number32);
-            crate::order::pair(p, tie(r as u32))
-        })
-        .collect()
+/// Each row's priority as a key that orders as the priority does, NaN lowest. Empty when all rows
+/// are equal.
+fn keys(priority: &[f32]) -> Vec<u32> {
+    priority.iter().map(|&p| if p.is_nan() { 0 } else { crate::order::number32(p) }).collect()
+}
+
+/// The rank of row `row`, higher first: its priority key in `keys` (missing lowest), then a hash
+/// of its index, so equal priorities spread evenly.
+fn rank(keys: &[u32], row: u32) -> u64 {
+    crate::order::pair(keys.get(row as usize).copied().unwrap_or(0), tie(row))
 }
 
 /// The rows sorted along the Morton curve, each with its curve key.
 fn along(anchors: &[[u32; 2]]) -> Vec<(u64, u32)> {
-    let mut sorted: Vec<(u64, u32)> = anchors.iter().enumerate().map(|(r, &a)| (morton(a), r as u32)).collect();
-    sorted.sort_unstable();
+    let mut sorted: Vec<(u64, u32)> = anchors.iter().zip(0..).map(|(&a, r)| (morton(a), r)).collect();
+    if sorted.len() < 4096 {
+        sorted.sort_unstable();
+    } else {
+        // Split large Morton runs by their high bits before sorting the small,
+        // contiguous buckets. Reuse the scratch space down the tree.
+        let mut scratch = vec![(0, 0); sorted.len()];
+        sort_curve(&mut sorted, &mut scratch, 56);
+    }
     sorted
 }
 
+fn sort_curve(rows: &mut [(u64, u32)], scratch: &mut [(u64, u32)], shift: u32) {
+    let digit = |key: u64| ((key >> shift) & 255) as usize;
+    let mut offsets = [0_usize; 256];
+    for &(key, _) in rows.iter() {
+        offsets[digit(key)] += 1;
+    }
+    if offsets[digit(rows[0].0)] == rows.len() {
+        if shift > 0 {
+            sort_curve(rows, scratch, shift - 8);
+        }
+        return;
+    }
+    let mut start = 0;
+    for count in &mut offsets {
+        start += std::mem::replace(count, start);
+    }
+    for &row in rows.iter() {
+        let offset = &mut offsets[digit(row.0)];
+        scratch[*offset] = row;
+        *offset += 1;
+    }
+    rows.copy_from_slice(scratch);
+    start = 0;
+    for end in offsets {
+        let group = &mut rows[start..end];
+        if group.len() > 256 && shift > 0 {
+            sort_curve(group, &mut scratch[start..end], shift - 8);
+        } else if group.len() > 1 && shift > 0 {
+            group.sort_unstable();
+        }
+        start = end;
+    }
+}
+
 /// The finest level whose tiles, grown by half a tile on each side, contain a row reaching `extent`
-/// from its anchor.
+/// from its anchor: the finest `z` where `extent` is at most `2^(31 - z)`.
 fn fit(extent: u32) -> u8 {
-    (0..=MAX_LEVEL).rev().find(|&z| u64::from(extent) <= 1_u64 << (31 - u32::from(z))).unwrap_or(0)
+    let bits = 32 - extent.saturating_sub(1).leading_zeros();
+    (31 - bits as i32).clamp(0, i32::from(MAX_LEVEL)) as u8
 }
 
 /// `x`'s bits spread to the even bit positions.
@@ -335,35 +376,37 @@ fn unpack(key: u64) -> TileKey {
 /// highest-ranked row left in it, so a row is assigned at the first level where it outranks every
 /// other row left in its cell. Rows with a nonzero `floor` are never chosen by rank. A row is never
 /// assigned finer than its size or `ceiling` allows. If no cell took it by then, it is forced in at
-/// that level. Rows `pairs` marks as parallel are assigned together. Rows left over go to the
+/// that level. Rows `ends` marks as parallel are assigned together. Rows left over go to the
 /// finest level.
 ///
 /// Rows are processed in runs along the curve. Each run is the rows left in one cell. While a run
 /// stays within one cell for several levels, those levels take its top rows in rank order in one
 /// pass, using a heap. Where a run spreads over several cells, each cell's rows continue as a run
 /// of their own. So a crowd in one cell for many levels costs its size once, not once per level.
+/// Each row's rank and limits are gathered once, in curve order, so each level reads them in order.
 fn place(
     sorted: &[(u64, u32)],
     extents: &[u32],
-    ranks: &[u64],
+    keys: &[u32],
     floor: &[u8],
-    pairs: Option<&[u64]>,
+    ends: Option<(&[u32], &[u32])>,
     ceiling: &[u8],
 ) -> Vec<u8> {
     let n = sorted.len();
-    let fits: Vec<u8> = (0..n)
-        .map(|r| {
+    let forcing = !extents.is_empty() || !ceiling.is_empty();
+    let mates = ends.map(|(from, to)| mates(sorted, from, to)).unwrap_or_default();
+    let mut level = vec![NEVER; n];
+    let mut work: Vec<Entry> = sorted
+        .iter()
+        .map(|&(key, row)| {
+            let r = row as usize;
             let own = extents.get(r).map_or(MAX_LEVEL, |&e| fit(e));
-            own.min(ceiling.get(r).copied().unwrap_or(MAX_LEVEL))
+            let fits = own.min(ceiling.get(r).copied().unwrap_or(MAX_LEVEL));
+            Entry { key, rank: rank(keys, row), row, fits, ranked: floor[r] == 0 }
         })
         .collect();
-    let forcing = !extents.is_empty() || !ceiling.is_empty();
-    let mates = pairs.map(|pairs| mates(sorted, pairs)).unwrap_or_default();
-    let mut level = vec![NEVER; n];
-    let mut work: Vec<(u64, u32)> = sorted.to_vec();
     let mut runs: Vec<(usize, usize, u8)> = vec![(0, n, 0)];
-    let mut scratch: Vec<(u64, u32)> = Vec::new();
-    let mut forced: Vec<u32> = Vec::new();
+    let mut scratch: Vec<(u64, u32, u8)> = Vec::new();
     // Assigns row `r` level `l`, along with the rows joining the same two vertices.
     let land = |r: u32, l: u8, level: &mut [u8]| {
         level[r as usize] = l;
@@ -377,7 +420,7 @@ fn place(
     };
     while let Some((a, mut b, mut z)) = runs.pop() {
         while a < b && z <= MAX_LEVEL {
-            let (first, last) = (work[a].0, work[b - 1].0);
+            let (first, last) = (work[a].key, work[b - 1].key);
             let common = if first == last { 64 } else { (first ^ last).leading_zeros() };
             // The finest level at which one cell holds the whole run.
             let single = i64::from(common / 2) - i64::from(GRID_BITS);
@@ -386,9 +429,17 @@ fn place(
                 let shift = 2 * (32 - u32::from(z) - GRID_BITS);
                 let mut i = a;
                 while i < b {
-                    let cell = work[i].0 >> shift;
-                    let j = i + work[i..b].partition_point(|&(m, _)| m >> shift <= cell);
-                    runs.push((i, j, z));
+                    let cell = work[i].key >> shift;
+                    let mut j = i + 1;
+                    while j < b && work[j].key >> shift == cell {
+                        j += 1;
+                    }
+                    if j == i + 1 {
+                        let row = work[i];
+                        level[row.row as usize] = if row.ranked { z } else { row.fits.max(z) };
+                    } else {
+                        runs.push((i, j, z));
+                    }
                     i = j;
                 }
                 b = a;
@@ -397,24 +448,17 @@ fn place(
             let deepest = single.min(i64::from(MAX_LEVEL)) as u8;
             // One row per level, in rank order: the top row for a single level, else a heap.
             if deepest == z {
-                let best = work[a..b]
-                    .iter()
-                    .filter(|&&(_, r)| floor[r as usize] == 0)
-                    .max_by_key(|&&(_, r)| ranks[r as usize])
-                    .map(|&(_, r)| r);
-                if let Some(r) = best {
-                    land(r, z, &mut level);
+                if let Some(e) = work[a..b].iter().filter(|e| e.ranked).max_by_key(|e| e.rank) {
+                    land(e.row, z, &mut level);
                 }
             } else {
                 scratch.clear();
-                scratch.extend(
-                    work[a..b].iter().map(|&(_, r)| (ranks[r as usize], r)).filter(|&(_, r)| floor[r as usize] == 0),
-                );
+                scratch.extend(work[a..b].iter().filter(|e| e.ranked).map(|e| (e.rank, e.row, e.fits)));
                 let mut heap = std::collections::BinaryHeap::from(std::mem::take(&mut scratch));
                 for l in z..=deepest {
                     // Skip rows too large for this level. The forcing step below assigns them.
-                    while let Some((_, r)) = heap.pop() {
-                        if level[r as usize] == NEVER && fits[r as usize] >= l {
+                    while let Some((_, r, fits)) = heap.pop() {
+                        if level[r as usize] == NEVER && fits >= l {
                             land(r, l, &mut level);
                             break;
                         }
@@ -424,18 +468,16 @@ fn place(
             }
             // Force rows that no finer level may take to the level their size or edges allow.
             if forcing {
-                forced.clear();
-                forced.extend(work[a..b].iter().map(|&(_, r)| r).filter(|&r| fits[r as usize] <= deepest));
-                for &r in &forced {
-                    if level[r as usize] == NEVER {
-                        level[r as usize] = fits[r as usize].max(z);
+                for e in work[a..b].iter().filter(|e| e.fits <= deepest) {
+                    if level[e.row as usize] == NEVER {
+                        level[e.row as usize] = e.fits.max(z);
                     }
                 }
             }
             // The remaining rows continue, in curve order, one level finer.
             let mut kept = a;
             for i in a..b {
-                if level[work[i].1 as usize] == NEVER {
+                if level[work[i].row as usize] == NEVER {
                     work[kept] = work[i];
                     kept += 1;
                 }
@@ -444,26 +486,37 @@ fn place(
             z = deepest + 1;
         }
         // Rows no level took, such as edges with an unset endpoint, go to the finest level.
-        for &(_, r) in &work[a..b] {
-            if level[r as usize] == NEVER {
-                level[r as usize] = MAX_LEVEL;
+        for e in &work[a..b] {
+            if level[e.row as usize] == NEVER {
+                level[e.row as usize] = MAX_LEVEL;
             }
         }
     }
     level
 }
 
+/// A row `place` has yet to assign: its curve key, its rank, its index, the finest level its size
+/// and edges allow, and whether a cell may take it by rank.
+#[derive(Clone, Copy)]
+struct Entry {
+    key: u64,
+    rank: u64,
+    row: u32,
+    fits: u8,
+    ranked: bool,
+}
+
 /// Orders rows by tile, coarsest level first, and returns the order with the tiles. Each tile's
 /// rows are in priority order, highest last. A large tile's rows are grouped by sub-cell, each
-/// sub-cell in priority order. `sorted` holds the rows along the curve.
+/// sub-cell in priority order. `sorted` holds the rows along the curve, with their curve keys.
 fn tiled(
     sorted: &[(u64, u32)],
     anchors: &[[u32; 2]],
     extents: &[u32],
-    ranks: &[u64],
+    keys: &[u32],
     level: &[u8],
 ) -> (Vec<u32>, Vec<Tile>) {
-    let n = anchors.len();
+    let n = sorted.len();
     // Bucket rows by level, in curve order within each, so each tile's rows are contiguous.
     let mut starts = vec![0_usize; usize::from(MAX_LEVEL) + 2];
     for &l in level {
@@ -472,32 +525,33 @@ fn tiled(
     for z in 0..=usize::from(MAX_LEVEL) {
         starts[z + 1] += starts[z];
     }
-    let mut by_level = vec![0_u32; n];
+    let mut by_level = vec![(0_u64, 0_u32); n];
     let mut next = starts.clone();
-    for &(_, r) in sorted {
+    for &(key, r) in sorted {
         let z = usize::from(level[r as usize]);
-        by_level[next[z]] = r;
+        by_level[next[z]] = (key, r);
         next[z] += 1;
     }
+    // Sort by priority only, without the tie hash. Equal rows keep their curve order.
+    let by_priority = |order: &mut Vec<u32>, from: usize| {
+        if !keys.is_empty() {
+            crate::order::by_key(&mut order[from..], |&r| u64::from(keys.get(r as usize).copied().unwrap_or(0)));
+        }
+    };
     let mut order = Vec::with_capacity(n);
     let mut tiles = Vec::new();
     for z in 0..=MAX_LEVEL {
         let rows = &by_level[starts[usize::from(z)]..starts[usize::from(z) + 1]];
+        // A tile's rows share the first 2z bits of their curve keys.
+        let tile_of_key = |key: u64| key.checked_shr(64 - 2 * u32::from(z)).unwrap_or(0);
         let mut i = 0;
         while i < rows.len() {
-            let key = tile_of(anchors[rows[i] as usize], z);
-            let mut j = i;
-            let mut reach = 0;
-            while j < rows.len() && tile_of(anchors[rows[j] as usize], z) == key {
-                reach = reach.max(extents.get(rows[j] as usize).copied().unwrap_or(0));
-                j += 1;
-            }
-            let start = order.len();
+            let (first, row) = rows[i];
+            let tile = tile_of_key(first);
+            let j = i + rows[i..].partition_point(|&(key, _)| tile_of_key(key) == tile);
             let members = &rows[i..j];
-            // Sort by priority only, without the tie hash. Equal rows keep their curve order.
-            let by_priority = |order: &mut Vec<u32>, from: usize| {
-                crate::order::by_key(&mut order[from..], |&r| ranks[r as usize] >> 32);
-            };
+            let reach = members.iter().map(|&(_, r)| extents.get(r as usize).copied().unwrap_or(0)).max().unwrap_or(0);
+            let start = order.len();
             let mut cells = Vec::new();
             if members.len() > SUB_ROWS {
                 // Along the curve, each sub-cell's rows are contiguous.
@@ -506,17 +560,18 @@ fn tiled(
                 let mut k = 0;
                 for cell in 0..=mask {
                     let from = order.len();
-                    while k < members.len() && (morton(anchors[members[k] as usize]) >> shift) & mask == cell {
-                        order.push(members[k]);
+                    while k < members.len() && (members[k].0 >> shift) & mask == cell {
+                        order.push(members[k].1);
                         k += 1;
                     }
                     by_priority(&mut order, from);
                     cells.push(order.len() as u32);
                 }
             } else {
-                order.extend_from_slice(members);
+                order.extend(members.iter().map(|&(_, r)| r));
                 by_priority(&mut order, start);
             }
+            let key = tile_of(anchors[row as usize], z);
             let reach = f64::from(reach) / 4_294_967_296.0;
             tiles.push(Tile { key, rows: start as u32..order.len() as u32, reach, cells });
             i = j;
@@ -604,6 +659,11 @@ impl Pyramid {
                 *slot = d as u32;
             }
         }
+        Pyramid::ranked(order, rank, tiles)
+    }
+
+    /// A pyramid of `order`, each row's place in it, and `tiles`.
+    fn ranked(order: Vec<u32>, rank: Vec<u32>, tiles: Vec<Tile>) -> Pyramid {
         let index = tiles.iter().enumerate().map(|(i, t)| (t.key, i as u32)).collect();
         let mut above = FxHashSet::default();
         for tile in &tiles {
@@ -703,58 +763,72 @@ impl Pyramid {
     }
 
     /// Decodes the pyramids a job answered, as [`encode`] wrote them, each with its table's index
-    /// among those asked. Stops at the first incomplete record.
+    /// among those asked. Stops at the first incomplete record. The worker ranked the rows, so
+    /// reading copies each array once and does no work per row.
     pub(crate) fn read(bytes: &[u8]) -> Vec<(u32, Pyramid)> {
-        let words = crate::wire::words(bytes);
-        let mut words = words.as_slice();
-        let mut take = |n: usize| -> Option<&[u32]> {
-            let (head, rest) = words.split_at_checked(n)?;
-            words = rest;
-            Some(head)
+        let mut rest = bytes;
+        // The next `n` words, copied out of the answer.
+        let mut take = |n: usize| -> Option<Vec<u32>> {
+            let (head, tail) = rest.split_at_checked(n.checked_mul(4)?)?;
+            rest = tail;
+            Some(bytemuck::pod_collect_to_vec(head))
         };
         let mut out = Vec::new();
-        'tables: while let Some(&[table, n]) = take(2) {
-            let n = n as usize;
-            let (Some(order), Some(&[count])) = (take(n).map(<[u32]>::to_vec), take(1)) else { break };
+        'tables: while let Some(&[table, n]) = take(2).as_deref() {
+            let (Some(order), Some(rank), Some(&[count])) = (take(n as usize), take(n as usize), take(1).as_deref())
+            else {
+                break;
+            };
             let mut tiles = Vec::with_capacity(count as usize);
             let mut start = 0;
             for _ in 0..count {
-                let Some(&[lo, hi, end, reach, cells]) = take(5) else { break 'tables };
+                let Some(&[lo, hi, end, reach, cells]) = take(5).as_deref() else { break 'tables };
                 let Some(cells) = take(cells as usize) else { break 'tables };
                 let key = unpack(u64::from(lo) | u64::from(hi) << 32);
                 let reach = f64::from(reach) / 4_294_967_296.0;
-                tiles.push(Tile { key, rows: start..end, reach, cells: cells.to_vec() });
+                tiles.push(Tile { key, rows: start..end, reach, cells });
                 start = end;
             }
-            out.push((table, Pyramid::new(order, tiles)));
+            out.push((table, Pyramid::ranked(order, rank, tiles)));
         }
         out
     }
 }
 
 /// Encodes `pyramids` as a job's answer, in little-endian `u32` words. Per pyramid: its table's
-/// index among those asked, its row count, its order, and its tile count. Then per tile: its
-/// packed key (two words), the end of its rows, its reach, its sub-cell count, and where each
-/// sub-cell's rows end.
+/// index among those asked, its row count, its order, each row's place in the order, and its tile
+/// count. Then per tile: its packed key (two words), the end of its rows, its reach, its sub-cell
+/// count, and where each sub-cell's rows end.
 pub(crate) fn encode(pyramids: &[(u32, Pyramid)]) -> Vec<u8> {
-    let mut words: Vec<u32> = Vec::new();
+    let words = |p: &Pyramid| 3 + 2 * p.order.len() + p.tiles.iter().map(|t| 5 + t.cells.len()).sum::<usize>();
+    let mut out: Vec<u8> = Vec::with_capacity(4 * pyramids.iter().map(|(_, p)| words(p)).sum::<usize>());
+    let mut put = |words: &[u32]| out.extend_from_slice(bytemuck::cast_slice(words));
     for (table, pyramid) in pyramids {
-        words.extend([*table, pyramid.rows()]);
-        words.extend_from_slice(&pyramid.order);
-        words.push(pyramid.tiles.len() as u32);
+        put(&[*table, pyramid.rows()]);
+        put(&pyramid.order);
+        put(&pyramid.rank);
+        put(&[pyramid.tiles.len() as u32]);
         for tile in &pyramid.tiles {
             let key = pack(tile.key);
             let reach = (tile.reach * 4_294_967_296.0).min(f64::from(u32::MAX)) as u32;
-            words.extend([key as u32, (key >> 32) as u32, tile.rows.end, reach, tile.cells.len() as u32]);
-            words.extend_from_slice(&tile.cells);
+            put(&[key as u32, (key >> 32) as u32, tile.rows.end, reach, tile.cells.len() as u32]);
+            put(&tile.cells);
         }
     }
-    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_buckets_preserve_curve_and_row_order() {
+        let points: Vec<_> = (0..8192_u32).map(|i| [i.wrapping_mul(37) % 11, i % 7]).collect();
+        let mut expected: Vec<_> = points.iter().zip(0..).map(|(&p, i)| (morton(p), i)).collect();
+        expected.sort_unstable();
+        assert_eq!(along(&points), expected);
+    }
 
     /// The anchor `u`, `v` across the square, in fixed point.
     fn at(u: f64, v: f64) -> [u32; 2] {
@@ -777,12 +851,12 @@ mod tests {
     fn crowded_rows_go_to_finer_levels_by_priority() {
         // Two rows in one cell: the higher goes to the root, the lower one level finer.
         let anchors = [at(0.3, 0.3), at(0.3, 0.3), at(0.8, 0.8)];
-        let level = place(&along(&anchors), &[], &ranks(&[1.0, 2.0, 0.0], 3), &[0, 0, 0], None, &[]);
+        let level = place(&along(&anchors), &[], &keys(&[1.0, 2.0, 0.0]), &[0, 0, 0], None, &[]);
         assert_eq!(level[1], 0, "the higher-priority row goes to the root");
         assert_eq!(level[2], 0, "a row alone in its cell goes to the root");
         assert_eq!(level[0], 1, "the lower-priority row goes one level finer");
         let alike = [at(0.3, 0.3); 4];
-        let level = place(&along(&alike), &[], &ranks(&[], 4), &[0; 4], None, &[]);
+        let level = place(&along(&alike), &[], &[], &[0; 4], None, &[]);
         let mut sorted = level.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, vec![0, 1, 2, 3], "one row per level, ties broken by a hash of the row");
@@ -794,9 +868,8 @@ mod tests {
         let anchors: Vec<[u32; 2]> =
             (0..n).map(|i| at(f64::from(i % 250) / 250.0, f64::from(i / 250) / 200.0)).collect();
         let sorted = along(&anchors);
-        let ranks = ranks(&[], n as usize);
-        let level = place(&sorted, &[], &ranks, &vec![0; n as usize], None, &[]);
-        let (order, tiles) = tiled(&sorted, &anchors, &[], &ranks, &level);
+        let level = place(&sorted, &[], &[], &vec![0; n as usize], None, &[]);
+        let (order, tiles) = tiled(&sorted, &anchors, &[], &[], &level);
         assert_eq!(order.len(), n as usize);
         for tile in &tiles {
             assert!(tile.rows.len() <= 1 << (2 * GRID_BITS), "a tile has at most as many rows as grid cells");
@@ -819,7 +892,7 @@ mod tests {
     fn large_rows_stay_coarse_and_edges_get_levels_by_their_own_priority() {
         let anchors = [at(0.1, 0.1), at(0.9, 0.9)];
         let extents = [1 << 30, 0];
-        let level = place(&along(&anchors), &extents, &ranks(&[0.0, 0.0], 2), &[0, 0], None, &[]);
+        let level = place(&along(&anchors), &extents, &keys(&[0.0, 0.0]), &[0, 0], None, &[]);
         assert!(level[0] <= 1, "a row reaching a quarter of the square stays coarse");
         // Two vertices crowd one cell. The edges between them are assigned by their own priority,
         // parallel ones together, and one with an unset endpoint only at the finest level.

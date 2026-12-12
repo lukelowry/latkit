@@ -296,9 +296,14 @@ test(
       [0, 1, 2],
       'small writes share the released capacity in arrival order',
     );
+    let closed = false;
+    const closing = writers[1].destroy().then(() => (closed = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false, 'an active store write still owns its files');
     blocking = false;
     for (const gate of holds.values()) gate.resolve();
-    const finished = await Promise.all(writers.slice(0, -1).map((writer) => writer.finish()));
+    await closing;
+    const finished = await Promise.all([writers[0], writers[2]].map((writer) => writer.finish()));
     assert.ok(finished.every((event) => event.final && event.seq === 1n));
   },
 );

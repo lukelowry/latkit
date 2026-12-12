@@ -290,8 +290,7 @@ impl View {
             }
         }
         // The playhead marks the coordinate shown, where the x axis is the axis coordinate.
-        if self.at.is_finite() && (x[0]..=x[1]).contains(&self.at) && !self.scene.traces_x() {
-            let at = across(self.at);
+        if let Some(at) = self.playhead_line() {
             sprites.push(line([at, top], [at, bottom], 1.5, theme.plot.playhead));
         }
         let under = grid.len() as u32;

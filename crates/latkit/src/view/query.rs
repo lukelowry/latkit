@@ -200,11 +200,13 @@ impl View {
                 .collect(),
             _ => (0..self.marks.len()).filter(|&i| self.marks[i].probed()).collect(),
         };
-        if marks.is_empty()
-            && let Ask::Locate { reply, .. } = ask
-        {
-            // No mark draws the row: nothing to ask the GPU.
-            reply.resolve(Ok(None));
+        if marks.is_empty() {
+            // No mark can answer: nothing to ask the GPU.
+            match ask {
+                Ask::Hits { reply, .. } => reply.resolve(Ok(Vec::new())),
+                Ask::Boxed { trigger, .. } => self.reselect(Vec::new(), Some(trigger)),
+                Ask::Locate { reply, .. } => reply.resolve(Ok(None)),
+            }
             return self.next_query();
         }
         let words = ask.words(&marks, self);
@@ -273,7 +275,7 @@ impl View {
         self.probe_pass(encoder, inner, ask.kind(), &marks, around, reads);
         let (at, count) = match &ask {
             Ask::Locate { .. } => (wgsl::PROBE_LOCATE_X, 4),
-            _ => (wgsl::PROBE_WORDS, words.max(1)),
+            _ => (wgsl::PROBE_WORDS, words),
         };
         let probe = self.resources.as_ref().expect("created before queries").probe();
         let readback = Readback::words(&inner.readbacks, device, encoder, probe, at, count, &self.waker);

@@ -72,21 +72,29 @@ impl Inverse {
     /// none. Counts the rows per target, prefix-sums the counts, then writes each row into its
     /// target's range.
     pub(crate) fn new(targets: &[u32]) -> Inverse {
-        let wired = || targets.iter().filter(|&&t| t != UNWIRED);
-        let count = wired().max().map_or(0, |&t| t as usize + 1);
+        let mut count = 0;
+        for &t in targets {
+            if t != UNWIRED {
+                count = count.max(t as usize + 1);
+            }
+        }
         let mut starts = vec![0_u32; count + 1];
-        for &t in wired() {
-            starts[t as usize + 1] += 1;
+        for &t in targets {
+            if t != UNWIRED {
+                starts[t as usize + 1] += 1;
+            }
         }
-        for t in 0..count {
-            starts[t + 1] += starts[t];
+        // Each cursor becomes its range's end as rows are inserted.
+        let mut size = 0;
+        for cursor in &mut starts[1..] {
+            size += std::mem::replace(cursor, size);
         }
-        let mut next = starts.clone();
-        let mut rows = vec![0_u32; starts[count] as usize];
+        let mut rows = vec![0_u32; size as usize];
         for (row, &t) in targets.iter().enumerate() {
             if t != UNWIRED {
-                rows[next[t as usize] as usize] = row as u32;
-                next[t as usize] += 1;
+                let cursor = &mut starts[t as usize + 1];
+                rows[*cursor as usize] = row as u32;
+                *cursor += 1;
             }
         }
         Inverse { starts, rows }

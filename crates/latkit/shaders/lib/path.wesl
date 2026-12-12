@@ -16,7 +16,6 @@ import package::lib::types::{
     NONE, VISIBLE, PLACED, DASH, ENDS_COLOR, GEODESIC, MARK_EDGES, PATH_ENDS, PATH_BENDS, PATH_TRACE,
     PATH_GEOMETRY, PATH_POLES, EDGE_WIDTH, LINE_WIDTH, GEODESIC_STEP, OWN_HEIGHT, TRIANGLES, MAX_PIECES,
     MISSING, MISSING_COLOR, FAMILY_LANES, CONVERGE_SQUEEZE, CONVERGE_FAN, SQUEEZE_FILL, PROJECTION_PLANAR,
-    PROJECTION_DYNAMIC,
 };
 import package::lib::bind::{frame, eye, mark, focused};
 import package::lib::state::{row_at, edge_at, line_at, end_vertex, same_vertex, size_range, Vertex, Edge};
@@ -292,10 +291,7 @@ fn end_segments(row: u32) -> u32 {
         let middle = geometry_count(row);
         if middle > 0u { return middle + 1u + fan; }
     }
-    if PROJECTION == PROJECTION_PLANAR { return 1u + fan; }
-    if PROJECTION == PROJECTION_DYNAMIC {
-        if !geographic() { return 1u + fan; }
-    }
+    if !geographic() { return 1u + fan; }
     if (mark.flags & GEODESIC) == 0u { return 1u + fan; }
     let e = edge_at(row_at(row));
     let a = end_vertex(0u, e.a);

@@ -11,7 +11,7 @@ use latkit::Tiles;
 use latkit::host::{Host, Raster, Request, TextRun};
 use latkit::{
     Areas, Axis, Camera, Color, Data, Earth, Ids, Lines, Patch, Pending, Plot, Projection, Query, Reading, Scene,
-    Source, Table, Vertices, View,
+    Source, Table, Vertices, View, field,
 };
 
 const C: u32 = SIZE / 2;
@@ -395,19 +395,29 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
 }
 
 #[test]
-fn tiles_arrive_shaped_by_the_jobs_that_decode_them() {
+fn tiles_decode_once_per_table_and_only_once_the_camera_is_placed() {
     let gpu = gpu();
     let served = Arc::new(Served { dense: true, ..Served::default() });
     gpu.set_host(Serving(served.clone()));
     let earth = Earth { grid: latkit::Grid::Off, ..Earth::default() };
-    let scene = Scene::new(earth).draw(Areas::of("base", "water")).theme(plain_theme());
+    let place = Data::new("place");
+    let point = Table::new("P", Ids::count(1)).field("x", vec![10.0]).field("y", vec![10.0]);
+    place.apply(Patch::new().replace(point)).expect("valid");
+    let marks = |scene: Scene| {
+        scene.draw(Areas::of("base", "water")).draw(Vertices::of("place", "P").position(field("x"), field("y")))
+    };
+    let scene = marks(Scene::new(earth.clone())).theme(plain_theme());
+    // A view with no camera fits its marks, and fetches no tiles before. Tiles count toward no fit,
+    // so only tiles near the point it frames are fetched, never the whole earth.
     let mut view = View::new(&gpu, scene);
-    let camera = |zoom| Camera::Map { center: [10.0, 10.0], zoom, pitch: 0.0, bearing: 0.0 };
-    view.set_camera(camera(2.0));
-    view.set_sources([&Tiles::new("base", "tiles/{z}/{x}/{y}.pbf")]).expect("a source");
+    let tiles = Tiles::new("base", "tiles/{z}/{x}/{y}.pbf");
+    view.set_sources([Source::from(&tiles), Source::from(&place)]).expect("sources");
     frame(&gpu, &mut view);
+    let fetched = served.fetched.lock().expect("unpoisoned").clone();
+    assert!(!fetched.is_empty() && !fetched.iter().any(|url| url.starts_with("tiles/0/")), "{fetched:?}");
     // As the camera zooms in and out, tiles come and go. A job decodes each tile and shapes its
     // rows, and no frame shapes them again, even when it draws rows an earlier frame loaded.
+    let camera = |zoom| Camera::Map { center: [10.0, 10.0], zoom, pitch: 0.0, bearing: 0.0 };
     let fetches = || served.fetched.lock().expect("unpoisoned").len() as u64;
     let (jobs, asked) = (gpu.work().jobs, fetches());
     for zoom in [6.0, 0.0] {
@@ -416,6 +426,24 @@ fn tiles_arrive_shaped_by_the_jobs_that_decode_them() {
     }
     assert!(fetches() > asked, "tiles were fetched");
     assert_eq!(gpu.work().jobs - jobs, fetches() - asked, "one job per tile");
+    // The globe draws the same shapes, so it decodes only the tiles it fetches, and the water rows
+    // stay where they were: nothing fades in again.
+    let ids = |view: &View| -> Vec<latkit::Id> {
+        let water = Query::of("water").ids_alone();
+        view.snapshot("base").and_then(|d| d.query(&water).ok()).expect("the tiles' dataset").table.ids().collect()
+    };
+    let (before, jobs, asked) = (ids(&view), gpu.work().jobs, fetches());
+    let globe = marks(Scene::new(Earth { projection: Projection::Globe, ..earth })).theme(plain_theme());
+    view.set_scene(globe.clone());
+    frame(&gpu, &mut view);
+    assert_eq!(gpu.work().jobs - jobs, fetches() - asked, "the globe decodes only the tiles it fetched");
+    assert!(ids(&view).starts_with(&before), "the water rows stay where they were");
+    // Another table of the tiles decodes alone, from the bytes held, and the water rows stay.
+    let (before, jobs, asked) = (ids(&view), gpu.work().jobs, fetches());
+    view.set_scene(globe.draw(Lines::of("base", "water:lines")));
+    frame(&gpu, &mut view);
+    assert!(fetches() == asked && gpu.work().jobs > jobs, "decoded without fetching again");
+    assert_eq!(ids(&view), before, "the water rows stay as they were");
     assert_eq!(errors(&mut view), Vec::new());
 }
 
@@ -499,7 +527,8 @@ fn tiled_parametric_lines_stay_visible_at_a_coarse_budget() {
         let point = view.screen([0.0, 0.8, 0.0]).unwrap();
         let pick = view.pick(point, 5.0);
         let hits = common::answer(&gpu, &mut view, pick);
-        assert!(hits.iter().any(|hit| hit.sample.is_some()), "the visible arc can be picked");
+        let across = hits.iter().find_map(|hit| hit.sample?.across);
+        assert!(across.is_some_and(|x| x.abs() < 0.05), "the arc is picked where it draws: {across:?}");
         if reference.is_some() {
             let before = files.asked.lock().unwrap().len();
             let mut peer = View::new(&gpu, scene.clone());

@@ -10,10 +10,12 @@
 //! fit. Input: each kind of mark's probe program, which answers hover, picks, box selection, and
 //! row location.
 //!
-//! The GPU compiles them through its queue, most urgent first ([`crate::gpu::pipelines`]). The view
-//! draws once its draw pipelines are ready, and does without every other stage until its pipelines
-//! are: frames show no text, no easing, no glow, and no height order, and fits, probes, and
-//! queries wait.
+//! The GPU compiles them through its queue, most urgent first ([`crate::gpu::pipelines`]): first
+//! what every frame draws before its marks, the backdrop and the guides, then the marks. The view
+//! draws once the frame's own pipelines are ready, and each mark joins its frames, whole, once its
+//! own are. A mark that joined holds back new frames while a pipeline it now needs compiles. The
+//! view does without every other stage until its pipelines are: frames show no text, no easing, no
+//! glow, and no height order, and fits, probes, and queries wait.
 //! A fit's passes are as urgent as drawing only while a fit will measure rows. Draw
 //! recording never creates a missing pipeline, although a queued WebGL compile can still block
 //! the browser thread. A view is complete once the stages
@@ -32,7 +34,7 @@ use crate::gpu::atlas::FIELDS;
 use crate::gpu::pipelines::{Asked, Options, Projection, Urgency, Variant};
 use crate::gpu::shaders::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
 use crate::scene::mark::{MarkKind, Primitive};
-use crate::{Action, Mark, Scene, Space};
+use crate::{Action, Mark, Marker, Scene, Space};
 
 /// Writes the word of each drawn row of a paged mark from its runs.
 pub(super) const EXPAND_RUNS: Variant = Variant::raster(Shader::Lists, "expand_runs");
@@ -102,7 +104,11 @@ impl MarkVariants {
                 Mark::Vertices(vertices) => vertices.marker.code(),
                 _ => 0,
             },
-            along: std::array::from_fn(|k| mark.stroke_markers().get(k).map_or(NONE, |marker| marker.marker.code())),
+            // A marker a stroke refuses, which fails as the mark compiles, has no pipeline to ask for.
+            along: std::array::from_fn(|k| {
+                let marker = mark.stroke_markers().get(k).map(|marker| &marker.marker);
+                marker.filter(|marker| marker.along()).map_or(NONE, Marker::code)
+            }),
             options: Options::MEET.when(mark.meets())
                 | Options::TURNED.when(mark.turns())
                 | Options::PLACED.when(mark.places_labels())
@@ -244,7 +250,8 @@ impl MarkVariants {
 /// frames do without a stage until its pipelines land.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Stage {
-    /// The marks. Until these land, the view draws nothing new.
+    /// The backdrop, the guides, and the marks. Until the frame's own land, the view draws nothing
+    /// new, and each mark joins once its own do.
     Draw,
     /// Labels, titles, legends, and the overlay.
     Text,
@@ -296,29 +303,64 @@ impl StageSet {
     }
 }
 
-/// Each stage's pipelines, for frames of one scene into one target.
+/// Each stage's pipelines, for frames of one scene into one target. Of the draw pipelines, apart,
+/// the frame's own and each mark's.
 #[derive(Default)]
-struct Stages([Vec<Asked>; Stage::ALL.len()]);
+struct Stages {
+    by_stage: [Vec<Asked>; Stage::ALL.len()],
+    /// What every frame draws before its marks: the backdrop, and the guides with the distance
+    /// fields their text is set in. These compile first.
+    frame: Vec<Asked>,
+    /// Each mark's own draw pipelines, by its place in the scene.
+    marks: Vec<Vec<Asked>>,
+}
 
 impl Stages {
     fn of(&self, stage: Stage) -> &[Asked] {
-        &self.0[stage as usize]
+        &self.by_stage[stage as usize]
     }
 
     fn add(&mut self, stage: Stage, need: Asked) {
-        self.0[stage as usize].push(need);
+        self.by_stage[stage as usize].push(need);
     }
 
     fn add_all(&mut self, stage: Stage, needs: impl IntoIterator<Item = Asked>) {
-        self.0[stage as usize].extend(needs);
+        self.by_stage[stage as usize].extend(needs);
     }
 
-    /// Keeps each stage's first request for a pipeline. Several marks can need the same one.
+    /// Adds `needs` to what every frame draws before its marks.
+    fn frame(&mut self, needs: impl IntoIterator<Item = Asked>) {
+        let at = self.frame.len();
+        self.frame.extend(needs);
+        self.by_stage[Stage::Draw as usize].extend_from_slice(&self.frame[at..]);
+    }
+
+    /// Adds `own`, the next mark's own draw pipelines.
+    fn mark(&mut self, own: Vec<Asked>) {
+        self.by_stage[Stage::Draw as usize].extend_from_slice(&own);
+        self.marks.push(own);
+    }
+
+    /// Keeps each list's first request for a pipeline. Several marks can need the same one.
     fn dedupe(&mut self) {
-        for needs in &mut self.0 {
+        let lists = self.by_stage.iter_mut().chain([&mut self.frame]).chain(&mut self.marks);
+        for needs in lists {
             let mut seen = rustc_hash::FxHashSet::default();
             needs.retain(|need| seen.insert(need.clone()));
         }
+    }
+}
+
+/// The draw pipelines a view's frames need that depend on its data: the frame's, and each mark's.
+pub(super) struct DrawWork {
+    pub(super) frame: Vec<Asked>,
+    pub(super) marks: Vec<Vec<Asked>>,
+}
+
+impl DrawWork {
+    /// Every pipeline it lists.
+    pub(super) fn all(&self) -> Vec<Asked> {
+        self.frame.iter().chain(self.marks.iter().flatten()).cloned().collect()
     }
 }
 
@@ -353,7 +395,8 @@ impl Asking {
 
 impl View {
     /// Requests the pipelines the scene's frames into `target` use, with or without `input`, each
-    /// stage at its urgency, on the first call for that pair. Layers are requested once depth varies,
+    /// stage at its urgency, on the first call for that pair: what every frame draws before its
+    /// marks first. Layers are requested once depth varies,
     /// and a fit's passes as urgently as drawing while a fit will measure rows. Every call also
     /// requests each mark's channel pipeline, whose variant depends on what the
     /// channels read, known once the data is. Each finished compile wakes the view. Returns the
@@ -373,6 +416,7 @@ impl View {
         } else {
             let after_draw = cfg!(target_arch = "wasm32") && input && self.scene.marks.iter().any(Mark::flows);
             let asking = Asking { target, input, stages: stages(&self.scene, target.0, target.1), after_draw };
+            inner.pipelines.queue(&asking.stages.frame, Urgency::Frame, &self.compile_waker);
             inner.pipelines.queue(asking.stages.of(Stage::Draw), Urgency::Draw, &self.compile_waker);
             if !asking.after_draw {
                 asking.queue_following(inner, &self.compile_waker);
@@ -413,36 +457,40 @@ impl View {
         }
     }
 
-    /// Draw dependencies known after refreshing the data and planning its resident rows.
-    pub(super) fn draw_work(&self) -> Vec<Asked> {
-        let mut needs = channels(self.marks.iter());
-        // A trace whose rows change color on their own draws a slate of rows (see
-        // `view/slate.rs`): three passes into textures of its own, and one that shows them.
-        for shown in self.marks.iter().filter(|shown| self.rowed(shown)) {
-            let variants = MarkVariants::shown(shown, &self.scene);
-            needs.extend(
-                [Draw::Top, Draw::Cover, Draw::Second]
-                    .map(|draw| Asked::Shader(variants.draw(draw, super::slate::ROWS, 1))),
-            );
-            needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::slate::ROWS, 1)));
-            for asking in &self.asked {
-                needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
-            }
-        }
-        needs.dedup();
+    /// Draw dependencies known after refreshing the data and planning its resident rows: the
+    /// frame's, then each mark's own.
+    pub(super) fn draw_work(&self) -> DrawWork {
+        let mut frame = Vec::new();
         // A view that draws a table in pages waits for the pass that lists its rows. A former paged
         // drawing can remain visible until its replacement is published.
         if self.planning.plans().values().any(|p| p.draw != crate::derive::tiled::Draw::Whole)
             || self.marks.iter().any(|m| m.drawing().is_some())
         {
-            needs.push(Asked::Shader(EXPAND_RUNS));
+            frame.push(Asked::Shader(EXPAND_RUNS));
         }
         // The first frame has no elapsed travel. Later frames may change the flow
         // during layout and must be able to write the distance under the previous flow.
         if self.effect_time.is_finite() && self.marks.iter().any(|m| m.mark.flows()) {
-            needs.push(Asked::Shader(TRAVEL));
+            frame.push(Asked::Shader(TRAVEL));
         }
-        needs
+        let marks = self.marks.iter().map(|shown| {
+            let mut needs = channels(std::iter::once(shown));
+            // A trace whose rows change color on their own draws a slate of rows (see
+            // `view/slate.rs`): three passes into textures of its own, and one that shows them.
+            if self.rowed(shown) {
+                let variants = MarkVariants::shown(shown, &self.scene);
+                needs.extend(
+                    [Draw::Top, Draw::Cover, Draw::Second]
+                        .map(|draw| Asked::Shader(variants.draw(draw, super::slate::ROWS, 1))),
+                );
+                needs.push(Asked::Shader(Variant::draw(Shader::Wipe, super::slate::ROWS, 1)));
+                for asking in &self.asked {
+                    needs.push(Asked::Shader(Variant::draw(Shader::Rows, asking.target.0, asking.target.1)));
+                }
+            }
+            needs
+        });
+        DrawWork { frame, marks: marks.collect() }
     }
 
     /// The multisample count of its frames at `pixel_ratio` (see [`samples`]).
@@ -476,15 +524,24 @@ impl View {
     }
 
     /// The stages of request `at` whose pipelines have not all landed, and of those, the ones it
-    /// asked for. Layers it has not asked for never land. Draw includes each mark's channels.
-    pub(super) fn unready(&self, inner: &Inner, at: usize, needs: &[Asked]) -> (StageSet, StageSet) {
+    /// asked for, then whether each mark's own draw pipelines and `work`'s for it have landed.
+    /// Layers it has not asked for never land. Draw is the frame's own and `work`'s for it, and
+    /// those of each mark that joined the view's frames.
+    pub(super) fn unready(&self, inner: &Inner, at: usize, work: &DrawWork) -> (StageSet, StageSet, Vec<bool>) {
         let asking = &self.asked[at];
         let deep = self.deep();
         let measure = self.measures();
+        let own = asking.stages.marks.iter().zip(&work.marks);
+        let ready: Vec<bool> =
+            own.map(|(own, needs)| inner.pipelines.ready(own) && inner.pipelines.ready(needs)).collect();
+        let joined = self.marks.iter().zip(&ready).all(|(shown, &ready)| ready || !shown.joined);
         let (mut unready, mut asked) = (StageSet::default(), StageSet::default());
         for stage in Stage::ALL {
-            let landed = inner.pipelines.ready(asking.stages.of(stage));
-            let landed = landed && (stage != Stage::Draw || inner.pipelines.ready(needs));
+            let landed = if stage == Stage::Draw {
+                joined && inner.pipelines.ready(&asking.stages.frame) && inner.pipelines.ready(&work.frame)
+            } else {
+                inner.pipelines.ready(asking.stages.of(stage))
+            };
             if !landed && (stage != Stage::Input || asking.input) {
                 unready = unready.with(stage);
                 if asking.asks(stage, deep, measure) {
@@ -492,7 +549,7 @@ impl View {
                 }
             }
         }
-        (unready, asked)
+        (unready, asked, ready)
     }
 
     /// Whether frames draw in layers: depth varies, so opaque pixels draw first. The opaque draws
@@ -551,7 +608,7 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
     let any = |test: &dyn Fn(&Mark) -> bool| scene.marks.iter().any(test);
     let draw = |shader| Asked::Shader(Variant::draw(shader, format, samples).projection(Projection::of(&scene.space)));
     let mut stages = Stages::default();
-    stages.add(Stage::Draw, draw(Shader::Backdrop));
+    stages.frame([draw(Shader::Backdrop)]);
     if samples > 1 {
         stages.add(
             Stage::Input,
@@ -565,51 +622,45 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
     }
     if !scene.marks.is_empty() {
         // Frames start from the still once its pipeline lands, after the marks' own. Under it, the
-        // globe draws its depth again.
+        // globe draws its depth again. Every earth scene asks for that pass, so switching to the
+        // globe compiles nothing.
         stages.add(Stage::Changes, draw(Shader::Still));
-        if Projection::of(&scene.space) == Projection::Globe {
-            let depth = Variant::draw(Shader::Backdrop, format, samples).mode(Draw::Depth);
-            stages.add(Stage::Changes, Asked::Shader(depth.projection(Projection::Globe)));
+        if matches!(scene.space, Space::Earth(_)) {
+            stages.add(
+                Stage::Changes,
+                Asked::Shader(
+                    Variant::draw(Shader::Backdrop, format, samples).mode(Draw::Depth).projection(Projection::Dynamic),
+                ),
+            );
         }
-        stages.add(Stage::Draw, Asked::Shader(PAGES));
         // A table too large for the view's share draws in pages from the frame that plans it, which
         // is too late to ask for the pass that lists its drawn rows. So it compiles behind the first
         // frame's pipelines, which no table waits for, and is there by the time data pages.
         stages.add(Stage::Changes, Asked::Shader(EXPAND_RUNS));
-        if any(&|mark| matches!(mark, Mark::Edges(_))) {
-            stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::State, "ends")));
-        }
         stages.add(Stage::Fit, Asked::Shader(Variant::raster(Shader::Words, "fill")));
         stages.add(Stage::Fit, Asked::Shader(Variant::raster(Shader::Words, "maximum")));
     }
     let controls = scene.controls;
     // The overlay draws a plot's grid lines and axes, the title, the legends, and the selection box
-    // and connection line that gestures draw. Its lines and fills draw with the marks, so a plot
-    // never shows its traces without its axes. Its text draws once the text stage can.
+    // and connection line that gestures draw. The guides draw whole, text and all, before the marks
+    // join, so a plot never shows its traces without its axes.
     let legends = any(&|m| m.style().legend.is_some() && m.style().color.is_some());
     let written = matches!(scene.space, Space::Plot(_)) || scene.title.is_some() || legends;
     let draws = [Action::Box, Action::ZoomBox, Action::Connect].into_iter().any(|a| controls.gestures.any(a));
     if written || draws {
-        stages.add(Stage::Draw, draw(Shader::Overlay));
+        stages.frame([draw(Shader::Overlay)]);
     }
     // The distance fields of text a frame sets are built before the frame draws.
     let labeled = any(&|m| m.style().label.is_some());
+    if written {
+        stages.frame(FIELDS.map(Asked::Shader));
+    }
     if written || labeled {
         stages.add_all(Stage::Text, FIELDS.map(Asked::Shader));
     }
     // Comets travel, and frames where only they move start from the still.
     if any(&Mark::flows) {
         stages.add(Stage::Changes, Asked::Shader(CARRY));
-    }
-    if any(&|m| listed(m, scene)) {
-        stages.add_all(Stage::Draw, SCAN.map(Asked::Shader));
-        stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::Lists, "pack_counts")));
-    }
-    if any(&|m| listed(m, scene) && m.measures_paths()) {
-        stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::Lists, "pack_segments")));
-        for entry in ["totals", "scan"] {
-            stages.add(Stage::Draw, Asked::Shader(Variant::raster(Shader::Lengths, entry)));
-        }
     }
     for mark in &scene.marks {
         mark_stages(mark, scene, format, samples, &mut stages);
@@ -629,53 +680,56 @@ fn listed(mark: &Mark, scene: &Scene) -> bool {
     }
 }
 
-/// Adds `mark`'s pipelines to `stages`: its draw and raster passes (for the path a stroke follows
-/// or an area's triangle geometry), its lit-row draw (for the rows that hover, selection, and edge
-/// endpoints light), its opaque draw and height sort where depth varies, the pass measuring it for
-/// a fit, its probe, and its labels.
+/// Adds `mark`'s pipelines to `stages`: its own draw and raster passes (the state passes, those
+/// for the path a stroke follows or an area's triangle geometry), its lit-row draw (for the rows
+/// that hover, selection, and edge endpoints light), its opaque draw and height sort where depth
+/// varies, the pass measuring it for a fit, its probe, and its labels.
 fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples: u32, stages: &mut Stages) {
     let variants = MarkVariants::of(mark, scene);
+    let mut own = vec![Asked::Shader(PAGES)];
+    if matches!(mark, Mark::Edges(_)) {
+        own.push(Asked::Shader(Variant::raster(Shader::State, "ends")));
+    }
     if mark.draws_rows() {
-        stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, samples)));
+        own.push(Asked::Shader(variants.draw(Draw::Rows, format, samples)));
         stages.add(Stage::Lit, Asked::Shader(variants.draw(Draw::Lit, format, samples)));
     }
     if super::slate::slated(mark, &scene.space) {
         // A trace draws its rows on a slate, one sample a pixel, and frames show the slate.
-        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
-        stages.add(Stage::Draw, Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
+        own.push(Asked::Shader(Variant::draw(Shader::Slate, format, samples)));
+        own.push(Asked::Shader(Variant::draw(Shader::Wipe, format, 1)));
         if samples > 1 {
-            stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Rows, format, 1)));
+            own.push(Asked::Shader(variants.draw(Draw::Rows, format, 1)));
         }
         // A line that fills draws the area under its strokes, on the same slate.
         if matches!(mark, Mark::Lines(lines) if lines.fill.is_some()) {
-            let fills = Variant::draw(Shader::Fills, format, 1).projection(variants.projection);
-            stages.add(Stage::Draw, Asked::Shader(fills));
+            own.push(Asked::Shader(Variant::draw(Shader::Fills, format, 1).projection(variants.projection)));
         }
     }
     if let Some(screen) = variants.screen() {
-        stages.add(Stage::Draw, Asked::Shader(screen));
+        own.push(Asked::Shader(screen));
         if screen.shader() == Shader::ScreenProjected {
-            stages.add(Stage::Draw, Asked::Shader(variants.own(Variant::raster(Shader::Project, "point"))));
+            own.push(Asked::Shader(variants.own(Variant::raster(Shader::Project, "point"))));
         }
     }
     // Comets draw over their rows with the rows' program. Where the rows have records, a comet a
     // slot, which the frame counts from the records (see `raster/comets.wesl`).
     if mark.flows() {
-        stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Comets, format, samples)));
+        own.push(Asked::Shader(variants.draw(Draw::Comets, format, samples)));
         if variants.screen().is_some() {
-            stages.add_all(Stage::Draw, COMET_SLOTS.map(Asked::Shader));
-            stages.add_all(Stage::Draw, SCAN.map(Asked::Shader));
+            own.extend(COMET_SLOTS.map(Asked::Shader));
+            own.extend(SCAN.map(Asked::Shader));
         }
     }
     // A stroke's markers draw after its rows, and after its lit rows.
     for k in 0..mark.stroke_markers().len() {
-        stages.add_all(Stage::Draw, variants.marker(k, Draw::Rows, format, samples).map(Asked::Shader));
+        own.extend(variants.marker(k, Draw::Rows, format, samples).map(Asked::Shader));
         stages.add_all(Stage::Lit, variants.marker(k, Draw::Lit, format, samples).map(Asked::Shader));
     }
     // Depth varies only where the camera can tilt or the globe shows: on a plane or the earth.
     if matches!(scene.space, Space::Plane(_) | Space::Earth(_)) {
         if mark.draws_rows() {
-            stages.add(Stage::Draw, Asked::Shader(variants.draw(Draw::Opaque, format, samples)));
+            own.push(Asked::Shader(variants.draw(Draw::Opaque, format, samples)));
         }
         // Rows that can stand at different heights draw lowest first: a raised vertex mark's, and
         // those of edges and poles, which may end at one.
@@ -687,9 +741,17 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         }
     }
     stages.add_all(Stage::Fit, variants.bounds().map(Asked::Shader));
+    // Paths with a variable number of segments count them into lists.
     if listed(mark, scene) {
-        stages.add_all(Stage::Draw, variants.segments(mark.measures_paths()).map(Asked::Shader));
+        own.extend(SCAN.map(Asked::Shader));
+        own.push(Asked::Shader(Variant::raster(Shader::Lists, "pack_counts")));
+        if mark.measures_paths() {
+            own.push(Asked::Shader(Variant::raster(Shader::Lists, "pack_segments")));
+            own.extend(["totals", "scan"].map(|entry| Asked::Shader(Variant::raster(Shader::Lengths, entry))));
+        }
+        own.extend(variants.segments(mark.measures_paths()).map(Asked::Shader));
     }
+    stages.mark(own);
     // One probe program answers hover, queries, and the depth under the pointer for the mark's
     // geometry. Every mark gets one, so any drawn row can be located, pickable or not.
     for entry in ["probe", "finish"] {
@@ -804,7 +866,8 @@ mod tests {
         let spaces = [Space::Plane(Plane::default()), Space::Earth(Earth::default()), Space::Earth(globe)];
         // Each space once as its marks draw by default, and once with the options that have
         // pipelines of their own: a halo, a bearing, a label's place, ends that meet markers,
-        // markers along strokes, of each kind a stroke takes, and a place where colors change.
+        // markers along strokes, of each kind a stroke takes and a gauge it refuses, and a place
+        // where colors change.
         let dark = Theme::dark();
         let haloed = Theme {
             edge: EdgeTheme { halo: 2.0.into(), ..dark.edge },
@@ -812,8 +875,11 @@ mod tests {
             ..dark.clone()
         };
         let spaces = spaces.into_iter().chain([Space::Plot(Plot::default())]);
+        // What the flat map asks for, with and without the options, which the globe asks for too.
+        let mut flat: [Option<Vec<String>>; 2] = [None, None];
         for (space, theme) in spaces.flat_map(|space| [(space.clone(), dark.clone()), (space, haloed.clone())]) {
             let options = theme == haloed;
+            let earth = matches!(space, Space::Earth(_));
             let mut scene = Scene::new(space).title("t").theme(theme);
             for marker in &markers {
                 let raised = Vertices::of("g", "V").marker(marker.clone()).elevation(field("z"));
@@ -825,7 +891,8 @@ mod tests {
             }
             let along = || {
                 let pictures = [Marker::Icon { images: vec![], index: field("i") }, Marker::symbol(["M0 0V-1"], 0.0)];
-                [Marker::Shape(Shape::Rectangle)].into_iter().chain(pictures).filter(|_| options)
+                let refused = Marker::Gauge { fill: field("f"), shape: Shape::Ellipse };
+                [Marker::Shape(Shape::Rectangle)].into_iter().chain(pictures).chain([refused]).filter(|_| options)
             };
             let edges = || {
                 let edges = Edges::of("g", "E").ends("a", "b").markers(along());
@@ -842,12 +909,20 @@ mod tests {
                 .draw(Lines::of("g", "L").markers(along()))
                 .draw(Lines::of("g", "L").markers(along()).flow(field("s")))
                 .draw(Areas::of("g", "A"));
+            let mut asked = Vec::new();
             for samples in [1, 4] {
                 let stages = stages(&scene, wgpu::TextureFormat::Bgra8Unorm, samples);
                 for need in Stage::ALL.iter().flat_map(|&stage| stages.of(stage)) {
                     if let Asked::Shader(variant) = need {
                         assert!(variant.built(), "the browser has no GLSL for {}", need.label());
                     }
+                    asked.push(need.label());
+                }
+            }
+            if earth {
+                match flat[usize::from(options)].take() {
+                    Some(flat) => assert_eq!(flat, asked, "switching to the globe compiles nothing"),
+                    None => flat[usize::from(options)] = Some(asked),
                 }
             }
         }
@@ -1020,12 +1095,24 @@ mod tests {
         assert!(view.ready_for(format, 1.0, true));
         assert!(view.waiting().compiling, "incomplete while a lit row draws without its glow");
         release(&lit);
-        // Without its draws, the view draws nothing new.
+        // Without the draws of a mark that joined its frames, the view draws nothing new.
         hold(&draw);
         assert!(!view.ready_for(format, 1.0, true));
         assert!(view.waiting().compiling);
         release(&draw);
         assert!(view.ready_for(format, 1.0, true));
         assert!(view.can_use(Stage::Input) && !view.waiting().compiling);
+        // A mark joins once its own draws land, and frames draw without it until then.
+        let scene = Scene::new(Plane::default()).draw(Vertices::of("g", "V"));
+        let own = stages(&scene, format, 1).marks[0].clone();
+        hold(&own);
+        let mut view = View::new(&gpu, scene);
+        assert!(view.ready_for(format, 1.0, true) && !view.marks[0].joined, "its frames draw without the mark");
+        assert!(view.waiting().compiling && view.compiling.is_some(), "and wake as it compiles");
+        view.changed = false;
+        assert!(!view.needs_render(), "a drawn view waits on the compile");
+        release(&own);
+        assert!(view.needs_render(), "which, landing, draws the next frame");
+        assert!(view.ready_for(format, 1.0, true) && view.marks[0].joined && !view.waiting().compiling);
     }
 }

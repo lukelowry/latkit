@@ -626,7 +626,7 @@ impl Pieces<Span> for At<'_> {
         Requested::Fetch(Request::new(Manifest::span(self.url, self.field, u32::from(span.level), span.index)))
     }
 
-    fn decode(&self, key: Span, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
+    fn decode(&self, key: Span, _: &[u64], bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
         let Listed { table, field, .. } = self.listed;
         let span = self.listed.run(key);
         Decoding::TimeSpan(jobs.spawn(crate::host::Job::time_span(

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { inflate, parseCase } from '../../npm/examples/src/pages/grids/format.ts';
+import { inflate, parseCase } from '../../npm/lab/src/pages/grids/format.ts';
 
 interface Metadata {
   readonly bus_ids: readonly number[];
@@ -32,7 +32,7 @@ fs.readSync(file, bytes, 0, bytes.length, frame * bytes.length);
 fs.closeSync(file);
 const hz = new Float32Array(bytes.buffer, bytes.byteOffset, count);
 
-const grid = path.join(root, 'npm/examples/public/grids/activsg70k.bin');
+const grid = path.join(root, 'npm/lab/public/grids/activsg70k.bin');
 const c = parseCase('activsg70k', await inflate(fs.readFileSync(grid)));
 const number = c.array('bus.number', Uint32Array);
 const row = new Map(meta.bus_ids.map((id, i) => [id, i]));

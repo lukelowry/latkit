@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { Data, field } from 'latkit';
 import { readCase } from './grids.ts';
-import type { Picture } from './render.ts';
+import type { Picture } from '../../npm/lab/src/gallery/picture.ts';
 
 export default async function (): Promise<Picture> {
   const { grid } = await readCase('activsg70k');

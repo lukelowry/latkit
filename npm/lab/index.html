@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Latkit Lab</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/lab.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="/logo.svg" width="29" height="29" alt="" /><b>latkit</b><span>Lab</span>
+      </div>
+      <nav aria-label="Workspace">
+        <a href="#scenes" data-icon="layers">Scenes</a><a href="#checks" data-icon="check">Checks</a
+        ><a href="#bench" data-icon="gauge">Benchmarks</a
+        ><a href="#native" data-icon="terminal">CLI</a><a href="#api" data-icon="book">API</a>
+      </nav>
+      <button id="export" class="primary" data-icon="export" disabled>Export</button>
+    </header>
+    <main id="work">
+      <aside id="library">
+        <div class="search" data-icon="search">
+          <input
+            id="search"
+            type="search"
+            aria-label="Find a scene"
+            placeholder="Find a scene"
+          /><kbd>/</kbd>
+        </div>
+        <div id="list"></div>
+      </aside>
+      <section id="viewport">
+        <div class="tools">
+          <button id="sidebar" aria-label="Toggle scenes" data-icon="side"></button>
+          <div class="title">
+            <h1 id="name"></h1>
+            <span id="detail"></span>
+          </div>
+          <button id="fit" title="Fit views (F)" data-icon="fit" aria-label="Fit views"></button
+          ><button
+            id="reset"
+            title="Reset scene (Home)"
+            data-icon="reset"
+            aria-label="Reset scene"
+          ></button
+          ><button
+            id="wide"
+            title="Focus canvas"
+            aria-label="Focus canvas"
+            data-icon="expand"
+          ></button
+          ><button id="panel" aria-label="Toggle inspector" data-icon="sideR"></button>
+        </div>
+        <div id="stage">
+          <div id="drawing"></div>
+          <div id="load" role="status">Loading…</div>
+          <div id="hover" hidden></div>
+        </div>
+        <p id="caption"></p>
+        <div id="transport"></div>
+        <div id="numbers"></div>
+      </section>
+      <aside id="inspector">
+        <div class="tabs">
+          <button data-tab="control" class="active">Controls</button
+          ><button data-tab="inspect">Inspect</button><button data-tab="scene">Scene</button>
+        </div>
+        <div id="control" class="pane">
+          <div id="actions"></div>
+          <div id="settings"></div>
+          <div id="series"></div>
+          <div id="camera"></div>
+        </div>
+        <div id="inspect" class="pane" hidden></div>
+        <div id="scene" class="pane" hidden></div>
+      </aside>
+    </main>
+    <main id="tools" hidden></main>
+    <div id="failure" role="alert" hidden>
+      <span></span><button data-icon="close" aria-label="Dismiss"></button>
+    </div>
+    <dialog id="exporter" aria-labelledby="exp-title">
+      <div class="dialoghead">
+        <h2 id="exp-title">Export scene</h2>
+        <button id="hideExport" data-icon="close" aria-label="Close"></button>
+      </div>
+      <form id="exportForm">
+        <label
+          >Output<select name="format">
+            <option>PNG</option>
+            <option>JPEG</option>
+            <option>WebP</option>
+            <option>RGBA</option>
+            <option value="MP4">MP4 / H.264</option>
+            <option value="JSON">Scene JSON</option>
+            <option value="LATK">Dataset LATK</option>
+          </select></label
+        >
+        <label
+          >Resolution<select name="size">
+            <option value="auto">Canvas size</option>
+            <option>960x540</option>
+            <option selected>1920x1080</option>
+            <option>3840x2160</option>
+          </select></label
+        >
+        <label
+          >Capture<select name="capture">
+            <option value="now">Current frame</option>
+            <option value="still">Settled frame</option>
+          </select></label
+        >
+        <label
+          >Pixel scale<input type="number" min=".5" max="4" step=".5" value="1" name="scale"
+        /></label>
+        <label
+          >Elapsed seconds<input
+            type="number"
+            min="0"
+            step="any"
+            placeholder="View clock"
+            name="elapsed"
+        /></label>
+        <label>Transparent background<input type="checkbox" name="transparent" /></label>
+        <label
+          >JPEG quality<input type="number" min="1" max="100" value="90" name="quality"
+        /></label>
+        <label
+          >Frame rate<select name="fps">
+            <option>24</option>
+            <option selected>30</option>
+            <option>60</option>
+            <option>120</option>
+          </select></label
+        >
+        <label
+          >Seconds<input type="number" min="0.25" step="0.25" max="30" name="seconds" value="3"
+        /></label>
+        <label
+          >Bitrate (Mbps)<input type="number" min="1" max="100" name="bitrate" value="12"
+        /></label>
+        <label
+          >Motion<select name="motion">
+            <option value="seek">Step through recording</option>
+            <option value="realtime">Real time</option>
+            <option value="hold">Hold current time</option>
+          </select></label
+        >
+        <p class="note" id="exportNote"></p>
+        <div class="row">
+          <button type="submit" class="primary" data-icon="export">Save file</button
+          ><button id="cancel" type="button" disabled>Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-//! Translating a WGSL entry point to GLSL ES 3.00 for the build and optional WebGL2 device API.
+//! Translate built-in WGSL entry points to GLSL ES 3.00 at build time.
 //!
 //! A translation starts with a header after its `#version` line naming its bindings, one comment
 //! per resource, for the WebGL2 device to bind by name:

@@ -2,7 +2,8 @@
 //! lie wherever their values do, so a line that sits still would draw a segment for every frame on
 //! the same pixel. A bucket whose frames, in every row, lie within a pixel each way draws instead as
 //! its box's diagonal, from both fields' least to their greatest (see `Shape::Boxes`), which is
-//! within a pixel of each of its frames. Elsewhere it draws as its eight entries below, down to
+//! within a pixel of each of its frames. A side that draws the samples' coordinate spreads as far as
+//! the bucket's frames do. Elsewhere it draws as its eight entries below, down to
 //! frames. The budget may draw wider buckets. A bucket with a gap descends to finer entries,
 //! or leaves a gap in each interrupted row when the budget requires that level.
 //!
@@ -20,6 +21,7 @@ use crate::data::{FramePage, PAGE_ROWS, Run, Samples, bucket_frames, join};
 pub(crate) struct Plan {
     pub(crate) runs: Arc<[Run]>,
     pub(crate) floor: u32,
+    pub(crate) selected: Option<Arc<[u32]>>,
 }
 
 /// The last plan and the spread and continuity of the buckets considered for this line.
@@ -27,9 +29,19 @@ pub(crate) struct Plan {
 pub(crate) struct Quiet {
     buckets: FxHashMap<(u32, u64), Bucket>,
     last: Option<(PlanKey, Arc<[Run]>)>,
+    selection: Option<Selection>,
     pub(super) tiled: bool,
+    /// Which side draws the samples' coordinate rather than its field's values, if one does.
+    pub(super) coordinate: Option<usize>,
     pub(super) requests: Arc<[Run]>,
     needed: Vec<Run>,
+}
+
+struct Selection {
+    history: [u64; 2],
+    within: [f32; 2],
+    frames: Range<u64>,
+    offsets: Option<Arc<[u32]>>,
 }
 
 #[derive(PartialEq)]
@@ -62,7 +74,7 @@ impl Quiet {
         let key = PlanKey {
             history: fields.map(Samples::append_history),
             frames,
-            choice: Choice { within: within.into(), floor },
+            choice: Choice { within: within.into(), floor, coordinate: self.coordinate },
             tiled: self.tiled,
         };
         if let Some((old, runs)) = &self.last
@@ -80,7 +92,7 @@ impl Quiet {
         let mut runs = Vec::new();
         let mut start = key.frames.start;
         if let Some((old, prior)) = &self.last {
-            if old.history != key.history {
+            if old.history != key.history || old.choice.coordinate != key.choice.coordinate {
                 self.buckets.clear();
             } else if old.tiled == key.tiled
                 && old.frames.start == start
@@ -152,6 +164,87 @@ impl Quiet {
         runs
     }
 
+    /// Replace three segments by their chord only when every row on both axes
+    /// stays within half a pixel at the original timestamps. A gap or a page
+    /// boundary keeps the samples. Appends only check the unfinished suffix.
+    pub(super) fn selected(&mut self, fields: [&Samples; 2], run: &Run, within: [f32; 2]) -> Option<Arc<[u32]>> {
+        const STEP: usize = 3;
+        let history = fields.map(Samples::append_history);
+        let frames = run.entries.clone();
+        let previous = self.selection.as_ref().filter(|s| {
+            s.history == history && s.within == within && s.frames.start == frames.start && s.frames.end <= frames.end
+        });
+        if let Some(s) = previous
+            && s.frames == frames
+        {
+            return s.offsets.clone();
+        }
+        let n = run.len();
+        let start = previous.map_or(0, |s| (s.frames.end - frames.start - 1) as usize / STEP * STEP);
+        let suffix = frames.start + start as u64..frames.end;
+        let mut keep = vec![false; (n - start - 1) / STEP];
+        let times = fields[0].drawn(&Run { level: 0, entries: suffix.clone() });
+        if !fields[0].trace_axis().same_timestamps(&fields[1].trace_axis(), suffix.clone()) {
+            return None;
+        }
+        for (samples, limit) in fields.into_iter().zip(within) {
+            for block in 0..samples.blocks() {
+                let mut covered = suffix.start;
+                for (page, held) in samples.pages(block, 0, 0, suffix.clone()) {
+                    if held.start != covered {
+                        return None;
+                    }
+                    covered = held.end;
+                    let width = page.per as usize;
+                    let first = (held.start - suffix.start) as usize;
+                    let end = (held.end - suffix.start) as usize;
+                    page.read(|values| {
+                        for k in (first.div_ceil(STEP) * STEP..end).step_by(STEP) {
+                            let Some(full) = keep.get_mut(k / STEP) else { break };
+                            if *full || k + STEP >= end {
+                                *full = true;
+                                continue;
+                            }
+                            let offset = (suffix.start + k as u64 - page.first) as usize * width;
+                            let data = &values[offset..offset + (STEP + 1) * width];
+                            let span = times[k + STEP] - times[k];
+                            for j in 1..STEP {
+                                let t = (times[k + j] - times[k]) / span;
+                                *full = (0..width).any(|r| {
+                                    let a = f64::from(data[r]);
+                                    let b = f64::from(data[STEP * width + r]);
+                                    let error = f64::from(data[j * width + r]) - (a + t * (b - a));
+                                    !error.is_finite() || error.abs() > 0.5 * f64::from(limit)
+                                });
+                                if *full {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+                if covered != suffix.end {
+                    return None;
+                }
+            }
+        }
+        let mut points = Vec::new();
+        if let Some(prior) = previous.and_then(|s| s.offsets.as_ref()) {
+            points.extend_from_slice(&prior[..prior.partition_point(|&p| p < start as u32)]);
+        } else {
+            points.extend(0..start as u32);
+        }
+        for i in start..n {
+            let j = i - start;
+            if j.is_multiple_of(STEP) || keep.get(j / STEP).copied().unwrap_or(true) {
+                points.push(i as u32);
+            }
+        }
+        let offsets = (points.len() < n).then(|| Arc::<[u32]>::from(points));
+        self.selection = Some(Selection { history, within, frames, offsets: offsets.clone() });
+        offsets
+    }
+
     fn visit(
         &mut self,
         fields: [&Samples; 2],
@@ -177,7 +270,15 @@ impl Quiet {
             let bucket = self.buckets.entry((level, entry)).or_default();
             let fits = level <= choice.floor
                 || choice.within.is_some_and(|within| {
-                    let spread = bucket.spread.get_or_insert_with(|| fields.map(|s| s.widest(level, entry)));
+                    let spread = bucket.spread.get_or_insert_with(|| {
+                        std::array::from_fn(|side| {
+                            if choice.coordinate == Some(side) {
+                                coordinate_spread(fields[side], level, entry)
+                            } else {
+                                fields[side].widest(level, entry)
+                            }
+                        })
+                    });
                     spread[0] <= within[0] && spread[1] <= within[1]
                 });
             if fits
@@ -208,12 +309,22 @@ impl Quiet {
     }
 }
 
-/// How a line chooses its buckets: the most their frames may spread across and up, and the level
-/// whose buckets draw whatever they span.
+/// How a line chooses its buckets: the most their frames may spread across and up, the level whose
+/// buckets draw whatever they span, and which side draws the coordinate.
 #[derive(Clone, Copy, PartialEq)]
 struct Choice {
     within: Option<[f32; 2]>,
     floor: u32,
+    coordinate: Option<usize>,
+}
+
+/// How far bucket `entry` of `level` spreads across the axis coordinate, from its first frame's to
+/// its last's.
+fn coordinate_spread(samples: &Samples, level: u32, entry: u64) -> f32 {
+    match (samples.coordinate(level, entry, 0), samples.coordinate(level, entry, 1)) {
+        (Some(first), Some(last)) => (last - first) as f32,
+        _ => f32::INFINITY,
+    }
 }
 
 /// A box can represent a row when both fields are present throughout, or either is absent
@@ -297,6 +408,25 @@ mod tests {
         let mut samples = Samples::default();
         samples.append(&at, &Values::from(values), rows).expect("appends");
         samples
+    }
+
+    #[test]
+    fn chords_keep_extrema_gaps_and_the_last_sample_across_appends() {
+        let x = field(2, 15, |_, f| f as f32);
+        let y = field(2, 15, |r, f| match (r, f) {
+            (1, 4) => 1.0,
+            (0, 8) => f32::NAN,
+            (1, 10) => 0.2,
+            _ => 0.0,
+        });
+        let mut quiet = Quiet::default();
+        let mut select = |end, limit| {
+            let run = Run { level: 0, entries: 0..end };
+            quiet.selected([&x, &y], &run, [limit; 2]).unwrap()
+        };
+        assert_eq!(&*select(11, 1.0), &[0, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(&*select(15, 1.0), &[0, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14]);
+        assert_eq!(&*select(15, 0.1), &[0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     }
 
     #[test]

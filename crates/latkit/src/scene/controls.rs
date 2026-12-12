@@ -23,12 +23,16 @@ pub struct Controls {
     /// The inputs are a drag with the `primary`, `secondary`, or `middle` button (a finger drags as
     /// `primary`), the `wheel`, and two fingers that `pinch` (spread or close), `twist` (turn about
     /// each other), or `slide` (move together). A drag can `pan`, `turn`, `tilt`, `box`, `zoomBox`,
-    /// `scrub`, or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a
-    /// twist can `turn`, and a slide can `pan` or `tilt`.
+    /// or `connect`. The wheel can `zoom`, `pan`, `turn`, or `tilt`. A pinch can `zoom`, a twist
+    /// can `turn`, and a slide can `pan` or `tilt`.
     ///
     /// Defaults: `primary` and `middle` pan, `shift+primary` and `secondary` turn, `wheel` and
     /// `pinch` zoom, and `slide` pans. Whatever the input, a drag that starts on a row of a
     /// draggable mark drags the row, unless the input turns, tilts, or draws a box.
+    ///
+    /// On a plot that shows an axis coordinate, a `primary` drag that starts on its playhead line
+    /// moves the line, and a click elsewhere moves it there, each reported as
+    /// [`Event::At`](crate::Event).
     ///
     /// Every camera move is about the ground under the pointer, or between two fingers: a pan
     /// takes it along, and a turn, a tilt, and a zoom leave it where it is. A released drag or
@@ -140,10 +144,6 @@ pub enum Action {
     Box,
     /// Zooms to frame the box dragged, whatever lies under the press.
     ZoomBox,
-    /// On a plot, moves the axis coordinate shown with the pointer, reported as
-    /// [`Event::At`](crate::Event), and a click there moves it too. Elsewhere, and on a plot whose
-    /// lines trace `[x, y]`, it pans.
-    Scrub,
     /// Draws a connection from the vertex pressed, or drags an edge's end off its vertex, reported
     /// as [`Event::Connect`](crate::Event). Once any input connects, a drag from an edge's end
     /// connects whatever its input. Elsewhere it pans.
@@ -162,7 +162,6 @@ impl Action {
             Action::Zoom => "zoom",
             Action::Box => "box",
             Action::ZoomBox => "zoomBox",
-            Action::Scrub => "scrub",
             Action::Connect => "connect",
             Action::None => "none",
         }

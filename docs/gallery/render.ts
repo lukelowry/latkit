@@ -12,42 +12,42 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Dataset, Table, load, type Camera, type Fit, type Scene, type Source } from 'latkit';
-import { SIZE } from './look.ts';
+import { Dataset, Table, load, type Source } from 'latkit';
+import { SIZE } from '../../npm/lab/src/gallery/look.ts';
+import type { Picture } from '../../npm/lab/src/gallery/picture.ts';
+import opening from './opening.ts';
+import threeBus from '../../npm/lab/src/gallery/three-bus.ts';
+import voltageDip from './voltage-dip.ts';
+import stepResponse from '../../npm/lab/src/gallery/step-response.ts';
+import grid from './grid.ts';
+import texas from './texas.ts';
+import frequency from './frequency.ts';
+import globe from './globe.ts';
+import helios from '../../npm/lab/src/gallery/helios.ts';
+import torus from '../../npm/lab/src/gallery/torus.ts';
+import terrain from '../../npm/lab/src/gallery/terrain.ts';
+import clifford from '../../npm/lab/src/gallery/clifford.ts';
+import seeds from '../../npm/lab/src/gallery/seeds.ts';
+import currents from '../../npm/lab/src/gallery/currents.ts';
+import tides from '../../npm/lab/src/gallery/tides.ts';
 
-/** What a piece returns: its scene, and how the view looks at it. */
-export interface Picture {
-  readonly scene: Scene;
-  /** The camera. Without one, the view frames `fit`. */
-  readonly camera?: Camera;
-  /** What a view without a camera frames. Defaults to everything drawn. */
-  readonly fit?: Fit;
-  /** Elapsed seconds of effects, which sets where flowing comets are. */
-  readonly elapsed?: number;
-  /** The axis coordinate shown, at which sampled fields are read. */
-  readonly at?: number;
-  /** Picture size in pixels, if not `SIZE`. The hero is a wide banner. */
-  readonly size?: readonly [number, number];
-}
-
-/** Every piece, in the gallery's order. */
-export const PIECES = [
-  'opening',
-  'three-bus',
-  'voltage-dip',
-  'step-response',
-  'grid',
-  'texas',
-  'frequency',
-  'globe',
-  'helios',
-  'torus',
-  'terrain',
-  'clifford',
-  'bloom',
-  'currents',
-  'tides',
-] as const;
+const pieces: Record<string, () => Picture | Promise<Picture>> = {
+  opening,
+  'three-bus': threeBus,
+  'voltage-dip': voltageDip,
+  'step-response': stepResponse,
+  grid,
+  texas,
+  frequency,
+  globe,
+  helios,
+  torus,
+  terrain,
+  clifford,
+  seeds,
+  currents,
+  tides,
+};
 
 /** Pixels per CSS pixel. */
 const SCALE = 2;
@@ -60,10 +60,7 @@ const fonts = ['Inter-Regular.ttf', 'Inter-SemiBold.ttf'].map((f) =>
 );
 
 async function render(name: string): Promise<void> {
-  const { default: draw } = (await import(`./${name}.ts`)) as {
-    default: () => Picture | Promise<Picture>;
-  };
-  const picture = await draw();
+  const picture = await pieces[name]!();
   const file = (suffix: string) => path.join(work, `${name}.${suffix}`);
   // The datasets the scene's tables belong to, collected the way a view collects them.
   const datasets = new Set<Source>();
@@ -107,11 +104,12 @@ async function render(name: string): Promise<void> {
 }
 
 const only = process.argv.slice(2);
-const unknown = only.filter((name) => !(PIECES as readonly string[]).includes(name));
+const names = Object.keys(pieces);
+const unknown = only.filter((name) => !names.includes(name));
 if (unknown.length)
-  throw new Error(`no piece ${unknown.join(', ')}; there are ${PIECES.join(', ')}`);
+  throw new Error(`no piece ${unknown.join(', ')}; there are ${names.join(', ')}`);
 await load({
   wasm: new WebAssembly.Module(fs.readFileSync(new URL(import.meta.resolve('latkit/wasm')))),
 });
 fs.mkdirSync(work, { recursive: true });
-for (const name of only.length ? only : PIECES) await render(name);
+for (const name of only.length ? only : names) await render(name);

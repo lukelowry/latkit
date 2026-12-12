@@ -51,15 +51,19 @@ pub(crate) struct Layer {
     pub(crate) features: Vec<Feature>,
 }
 
-/// Decodes the layers of tile `key` from `bytes`. Geometry is clipped to the tile, and features
-/// with nothing inside it are dropped. `None` if the tile or one of its layers is malformed.
-pub(crate) fn decode(bytes: &[u8], key: TileKey) -> Option<Vec<Layer>> {
+/// Decodes the layers of tile `key` from `bytes` whose names `wanted` accepts. Geometry is clipped
+/// to the tile, and features with nothing inside it are dropped. `None` if the tile or one of its
+/// layers is malformed.
+pub(crate) fn decode(bytes: &[u8], key: TileKey, wanted: impl Fn(&str) -> bool) -> Option<Vec<Layer>> {
     let mut layers = Vec::new();
     let mut tile = Reader::new(bytes);
     while !tile.done() {
         let (field, wire) = tile.tag()?;
         if field == 3 && wire == LENGTH {
-            layers.push(layer(tile.bytes()?, key)?);
+            let layer = layer(tile.bytes()?, key, &wanted)?;
+            if wanted(&layer.name) {
+                layers.push(layer);
+            }
         } else {
             tile.skip(wire)?;
         }
@@ -67,7 +71,8 @@ pub(crate) fn decode(bytes: &[u8], key: TileKey) -> Option<Vec<Layer>> {
     Some(layers)
 }
 
-fn layer(bytes: &[u8], key: TileKey) -> Option<Layer> {
+/// Reads one layer. Its features are decoded only if `wanted` accepts its name.
+fn layer(bytes: &[u8], key: TileKey, wanted: &impl Fn(&str) -> bool) -> Option<Layer> {
     let mut out = Layer::default();
     let mut values = Vec::new();
     let mut raw = Vec::new();
@@ -84,8 +89,10 @@ fn layer(bytes: &[u8], key: TileKey) -> Option<Layer> {
             _ => reader.skip(wire)?,
         }
     }
-    let frame = Frame::new(key, f64::from(extent.max(1)));
-    out.features = raw.into_iter().filter_map(|bytes| feature(bytes, &values, &frame)).collect();
+    if wanted(&out.name) {
+        let frame = Frame::new(key, f64::from(extent.max(1)));
+        out.features = raw.into_iter().filter_map(|bytes| feature(bytes, &values, &frame)).collect();
+    }
     Some(out)
 }
 
@@ -619,7 +626,7 @@ pub(crate) mod tests {
     #[test]
     fn a_polygon_decodes_to_degrees() {
         let key = TileKey { z: 0, x: 0, y: 0 };
-        let layers = decode(&tile("water", 3, &square(1024, 1024, 2048), "lake"), key).expect("a tile");
+        let layers = decode(&tile("water", 3, &square(1024, 1024, 2048), "lake"), key, |_| true).expect("a tile");
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].name, "water");
         let feature = &layers[0].features[0];
@@ -669,12 +676,12 @@ pub(crate) mod tests {
     fn shapes_are_clipped_to_the_tile() {
         let key = TileKey { z: 1, x: 1, y: 0 };
         // A square reaching past the tile's left edge is clipped there.
-        let layers = decode(&tile("land", 3, &square(-512, 1024, 1024), "x"), key).expect("a tile");
+        let layers = decode(&tile("land", 3, &square(-512, 1024, 1024), "x"), key, |_| true).expect("a tile");
         let Shape::Polygons(polygons) = &layers[0].features[0].shape else { panic!("polygons") };
         assert!(polygons[0][0].iter().all(|p| p[0] >= -1e-9), "west of 0 is clipped: {:?}", polygons[0][0]);
         // A line wholly outside draws nothing.
         let outside = vec![9, zig(-100), zig(10), 10, zig(-50), 0];
-        let layers = decode(&tile("road", 2, &outside, "y"), key).expect("a tile");
+        let layers = decode(&tile("road", 2, &outside, "y"), key, |_| true).expect("a tile");
         assert!(layers[0].features.is_empty());
     }
 
@@ -685,7 +692,7 @@ pub(crate) mod tests {
         // starts at (100, 100).
         let mut geometry = square(-3000, 100, 500);
         geometry.extend(square(3100, -500, 500));
-        let layers = decode(&tile("land", 3, &geometry, "x"), key).expect("a tile");
+        let layers = decode(&tile("land", 3, &geometry, "x"), key, |_| true).expect("a tile");
         let Shape::Polygons(polygons) = &layers[0].features[0].shape else { panic!("polygons") };
         assert_eq!(polygons.len(), 1, "only the polygon inside remains: {polygons:?}");
         assert!(polygons.iter().flatten().all(|ring| ring.len() >= 4));

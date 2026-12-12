@@ -1,5 +1,5 @@
 packages:
   - 'npm'
-  - 'npm/examples'
+  - 'npm/lab'
   - 'benchmark'
   - 'docs/gallery'

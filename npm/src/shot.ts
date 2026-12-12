@@ -13,6 +13,7 @@ import {
   type Wait,
 } from './internal.js';
 import { canvasOf, type View } from './view.js';
+import { prepareEncoder } from './encoder.js';
 
 /** Options for a {@link Shot}. */
 export interface ShotOptions {
@@ -179,9 +180,17 @@ export type ImageFormat = 'png' | 'jpeg' | 'webp';
 
 /**
  * A video being drawn, encoded, and written. Create one with {@link Shot.video}. Draw frames with
- * {@link Video.frame} or {@link Video.record}, then call {@link Video.finish}.
+ * {@link Video.frame} followed by {@link Video.finish}, or use {@link Video.record} to do both.
  */
 export class Video {
+  /**
+   * Starts browser codec initialization while the user configures an export.
+   * Optional. Each recording checks its own size, frame rate and bitrate.
+   */
+  static prepare(): Promise<void> {
+    return prepareEncoder();
+  }
+
   #video: bindings.Video | undefined;
   #state: 'open' | 'finishing' | 'aborting' | 'closed' = 'open';
   /** The operation in progress, and the bindings task it waits on. */
@@ -251,7 +260,10 @@ export class Video {
       const bytes = await this.#await(this.#open().frame());
       // An abort while the frame drew rejects it, even if the frame finished first.
       this.#open();
-      if (bytes.length) await this.#writer.write(bytes);
+      if (bytes.length) {
+        await this.#writer.write(bytes);
+        this.#open();
+      }
     });
   }
 
@@ -293,6 +305,7 @@ export class Video {
       if (bytes.length) await this.#writer.write(bytes);
       this.#open();
       await this.#writer.close();
+      this.#open();
     }).then(() => {
       if (this.#state === 'finishing') this.#release();
     });

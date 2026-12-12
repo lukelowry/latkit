@@ -195,7 +195,7 @@ struct Playback {
 /// An axis interval played at `rate` units per second, and the flights between its lines.
 struct Span {
     from: f64,
-    to: f64,
+    count: u64,
     rate: f64,
     flights: Flights,
 }
@@ -206,20 +206,30 @@ fn playback(job: &Job, inputs: &Inputs) -> Result<Option<Playback>, Failure> {
     let frames = job.frames.as_deref().map(|path| Frames::open(path, inputs.host.clone(), job.deadline)).transpose()?;
     if !job.plays() {
         let Some(frames) = frames else { return Ok(None) };
-        let mut lines = frames.ahead().peekable();
+        let mut lines = frames.ahead(None).peekable();
         if lines.peek().is_none() {
             return Err(Failure::at(Error::invalid("the frames file has no frames"), &file));
         }
         return Ok(Some(Playback { lines: Box::new(lines), span: None, file }));
     }
-    let lines = frames.map(Frames::ordered).transpose()?.unwrap_or_default();
     let [from, to] = job.span.or_else(|| inputs.span()).ok_or_else(|| {
         Failure::from(Error::invalid("nothing to play: the datasets record no axis span, so give --span or --frames"))
     })?;
     let rate = job.rate.unwrap_or(1.0);
-    let flights = Flights::plan(&lines, inputs.scenes.len(), rate);
-    let span = Span { from, to, rate, flights };
-    Ok(Some(Playback { lines: Box::new(lines.into_iter().map(Ok)), span: Some(span), file }))
+    // Include the endpoint when the span divides evenly into frames.
+    let steps = ((to - from) * job.fps / rate + 1e-9).floor();
+    if steps >= u64::MAX as f64 {
+        return Err(Error::invalid("too many frames for this span and rate").at("--span").into());
+    }
+    let mut span = Span { from, count: steps as u64 + 1, rate, flights: Flights::default() };
+    let lines = if let Some(mut frames) = frames {
+        let planned = frames.ordered()?;
+        span.flights = Flights::plan(&planned, inputs.scenes.len(), rate);
+        Some(frames.ahead(Some(planned)))
+    } else {
+        None
+    };
+    Ok(Some(Playback { lines: Box::new(lines.into_iter().flatten()), span: Some(span), file }))
 }
 
 /// For each line of a span, the camera each view it sets flies on to, and the axis coordinate of
@@ -231,12 +241,13 @@ struct Flights {
 }
 
 impl Flights {
-    fn plan(lines: &[Next], views: usize, rate: f64) -> Flights {
+    fn plan(lines: &[Frame], views: usize, rate: f64) -> Flights {
         // From the end back: the next camera each view is set to.
         let mut later: Vec<Option<(f64, Camera)>> = vec![None; views];
         let mut onward = vec![Vec::new(); lines.len()];
-        for (j, (_, frame, _)) in lines.iter().enumerate().rev() {
-            let set = |i: usize| frame.camera.as_ref().and_then(|c| c.of(i));
+        for (j, frame) in lines.iter().enumerate().rev() {
+            let Some(cameras) = &frame.camera else { continue };
+            let set = |i: usize| cameras.of(i);
             let steered = |i: usize| {
                 frame.fly.as_ref().and_then(|c| c.of(i)).is_some() || frame.fit.as_ref().and_then(|f| f.of(i)).is_some()
             };
@@ -251,45 +262,16 @@ impl Flights {
     }
 
     /// Flies each view that line `j` set on to its next camera, from axis coordinate `at`.
-    fn start(&self, views: &mut [View], j: usize, at: f64) {
+    fn start(&self, views: &mut [&mut View], j: usize, at: f64) {
         let Some(onward) = self.onward.get(j) else { return };
         for (view, onward) in views.iter_mut().zip(onward) {
             if let Some((arrive, camera)) = *onward {
-                view.fly(camera, Some(Duration::from_secs_f64(((arrive - at) / self.rate).max(0.0))));
+                let duration =
+                    Duration::try_from_secs_f64(((arrive - at) / self.rate).max(0.0)).unwrap_or(Duration::MAX);
+                view.fly(camera, Some(duration));
             }
         }
     }
-}
-
-/// One output frame: the lines it applies, in order, and in a span, the axis coordinate it shows.
-struct Shown {
-    lines: Vec<Next>,
-    at: Option<f64>,
-}
-
-/// The output frames of `lines`: one per line, or with `span`, one per step through it, each
-/// applying the lines it reached.
-fn shown<'a>(
-    lines: Box<dyn Iterator<Item = Result<Next, Failure>>>,
-    span: Option<&'a Span>,
-    fps: f64,
-) -> Box<dyn Iterator<Item = Result<Shown, Failure>> + 'a> {
-    let Some(span) = span else {
-        return Box::new(lines.map(|line| line.map(|line| Shown { lines: vec![line], at: None })));
-    };
-    // A little slack keeps the last frame when the span divides evenly into frames.
-    let count = ((span.to - span.from) * fps / span.rate + 1e-9).floor() as usize + 1;
-    let mut lines = lines.peekable();
-    Box::new((0..count).map(move |n| {
-        let at = span.from + n as f64 * span.rate / fps;
-        let mut due = Vec::new();
-        while let Some(line) =
-            lines.next_if(|line| line.as_ref().is_ok_and(|(_, f, _)| f.at.is_some_and(|key| key <= at)))
-        {
-            due.push(line?);
-        }
-        Ok(Shown { lines: due, at: Some(at) })
-    }))
 }
 
 /// A video of what plays, drawn into a sink.
@@ -299,7 +281,7 @@ struct Sequence<'a> {
     size: [u32; 2],
     playback: Playback,
     gpu: &'a Gpu,
-    views: &'a mut Vec<View>,
+    views: &'a mut [View],
     inputs: &'a Inputs,
     report: &'a mut Report,
 }
@@ -310,27 +292,43 @@ impl Sequence<'_> {
         // An output frame's own errors name the frames file, or `--span` in a span.
         let source = if span.is_some() { Path::new("--span") } else { file.as_path() };
         let mut video = job.shot(size).video(gpu, job.fps, sink)?;
-        for next in shown(lines, span.as_ref(), job.fps) {
-            let Shown { lines, at } = next?;
-            for (index, mut frame, patches) in lines {
+        let mut panels: Vec<_> = views.iter_mut().collect();
+        let mut lines = lines.peekable();
+        loop {
+            let at = match &span {
+                Some(span) if video.frames() < span.count => {
+                    Some(span.from + video.frames() as f64 * span.rate / job.fps)
+                }
+                Some(_) => break,
+                None if lines.peek().is_none() => break,
+                None => None,
+            };
+            // Apply due lines directly, including any error from the loader.
+            while let Some(next) = lines.next_if(
+                |line| !matches!((line, at), (Ok((_, frame, _)), Some(at)) if frame.at.is_some_and(|key| key > at)),
+            ) {
+                let (index, mut frame, patches) = next?;
                 apply(&inputs.data, &inputs.scenes, &frame, patches).map_err(|e| blame(&file, index, e))?;
-                // A span shows its own axis coordinate, and flies on from each line that sets a camera.
                 if at.is_some() {
                     frame.at = None;
                 }
-                steer(views, &frame);
-                if let (Some(at), Some(span)) = (at, &span) {
-                    span.flights.start(views, index, at);
-                }
+                steer(&mut panels, &frame);
+                let (Some(at), Some(span)) = (at, &span) else { break };
+                span.flights.start(&mut panels, index, at);
             }
             if let Some(at) = at {
-                steer(views, &Frame::showing(at));
+                for view in &mut panels {
+                    view.set_at(at);
+                }
             }
-            // Only invalid input is the frame's fault. An output that fails names itself.
             let index = usize::try_from(video.frames()).unwrap_or(usize::MAX);
-            let drawn = block(job.deadline, video.frame(&mut views.iter_mut().collect::<Vec<_>>()));
-            drawn.map_err(|e| if let Error::Invalid { .. } = e { blame(source, index, e) } else { e.into() })?;
+            block(job.deadline, video.frame(&mut panels))
+                .map_err(|e| if let Error::Invalid { .. } = e { blame(source, index, e) } else { e.into() })?;
             report.progress(video.frames(), video.time());
+        }
+        // Preserve input errors even for patches past the end of a span.
+        for line in lines {
+            line?;
         }
         let frames = video.frames();
         block(job.deadline, video.finish())?.commit()?;
@@ -374,7 +372,7 @@ fn apply(
 }
 
 /// Applies `frame`'s axis coordinate, insets, orbit, cameras, and fits to every view.
-fn steer(views: &mut [View], frame: &Frame) {
+fn steer(views: &mut [&mut View], frame: &Frame) {
     for (i, view) in views.iter_mut().enumerate() {
         if let Some(at) = frame.at {
             view.set_at(at);

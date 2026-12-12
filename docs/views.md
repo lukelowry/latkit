@@ -14,16 +14,17 @@ first `Gpu` created, and `View.create` creates one if there is none. Create a `G
 [budget](#memory), or create another for views that should not share its memory, and pass it as
 `gpu`.
 
-A view follows changes to each `Data`. Assign additional datasets to `view.sources`, or
-replace a source by supplying another with the same name. Use a `Snapshot` to show a fixed
-version. Use [`Tiles`](reference/api.md#tiles) for time or vector tiles.
+A view follows changes to each `Data`. Assign more datasets to `view.sources`, or replace a
+source with another of the same name. Use a `Snapshot` to show a fixed version, and
+[`Tiles`](reference/api.md#tiles) for [time](time-series.md#fetch-long-histories-in-spans) or
+vector tiles.
 
-`tiles.describe()` returns the attribution and layer descriptions. Supply a custom `fetch`
-to control loading and call `refresh()` when the files change. Views that share a `Tiles`
-object reuse its cached tiles.
+`tiles.describe()` returns the attribution and layer descriptions. Pass `{ fetch }` to read tiles
+from a custom server, and call `refresh()` to fetch the index again when the files change: an index
+that changed starts over. Views that share a `Tiles` object reuse its cached tiles.
 
-After device loss, latkit requests a new GPU when the page returns to the foreground.
-Views retain their state, listeners, and pending captures.
+After device loss, latkit requests a new GPU when the page returns to the foreground. Views keep
+their state, listeners, and pending captures.
 
 The [WECC240 recording](examples/wecc.md) uses one time coordinate for a map and two plots.
 
@@ -44,16 +45,19 @@ view.on('area', ([x, y, width, height]) => place(timeline, x, width)); // where 
 A camera's center is a point on the ground. Gestures move the camera about the ground under
 the pointer: a drag takes it along, and a turn or a zoom leaves it where it is.
 
-On a flat map, gestures pan until the world's edge reaches the middle of the view. On the
-earth they zoom out until the world, or the globe, spans a third of the view. After a fit,
-they zoom out three more levels and pan one fitted width or height. A gesture slows into
-these limits. `view.camera` and `view.fly` go where they are told. Change the limits with
-`controls.reach`. For example, `{ reach: { zoomIn: 8 } }` limits zooming in to eight levels,
-and `{ reach: 'space' }` uses only the limits of the space.
+On a flat map, gestures pan until the world's edge reaches the middle of the view. On the earth
+they zoom out until the world, or the globe, spans a third of the view. After a fit, they zoom out
+three more levels and pan one fitted width or height. A gesture slows into these limits, while
+`view.camera` and `view.fly` go where they are told. `controls.reach` changes the limits:
+`{ reach: { zoomIn: 8 } }` allows eight levels of zooming in, and `{ reach: 'space' }` keeps only
+the limits of the space.
 
-A fit waits until rows have positions. Until the first fit completes, the view shows its
-background. `await view.framed()` resolves once it completes, so a page can hide a spinner then.
-On earth, a fit zooms in at most to street scale.
+A fit waits for row positions and excludes vector tiles. Tile requests start once the camera
+is set. A tile-only view uses the default camera. Use `await view.framed()` to wait for the
+first fit. Earth views fit at most to street scale.
+
+On a time plot, drag the playhead line or click the plot to set `at`. Drag elsewhere to pan
+by default. Parametric plots have no playhead line.
 
 ## Events
 
@@ -70,9 +74,14 @@ view.on('failures', (failures) => show(failures.map((f) => `${f.path}: ${f.messa
 view.on('error', (error) => console.error(error.code, error.message));
 ```
 
-Views share their selection, hover, and time through these events. In every view, the rows one
-reference from a selected or hovered row, such as the machines of a selected bus, draw on top. A
-selection keeps them bright while the rest dim, and `related()` styles them:
+The backdrop, guides, and marks appear as their pipelines become ready. `view.waiting` lists
+pending work, including data, tiles, and drawing. `view.complete` is true when that list is
+empty. Use `await view.done()` to wait for a complete frame.
+
+Views share their selection and hover through these events, and their time through one
+[playhead](time-series.md). In every view, the rows one reference from a selected or hovered row,
+such as the machines of a selected bus, draw on top. A selection keeps them bright while the rest
+dim, and `related()` styles them:
 
 ```ts
 for (const [from, to] of [
@@ -81,8 +90,8 @@ for (const [from, to] of [
 ]) {
   from.on('selection', ({ rows }) => (to.selection = rows));
   from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
-  from.on('at', (at) => (to.at = at));
 }
+map.playhead = monitor.playhead = playhead;
 ```
 
 ## Rows
@@ -96,6 +105,8 @@ const hits = await view.pick([x, y], { radius: 8 }); // rows within 8 CSS pixels
 const at = await view.screenOf({ data: 'grid', table: 'Bus', id: 101 }); // [x, y] on screen, or null
 ```
 
+If no mark accepts picks, `pick()` returns an empty list. `screenOf()` returns `null` for an undrawn row.
+
 ## Layouts into data
 
 `view.arrange()` repositions vertices that have no position. Pass `'all'` to reposition
@@ -107,23 +118,17 @@ for (const patch of await view.arrange()) if (patch.data === grid.name) grid.app
 
 ## Memory
 
-`gpu.budget = { bytes, uploadPerFrame, drawPerFrame }` caps the GPU memory that data uses, the
-bytes uploaded per frame, and the trace segments a plot draws per frame (see
-[What a plot draws each frame](time-series.md#what-a-plot-draws-each-frame)). Each option left out
-takes its default, and reading `gpu.budget` gives every option as the GPU uses it. Set it before
-data draws, with `Gpu.shared({ budget })` or `Gpu.create({ budget })` before any view. All views
-of one GPU share the budget. A view that needs less than an even split gets all it needs, and the
-other views divide the rest. A table too large for its view's share is split into pages, and the
-view draws only the pages on screen. A patch re-evaluates only the pages it wrote.
+`gpu.budget = { bytes, uploadPerFrame, drawPerFrame, tiles }` caps the GPU memory that data uses,
+the bytes uploaded per frame, the [trace segments](time-series.md#what-a-plot-draws-each-frame) a
+plot draws per frame, and the memory for fetched tiles. [Budget](reference/types.md#budget) gives
+each default. Set it before data draws, with `Gpu.shared({ budget })` or `Gpu.create({ budget })`
+before any view. Reading `gpu.budget` gives every option as the GPU uses it.
 
-The budget defaults to half the device's addressable word-texture capacity, at most 1 GiB. GPU memory that
+All views of one GPU share the budget: a view that needs less than an even split gets all it needs,
+and the others divide the rest. A table too large for its view's share is split into pages, and the
+view draws only the pages on screen. A patch re-evaluates only the pages it wrote. GPU memory that
 latkit replaces, or that a closed view or a finished picture leaves behind, is freed by the next
-frame rather than whenever the browser collects it. A device without the memory to grow the data
-further is given up, and the views move to a new one with the same budget, its bytes lowered to
-what the old device gave.
-
-`budget.tiles` caps the memory for the tiles fetched from every `Tiles` source, 256 MiB unless set.
-Past it, the tiles no view draws are dropped, least recently drawn first.
+frame.
 
 `view.stats`, `gpu.work`, `gpu.resident`, and `gpu.uploading` report what the views draw and what
 work the GPU did. To drive frames yourself in a test or benchmark, call `gpu.step(now)` and wait on

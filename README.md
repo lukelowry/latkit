@@ -129,5 +129,3 @@ repository and how to build it.
 ## Author
 
 [Luke Lowery](https://lukelowry.github.io/), PhD student in the [Birchfield Research Group](https://birchfield.engr.tamu.edu/) at Texas A&M University. [Google Scholar](https://scholar.google.com/citations?user=CTynuRMAAAAJ&hl=en), [ORCID](https://orcid.org/0009-0000-0029-3403)
-
-I also work on [GridKit Web](https://github.com/lukelowry/gridkit-web) and [GridKit Studio](https://github.com/lukelowry/gridkit-studio), which bring [GridKit](https://github.com/ORNL/GridKit) to the browser and VS Code.

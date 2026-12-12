@@ -155,6 +155,32 @@ fn a_paged_table_on_the_globe_draws_its_finest_tiles_close_up() {
 }
 
 #[test]
+fn a_shared_grid_survives_closing_the_first_view() {
+    let gpu = gpu();
+    let data = lattice(100, 60);
+    let scene = Scene::new(plane())
+        .ease(std::time::Duration::ZERO)
+        .draw(Edges::of("grid", "Line").ends("from", "to").width(0.6))
+        .draw(Vertices::of("grid", "Bus").position(field("x"), field("y")));
+    let draw = || {
+        let mut view = View::new(&gpu, scene.clone());
+        view.set_camera(camera());
+        view.set_sources([&data]).unwrap();
+        let image = frame(&gpu, &mut view).pixels();
+        assert_eq!(errors(&mut view), []);
+        (view, image)
+    };
+    let (first, image) = draw();
+    let before = gpu.work();
+    let (mut second, other) = draw();
+    assert_eq!(other, image);
+    let extra = gpu.work() - before;
+    assert_eq!((extra.evaluated, extra.resolved), (0, 0));
+    drop(first);
+    assert_eq!(frame(&gpu, &mut second).pixels(), image);
+}
+
+#[test]
 fn panning_a_paged_table_draws_every_row_in_view_as_tiles_change() {
     let gpu = gpu();
     let (columns, rows) = (600, 500);

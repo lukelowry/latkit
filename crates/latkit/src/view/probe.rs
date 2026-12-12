@@ -216,22 +216,44 @@ impl View {
         }
     }
 
-    /// The area where a hover at `point` reads depth: its radius around the point, and two target
-    /// pixels more for rounding.
-    pub(super) fn hover_area(&self, point: [f32; 2]) -> super::camera::Area {
-        let reach = f64::from(self.probe_radius()) + 2.0 / f64::from(self.pixel_ratio);
-        let [x, y] = point.map(f64::from);
-        [x - reach, y - reach, x + reach, y + reach]
-    }
-
-    /// Where a frame's `probe` and its query, if it reads depth (`query`), read depth: around a
-    /// hover's point, and anywhere for a keys' step or a query. `None` if neither reads any.
-    pub(super) fn depth_area(&self, probe: Option<&Probe>, query: bool) -> Option<super::camera::Area> {
-        match (probe, query) {
-            (None, false) => None,
-            (Some(Probe::Hover(point)), false) => Some(self.hover_area(*point)),
-            _ => Some([0.0, 0.0, self.size[0], self.size[1]]),
+    /// Depth is sampled at marker centers and stroke centerlines. Include their
+    /// full reach, even for a query just outside an oversized marker.
+    pub(super) fn depth_area(&self, probe: Option<&Probe>, query: Option<[f32; 4]>) -> Option<super::camera::Area> {
+        let point = match probe {
+            Some(Probe::Step(_)) => return Some([0.0, 0.0, self.size[0], self.size[1]]),
+            Some(Probe::Hover([x, y])) => Some([*x, *y, self.probe_radius(), 0.0]),
+            None => None,
+        };
+        let [x, y, r, _] = point.or(query)?;
+        let widest = self
+            .marks
+            .iter()
+            .filter(|m| m.probed())
+            .map(|m| {
+                let theme = m.mark.theme_or(&self.scene.theme);
+                match &m.mark {
+                    crate::Mark::Vertices(v) => v.size.as_ref().map_or_else(
+                        || v.radius.as_ref().map_or(theme.vertex.radius, crate::Size::widest),
+                        |[w, h]| w.widest().max(h.widest()) / 2.0,
+                    ),
+                    crate::Mark::Edges(e) => e.stroke.widest(theme.edge.width) / 2.0,
+                    crate::Mark::Lines(l) => l.stroke.widest(theme.line.width) / 2.0,
+                    crate::Mark::Areas(_) => 0.0,
+                }
+            })
+            .fold(0.0_f32, f32::max);
+        if !widest.is_finite() || self.easing() {
+            return Some([0.0, 0.0, self.size[0], self.size[1]]);
         }
+        let around = |x: f32, y: f32, radius: f32| {
+            let reach = f64::from(radius + widest) + 2.0 / f64::from(self.pixel_ratio);
+            let (x, y) = (f64::from(x), f64::from(y));
+            [x - reach, y - reach, x + reach, y + reach]
+        };
+        let [l, t, r, b] = around(x, y, r);
+        let Some([x, y, radius, _]) = query else { return Some([l, t, r, b]) };
+        let [u, v, w, h] = around(x, y, radius);
+        Some([l.min(u), t.min(v), r.max(w), b.max(h)])
     }
 
     /// The instances of mark `i` that a probe covers: for one `around` a point within a radius,
@@ -301,7 +323,7 @@ impl View {
                     crate::Mark::Lines(lines) => lines
                         .trace
                         .as_ref()
-                        .and_then(|trace| Some((trace.y.field()?.clone(), shown.tables.plan()?.clone()))),
+                        .and_then(|trace| Some((trace.planned()?.clone(), shown.tables.plan()?.clone()))),
                     _ => None,
                 };
                 Held {

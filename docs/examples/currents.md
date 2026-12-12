@@ -11,6 +11,6 @@ Each path traces a streamline through seven vortices. Color shows its speed.
 node docs/gallery/render.ts currents
 ```
 
-```{literalinclude} ../gallery/currents.ts
+```{literalinclude} ../../npm/lab/src/gallery/currents.ts
 :language: typescript
 ```

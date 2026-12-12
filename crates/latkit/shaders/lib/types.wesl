@@ -5,11 +5,10 @@
 const WORD_WIDTH: u32 = 1024u;
 const WORD_HEIGHT: u32 = 512u;
 
-// Geometry specializes to its scene's projection. Shared expression kernels retain the view.
+// A plot's or plane's pipelines project planar. Earth pipelines, and shared expression kernels,
+// project as the frame says: its space, and how far the earth is on the globe.
 const PROJECTION_PLANAR: u32 = 0u;
-const PROJECTION_MERCATOR: u32 = 1u;
-const PROJECTION_GLOBE: u32 = 2u;
-const PROJECTION_DYNAMIC: u32 = 3u;
+const PROJECTION_DYNAMIC: u32 = 1u;
 
 // Which segments a placement pass writes, and how consumers address its records.
 const PLACE_ROWS: u32 = 0u;
@@ -383,8 +382,13 @@ const FLOW_WIDTH_UNITS: u32 = 524288u;
 // A line on a plot colors each sample by its coordinate, not by a field's value there (see
 // `trace_color` in `lib/trace.wesl`).
 const COLOR_COORDINATES: u32 = 1048576u;
+// A line of `[x, y]` draws each sample's coordinate across the plot, and its trace's field up it
+// (see `trace_entry` in `lib/trace.wesl`).
+const TRACE_ACROSS_COORDINATE: u32 = 2097152u;
 // A mark's glow has a tint of its own.
 const GLOW_TINT: u32 = 4194304u;
+// A line of `[x, y]` draws its trace's field across the plot, and each sample's coordinate up it.
+const TRACE_UP_COORDINATE: u32 = 8388608u;
 // A label word holds each row's place. Otherwise the four bits from `LABEL_PLACE_SHIFT` hold the
 // place of every row, as a number from 1 to 8 in `Place`'s order, or 0 for none.
 const LABEL_PLACED_BY_ROW: u32 = 8192u;
@@ -395,10 +399,10 @@ const LABEL_PLACE_SHIFT: u32 = 14u;
 // SIZE_RANGE: the CSS pixels a vertex's half size or a stroke's width stays within, packed (see
 // `pack_range`). FLOW_WIDTH, FLOW_LENGTH: a comet's head width and tail length. BLEND_FROM,
 // BLEND_TO: the fractions of a path where its color starts and ends changing. GLOW_OPACITY: the
-// glow's opacity. TRACE_SCALE, TRACE_OFFSET: what a line on a plot draws its field's values at,
-// each times the scale plus the offset. COLOR_SCALE, COLOR_OFFSET: the same for the field a line
-// on a plot colors each sample by. TRACE_X_SCALE, TRACE_X_OFFSET: the same for the field a line of
-// `[x, y]` draws across the plot.
+// glow's opacity. TRACE_SCALE, TRACE_OFFSET: what a line on a plot draws up it at, its field's
+// values or the coordinate, each times the scale plus the offset. COLOR_SCALE, COLOR_OFFSET: the
+// same for what a line on a plot colors each sample by. TRACE_X_SCALE, TRACE_X_OFFSET: the same for
+// what a line of `[x, y]` draws across the plot.
 const VALUE_SIZE_RANGE: u32 = 0u;
 const VALUE_FLOW_WIDTH: u32 = 1u;
 const VALUE_FLOW_LENGTH: u32 = 2u;
@@ -762,8 +766,9 @@ struct Mark {
     fill_head: u32,
     fill_value: f32,
     // What a line of `[x, y]` draws across the plot (see `trace_entry` in `lib/trace.wesl`): the
-    // records of that field, laid out as the trace's, and where their ring starts, or NONE for a
-    // line across the axis coordinate.
+    // records of that field, laid out as the trace's, or the trace's own where a side draws the
+    // coordinate (`TRACE_ACROSS_COORDINATE`, `TRACE_UP_COORDINATE`), and where their ring starts,
+    // or NONE for a line across the axis coordinate.
     trace_x: u32,
     trace_x_head: u32,
     // How a line on a plot colors each sample, where its color maps a sampled field or the

@@ -107,7 +107,7 @@ struct TraceWindow {
     lines: u32,
     width: f64,
     steps: u32,
-    quiet: Option<Arc<[Run]>>,
+    quiet: Option<super::quiet::Plan>,
 }
 
 impl TraceWindow {
@@ -144,7 +144,7 @@ impl TraceWindow {
             lines,
             width: width.max(0.),
             steps: window.steps,
-            quiet: quiet.map(|plan| plan.runs.clone()),
+            quiet: quiet.cloned(),
         }
     }
 }
@@ -182,6 +182,8 @@ enum Shape {
     /// buckets wider than a pixel column read as a band and never as steps. A lone bucket joins
     /// its least to its greatest.
     Lines,
+    /// Original frame offsets retained by both axes of a smooth XY trace.
+    Selected(Arc<[u32]>),
     /// Each pixel column's least and greatest, one above the other, for entries narrower than a
     /// column. Lists each column's first entry in the run, with the bits of the coordinate at the
     /// column's middle.
@@ -248,6 +250,7 @@ impl Drawn {
         match &self.shape {
             Shape::Columns(columns) => 2 * columns.len() as u32,
             Shape::Boxes => 2 * n,
+            Shape::Selected(indices) => indices.len() as u32,
             Shape::Lines if self.run.level > 0 && n > 1 => 2 * n + 1,
             Shape::Lines if self.run.level > 0 => 2 * n,
             Shape::Lines if steps == 0 => n,
@@ -324,6 +327,9 @@ impl Plan {
             }
             let kept = match (&new.shape, &old.shape) {
                 (Shape::Lines, Shape::Lines) if new.run.level == 0 => old.points(self.steps),
+                (Shape::Selected(a), Shape::Selected(b)) => {
+                    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count() as u32
+                }
                 (Shape::Columns(a), Shape::Columns(b)) => 2 * b.common(a).saturating_sub(1) as u32,
                 (Shape::Boxes, Shape::Boxes) => 2 * (old.run.len() as u32).saturating_sub(1),
                 _ => 0,
@@ -403,6 +409,7 @@ impl Plan {
                 (At::Coordinate(x), entry(start)..entry(end), (k % 2) as usize)
             }
             Shape::Boxes => one(k / 2, k / 2, (k % 2) as usize),
+            Shape::Selected(indices) => one(indices[k as usize], indices[k as usize], 0),
             Shape::Lines if run.level > 0 && n == 1 => one(0, 0, k as usize),
             // The least values, a break, then the greatest.
             Shape::Lines if run.level > 0 && k == n => return None,
@@ -1269,10 +1276,8 @@ impl Tables {
         };
         self.synced = true;
         let color = drawing.sampled.filter(|color| !color.coordinates).map(|color| color.column);
-        // A line of `[x, y]` draws a bucket from each field's least to its greatest, its color's too.
-        let boxes = drawing.trace_x != wgsl::NONE;
         for column in color.into_iter().chain([drawing.trace_x]).filter(|&column| column != wgsl::NONE) {
-            self.align(drawing.trace, column, boxes);
+            self.align(drawing.trace, column);
         }
         published
     }
@@ -1307,6 +1312,20 @@ impl Tables {
     /// Whether program column `column` reads a field its table has.
     pub(crate) fn holds(&self, column: u32) -> bool {
         self.current.get(column as usize).is_some_and(|t| t.stamp != Stamp::Missing)
+    }
+
+    /// Exact versions of direct, static columns in table order.
+    /// Lanes are read directly while drawing and never enter the evaluated words.
+    pub(super) fn static_fields(&self, lane: u32) -> Option<Vec<Version>> {
+        self.current
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i as u32 != lane)
+            .map(|(_, column)| match column.stamp {
+                Stamp::Field(version, 0) => Some(version),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the tables were built at least once.
@@ -1361,10 +1380,11 @@ impl Tables {
     /// column `trace`'s, where either was just published. Frames pair in any shape: a pixel
     /// column's point names the frame that gave its value (see `ring_entry`), and the other field's
     /// point reads that frame. A bucket keeps each field's own extremes, which can come from
-    /// different frames, so buckets pair only for `boxes`, a line of `[x, y]`, which draws a bucket
-    /// from each field's least to its greatest (see `Shape::Boxes`). Each column owns its own
-    /// coordinate log.
-    fn align(&mut self, trace: u32, column: u32, boxes: bool) {
+    /// different frames, so a bucket pairs as a box: its least point reads each field's least, and
+    /// its greatest point each field's greatest. A line draws it from the one to the other, colored
+    /// from its color's least to its greatest, and a line of `[x, y]` from corner to corner (see
+    /// `Shape::Boxes`). Each column owns its own coordinate log.
+    fn align(&mut self, trace: u32, column: u32) {
         if trace == column {
             return;
         }
@@ -1377,8 +1397,7 @@ impl Tables {
         if a.generation != self.generation && b.generation != self.generation {
             return;
         }
-        let frames = a.plan.as_ref().is_some_and(|p| p.runs.iter().all(|r| r.run.level == 0));
-        if !(frames || boxes) || a.plan != b.plan {
+        if a.plan != b.plan {
             aligned.points = 0;
             return;
         }
@@ -1442,17 +1461,13 @@ impl Tables {
         self.record_ring(base, column, traced, table)
     }
 
-    /// Absolute trace-record address, points per row, row-block count, capacity, and ring head.
-    /// Uniforms carry these dimensions, avoiding descriptor and header fetches for every vertex.
-    pub(crate) fn trace_layout(&self, base: u32) -> Option<[u32; 5]> {
-        let mut at = base + (self.packed().count() * WORDS).next_multiple_of(4) as u32;
-        for table in self.packed() {
-            if table.plan.is_some() {
-                return Some([at + 4, table.words[0], table.words[1], table.words[2], table.words[3]]);
-            }
-            at += table.words.len().next_multiple_of(4) as u32;
-        }
-        None
+    /// Absolute record address of traced column `trace`, the mark's trace, its points per row,
+    /// row-block count, capacity, and ring head, or `None` before it is planned. Uniforms carry these
+    /// dimensions, avoiding descriptor and header fetches for every vertex.
+    pub(crate) fn trace_layout(&self, base: u32, trace: u32) -> Option<[u32; 5]> {
+        let table = self.current.get(trace as usize).filter(|t| t.plan.is_some())?;
+        let [at, head] = self.record_ring(base, trace, table, table)?;
+        Some([at, table.words[0], table.words[1], table.words[2], head])
     }
 
     /// Words the descriptors and tables take in the program buffer.
@@ -1732,7 +1747,7 @@ fn plan(axis: &Samples, window: &Window, blocks: &[(Samples, usize)]) -> Plan {
 fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)], before: Option<&Plan>) -> Plan {
     let width = window.width;
     let (mut runs, mut point, mut last) = (Vec::new(), 0, None);
-    let quiet = window.quiet.as_deref();
+    let quiet = window.quiet.as_ref();
     let extended = before.filter(|_| quiet.is_none()).and_then(|old| {
         let [drawn] = old.runs.as_slice() else {
             return None;
@@ -1750,7 +1765,7 @@ fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)],
     });
     let covered;
     let selected = if let Some(quiet) = quiet {
-        quiet
+        &quiet.runs[..]
     } else {
         covered = extended.unwrap_or_else(|| axis.cover(window.frames.clone(), window.level));
         &covered
@@ -1760,7 +1775,9 @@ fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)],
         if last.is_some_and(|end| end != spanned.start) {
             point += 1;
         }
-        let shape = if window.lines & (1 << run.level) != 0 {
+        let shape = if let Some(indices) = quiet.and_then(|q| q.selected.as_ref()) {
+            Shape::Selected(indices.clone())
+        } else if window.lines & (1 << run.level) != 0 {
             Shape::Lines
         } else if width <= 0.0 {
             Shape::Boxes
@@ -2700,11 +2717,11 @@ mod tests {
     }
 
     #[test]
-    fn frames_take_another_fields_sample_color_in_pixel_columns_too_and_buckets_never() {
+    fn frames_and_buckets_take_another_fields_sample_color_in_any_shape() {
         let gpu = crate::gpu::testing::gpu();
         let mut inner = gpu.0.lock();
         // Frames a column apart, frames sharing two columns, and buckets.
-        for (level, columns, frames) in [(0, 1000, true), (0, 2, true), (1, 1000, false)] {
+        for (level, columns) in [(0, 1000), (0, 2), (1, 1000)] {
             let mut samples = Samples::default();
             let run = Run { level, entries: 0..64 };
             let (coordinates, values) = run.sizes(1).unwrap();
@@ -2735,9 +2752,9 @@ mod tests {
                 assert_eq!(builder.values, if measure { [1.0, 1.0] } else { crate::data::NO_EXTENT });
                 tables.current.push(builder.finish(Stamp::Missing, 0, d));
             }
-            tables.align(0, 1, false);
+            tables.align(0, 1);
             assert!(tables.aligned_ring(0, 0, 0).is_some(), "the trace can always color its own extrema");
-            assert_eq!(tables.aligned_ring(0, 0, 1).is_some(), frames, "level {level}, {columns} columns");
+            assert!(tables.aligned_ring(0, 0, 1).is_some(), "level {level}, {columns} columns");
         }
     }
 
@@ -2762,7 +2779,7 @@ mod tests {
         }
         assert_eq!(tables.current[0].plan, tables.current[1].plan);
         assert!(matches!(tables.current[0].plan.as_ref().unwrap().runs[0].shape, Shape::Columns(_)));
-        tables.align(0, 1, false);
+        tables.align(0, 1);
         assert!(tables.aligned_ring(0, 0, 1).is_none());
     }
 
@@ -2798,10 +2815,8 @@ mod tests {
             builder.trace(&mut d, samples, &[(samples.clone(), 0)], &window);
             tables.current.push(builder.finish(Stamp::Missing, 0, d));
         }
-        tables.align(0, 1, false);
-        assert!(tables.aligned_ring(0, 0, 1).is_none(), "another field's least and greatest lie at other frames");
-        tables.align(0, 1, true);
-        assert!(tables.aligned_ring(0, 0, 1).is_some(), "yet the two fields' are a box's corners");
+        tables.align(0, 1);
+        assert!(tables.aligned_ring(0, 0, 1).is_some(), "the two fields' least and greatest are a box's corners");
     }
 
     #[test]
@@ -2867,7 +2882,7 @@ mod tests {
                 assert_eq!(packed.len(), 16 + tables.len());
                 let base = packed[16 + WORDS + wgsl::COLUMN_TABLE as usize] as usize;
                 assert_eq!(
-                    tables.trace_layout(16),
+                    tables.trace_layout(16, 1),
                     Some([base as u32 + 4, packed[base], packed[base + 1], packed[base + 2], packed[base + 3]])
                 );
                 assert_eq!(base % 4, 0);
@@ -2932,7 +2947,7 @@ mod tests {
                 let mut tables = Tables { current: vec![table], ..Tables::default() };
                 let mut packed = Vec::new();
                 tables.pack(0, &mut packed);
-                let [base, points, blocks, capacity, head] = tables.trace_layout(0).unwrap();
+                let [base, points, blocks, capacity, head] = tables.trace_layout(0, 0).unwrap();
                 assert_eq!(blocks, 2);
                 let plan = tables.plan().unwrap();
                 for row in [0, rows - 1] {

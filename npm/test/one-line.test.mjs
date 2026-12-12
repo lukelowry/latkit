@@ -3,8 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 // The package through the link the page imports it by, so both load one copy whatever the case of
 // the drive letter Node started in.
-import { Data, load } from '../examples/node_modules/latkit/dist/index.js';
-import { draw, empty, starter } from '../examples/src/pages/oneline/draft.ts';
+import { Data, load } from '../lab/node_modules/latkit/dist/index.js';
+import { draw, empty, starter } from '../lab/src/pages/oneline/draft.ts';
 
 test('editing a bus reroutes its circuits and restoring a blank sheet rebuilds the references', async () => {
   await load({

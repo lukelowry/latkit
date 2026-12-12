@@ -232,12 +232,19 @@ export class Gpu extends Handle {
    * @internal Keeps `view` until it or the GPU is destroyed, and shows it on `target`, over the
    * views already there. Returns the canvas showing it.
    */
-  adopt(view: View, target: Target | null, pixelRatio?: number): Canvas | undefined {
+  adopt(
+    view: View,
+    target: Target | null,
+    pixelRatio?: number,
+    interactivePixelRatio?: number,
+  ): Canvas | undefined {
     this.#views.add(view);
     if (!target) return undefined;
     let canvas = this.#canvases.get(target);
     if (!canvas) {
-      canvas = Canvas.made(device(this), target, pixelRatio, () => this.#canvases.delete(target));
+      canvas = Canvas.made(device(this), target, pixelRatio, interactivePixelRatio, () =>
+        this.#canvases.delete(target),
+      );
       this.#canvases.set(target, canvas);
     }
     canvas.add(view);

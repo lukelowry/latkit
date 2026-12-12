@@ -2,19 +2,19 @@
 // from the camera's center is computed part by part, so f64 data keeps its precision at any zoom.
 // Every pass projects through the view's `eye`.
 
-import package::lib::types::{SPACE_EARTH, PROJECTION_PLANAR, PROJECTION_MERCATOR, PROJECTION_GLOBE, PROJECTION_DYNAMIC};
+import package::lib::types::{SPACE_EARTH, PROJECTION_PLANAR, PROJECTION_DYNAMIC};
 import package::lib::bind::{frame, eye};
 
-// Geometry uses a fixed scene projection; shared state kernels read the current view.
+// Planar geometry projects onto its plane. Earth geometry and shared state kernels read the
+// frame's space and globe, so a projection switch compiles nothing.
 override PROJECTION: u32 = PROJECTION_DYNAMIC;
 fn geographic() -> bool {
-    if PROJECTION == PROJECTION_DYNAMIC { return frame.space == SPACE_EARTH; }
-    return PROJECTION != PROJECTION_PLANAR;
+    if PROJECTION == PROJECTION_PLANAR { return false; }
+    return frame.space == SPACE_EARTH;
 }
 
 fn globe_amount() -> f32 {
-    if PROJECTION == PROJECTION_GLOBE { return 1.0; }
-    if PROJECTION != PROJECTION_DYNAMIC { return 0.0; }
+    if PROJECTION == PROJECTION_PLANAR { return 0.0; }
     return frame.globe;
 }
 
@@ -85,14 +85,9 @@ fn globe_surfaces(hi: vec2f, lo: vec2f, elevation: f32) -> Surfaces {
 }
 
 fn surfaces(hi: vec2f, lo: vec2f, elevation: f32) -> Surfaces {
-    // Keep the specialization visible here: pruning removes the unused coordinate systems
-    // and all their helpers before a driver sees the module.
-    switch PROJECTION {
-        case PROJECTION_PLANAR: { return planar_surfaces(hi, lo, elevation); }
-        case PROJECTION_MERCATOR: { return mercator_surfaces(hi, lo, elevation); }
-        case PROJECTION_GLOBE: { return globe_surfaces(hi, lo, elevation); }
-        default: {}
-    }
+    // Keep the specialization visible here: pruning removes the earth's coordinate systems and
+    // all their helpers from planar modules before a driver sees them.
+    if PROJECTION == PROJECTION_PLANAR { return planar_surfaces(hi, lo, elevation); }
     if frame.space != SPACE_EARTH { return planar_surfaces(hi, lo, elevation); }
     if frame.globe <= 0.0 { return mercator_surfaces(hi, lo, elevation); }
     let round = globe_surfaces(hi, lo, elevation);
@@ -147,10 +142,7 @@ fn globe_center() -> vec3f {
 // while the globe morphs, everything shows, and the ground's depth hides what lies behind it.
 fn shows(w: vec3f) -> bool {
     if PROJECTION == PROJECTION_PLANAR { return true; }
-    if PROJECTION == PROJECTION_MERCATOR { return true; }
-    if PROJECTION == PROJECTION_DYNAMIC {
-        if (frame.space != SPACE_EARTH) | (frame.globe < 1.0) { return true; }
-    }
+    if (frame.space != SPACE_EARTH) | (frame.globe < 1.0) { return true; }
     let c = globe_center();
     return dot(w - c, eye.position.xyz - w) > 0.0;
 }

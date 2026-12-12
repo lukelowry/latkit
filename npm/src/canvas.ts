@@ -25,9 +25,10 @@ export class Canvas extends Handle {
     device: bindings.Gpu,
     target: Target,
     pixelRatio: number | undefined,
+    interactivePixelRatio: number | undefined,
     released: () => void,
   ) {
-    super(device.canvas(target, ...encoded([]), pixelRatio), 'Canvas');
+    super(device.canvas(target, ...encoded([]), pixelRatio, interactivePixelRatio), 'Canvas');
     this.#released = released;
   }
 
@@ -36,9 +37,10 @@ export class Canvas extends Handle {
     device: bindings.Gpu,
     target: Target,
     pixelRatio: number | undefined,
+    interactivePixelRatio: number | undefined,
     released: () => void,
   ): Canvas {
-    return new Canvas(device, target, pixelRatio, released);
+    return new Canvas(device, target, pixelRatio, interactivePixelRatio, released);
   }
 
   /** The views shown, in drawing order. */

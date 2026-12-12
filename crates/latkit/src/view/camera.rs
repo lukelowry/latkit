@@ -486,10 +486,7 @@ pub(crate) struct Projected {
 impl Projected {
     /// How far the earth is morphed onto the globe: 1 for the globe projection, otherwise 0.
     pub(crate) fn globe_of(space: &Space) -> f64 {
-        match space {
-            Space::Earth(earth) => f64::from(u8::from(earth.projection == crate::Projection::Globe)),
-            _ => 0.0,
-        }
+        if space.globe() { 1.0 } else { 0.0 }
     }
 
     /// The projection of `camera` looking at `space` in a view of `size` CSS pixels, with its

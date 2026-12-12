@@ -8,8 +8,9 @@
 //! that never calls it, as the browser's drawing module does not, carries none of that code. A job
 //! that fails says why: [`Job::run`] returns the error, and where the result crosses back as bytes,
 //! [`Job::answer`] carries it and [`Job::answered`] reads it.
-//! Layout, tile, and GeoJSON jobs return a [`Patch`] of rows by id. Other jobs return their own
-//! format: lane words, shape columns, each table's pyramid (order and tiles), or an image file.
+//! Layout and GeoJSON jobs return a [`Patch`] of rows by id, and tile jobs a patch per table. Other
+//! jobs return their own format: lane words, shape columns, each table's pyramid (order and
+//! tiles), or an image file.
 
 use std::{ops::Range, sync::Arc};
 
@@ -24,7 +25,7 @@ use crate::geo::tiles::{Decoded, decode};
 use crate::layout::{graph::Graph, layered::layered, stress::stress};
 use crate::tiles::TileKey;
 use crate::wire::{In, Out, codes};
-use crate::{Direction, Error, Layered, Layout, Projection, Result};
+use crate::{Direction, Error, Layered, Layout, Result};
 
 /// Work latkit hands its [`Host`](super::Host) to run in the background: bytes in, bytes out.
 ///
@@ -50,37 +51,31 @@ enum Kind {
 
 codes!(Kind { Layered = 1, Stress = 2, Shapes = 3, Tile = 4, GeoJson = 5, Lanes = 6, Pyramid = 7, Image = 8, TimeSpan = 9 });
 
-/// The shapes computed from each row's geometry, for the space they draw in. On the earth they
-/// follow its projection, so a scene that changes projection shapes its rows again.
+/// The shapes computed from each row's geometry, for the space they draw in. Earth shapes draw
+/// under every projection, so a projection change shapes nothing again.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Shaping {
     /// An area's triangles, after its label anchor. On the earth, rings are unwrapped across the
-    /// antimeridian, and on the globe triangles are split along the earth grid.
-    Triangles(Option<Projection>),
-    /// An earth line's path, unwrapped across the antimeridian, and on the globe given extra
-    /// points to follow its curve. Cheap enough to compute on the frame with
-    /// [`earth_path`], so it never needs a shapes job.
-    Path(Projection),
+    /// antimeridian and triangles are split along the earth grid.
+    Triangles { earth: bool },
+    /// An earth line's path, unwrapped across the antimeridian and given extra points to follow
+    /// the globe's curve. Cheap enough to compute on the frame with [`earth_path`], so it never
+    /// needs a shapes job.
+    Path,
 }
 
 impl Shaping {
     fn code(self) -> u32 {
         match self {
-            Shaping::Triangles(None) => 0,
-            Shaping::Triangles(Some(Projection::Mercator)) => 1,
-            Shaping::Triangles(Some(Projection::Globe)) => 2,
-            Shaping::Path(Projection::Mercator) => 3,
-            Shaping::Path(Projection::Globe) => 4,
+            Shaping::Triangles { earth } => u32::from(earth),
+            Shaping::Path => 2,
         }
     }
 
     fn from_code(code: u32) -> Option<Shaping> {
         match code {
-            0 => Some(Shaping::Triangles(None)),
-            1 => Some(Shaping::Triangles(Some(Projection::Mercator))),
-            2 => Some(Shaping::Triangles(Some(Projection::Globe))),
-            3 => Some(Shaping::Path(Projection::Mercator)),
-            4 => Some(Shaping::Path(Projection::Globe)),
+            0 | 1 => Some(Shaping::Triangles { earth: code == 1 }),
+            2 => Some(Shaping::Path),
             _ => None,
         }
     }
@@ -88,8 +83,8 @@ impl Shaping {
     /// The geometry depth of shapes made from geometry of `depth`.
     pub(crate) fn depth(self, depth: u8) -> u8 {
         match self {
-            Shaping::Triangles(_) => 1,
-            Shaping::Path(_) => depth,
+            Shaping::Triangles { .. } => 1,
+            Shaping::Path => depth,
         }
     }
 
@@ -97,16 +92,16 @@ impl Shaping {
     /// paths to anything but points.
     pub(crate) fn takes(self, depth: u8) -> bool {
         match self {
-            Shaping::Triangles(_) => matches!(depth, 2 | 3),
-            Shaping::Path(_) => depth >= 1,
+            Shaping::Triangles { .. } => matches!(depth, 2 | 3),
+            Shaping::Path => depth >= 1,
         }
     }
 
     /// Name of the derived field holding the shapes of geometry field `field`.
     pub(crate) fn field_of(self, field: &str) -> Name {
         match self {
-            Shaping::Triangles(_) => crate::scene::areas::triangles_of(field),
-            Shaping::Path(_) => crate::scene::lines::path_of(field),
+            Shaping::Triangles { .. } => crate::scene::areas::triangles_of(field),
+            Shaping::Path => crate::scene::lines::path_of(field),
         }
     }
 
@@ -130,12 +125,12 @@ impl Shaping {
     /// The shape of `value`, or `None` if it is unchanged (a path that needs no extra points).
     pub(crate) fn shape(self, value: &Value) -> Option<Value> {
         match (self, value) {
-            (Shaping::Triangles(earth), Value::Polygons(polygons)) => Some(Value::Path(triangles(polygons, earth))),
-            (Shaping::Triangles(earth), Value::Parts(rings)) => {
+            (Shaping::Triangles { earth }, Value::Polygons(polygons)) => Some(Value::Path(triangles(polygons, earth))),
+            (Shaping::Triangles { earth }, Value::Parts(rings)) => {
                 Some(Value::Path(triangles(std::slice::from_ref(rings), earth)))
             }
-            (Shaping::Triangles(_), _) => Some(Value::Path(Vec::new())),
-            (Shaping::Path(projection), value) => earth_path(value, projection),
+            (Shaping::Triangles { .. }, _) => Some(Value::Path(Vec::new())),
+            (Shaping::Path, value) => earth_path(value),
         }
     }
 }
@@ -197,7 +192,7 @@ impl Job {
                 bytes.truncate(len);
                 Ok(bytes)
             }
-            Kind::Tile => run_tile(&mut input).map(|patch| patch.to_bytes()),
+            Kind::Tile => run_tile(&mut input).map(|patches| tile_bytes(&patches)),
             Kind::GeoJson => crate::geo::geojson_patch(input.rest()).map(|patch| patch.to_bytes()),
         }
     }
@@ -302,7 +297,7 @@ impl Job {
     }
 
     /// A job decoding tile `key` from `bytes`, optionally gzip-compressed, into rows of `tables`
-    /// with their derived shapes. Its result is a patch of those rows.
+    /// with their derived shapes. Its result is a patch per table, which [`tile_answer`] reads.
     pub(crate) fn tile(key: TileKey, tables: &[Decoded], bytes: &[u8]) -> Job {
         let mut out = job(Kind::Tile, 64 + bytes.len());
         out.u32(u32::from(key.z));
@@ -505,6 +500,29 @@ fn run_layout(kind: Kind, input: &mut In<'_>) -> Option<Patch> {
     }))
 }
 
+/// Writes a tile job's result: each patch, after its length in bytes.
+pub(crate) fn tile_bytes(patches: &[Patch]) -> Vec<u8> {
+    let mut out = Out::default();
+    for patch in patches.iter().map(Patch::to_bytes) {
+        out.len(patch.len());
+        out.bytes(&patch);
+    }
+    out.0
+}
+
+/// Reads a tile job's result: a patch per table in the job, each with the bytes it took. `None` if
+/// `bytes` are malformed.
+pub(crate) fn tile_answer(bytes: &[u8]) -> Option<Vec<(Patch, usize)>> {
+    let mut input = In::new(bytes);
+    let mut patches = Vec::new();
+    while !input.is_empty() {
+        let len = input.u32()? as usize;
+        let patch = input.bytes(len)?;
+        patches.push((Patch::from_bytes(patch).ok()?, patch.len()));
+    }
+    Some(patches)
+}
+
 /// Reads a shapes job's result: a column per part in the job. `None` if `bytes` are malformed.
 pub(crate) fn shapes_answer(bytes: &[u8]) -> Option<Vec<Values>> {
     read_columns(&mut In::new(bytes))
@@ -518,7 +536,7 @@ fn run_shapes(input: &mut In<'_>) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
-fn run_tile(input: &mut In<'_>) -> Result<Patch> {
+fn run_tile(input: &mut In<'_>) -> Result<Vec<Patch>> {
     let mut asked = || {
         let key = TileKey { z: u8::try_from(input.u32()?).ok()?, x: input.u32()?, y: input.u32()? };
         let count = input.u32()?;

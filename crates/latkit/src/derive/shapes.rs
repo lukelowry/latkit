@@ -26,7 +26,7 @@ use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::{Job, Shaping, shapes_answer};
 use crate::stamp::stamp_of;
 use crate::tiles::TileSets;
-use crate::{Mark, Projection, Scene, Space};
+use crate::{Mark, Scene, Space};
 
 /// Rows to shape individually: each row index, its id, and its geometry digest.
 type Rows = Vec<(usize, Id, u64)>;
@@ -281,27 +281,18 @@ impl Shapes {
     }
 }
 
-/// The field mark `mark` shapes, and how: an area's polygons, or on the `earth` a line's paths,
-/// each for the earth's projection.
-fn shaping_of(mark: &Mark, earth: Option<Projection>) -> Option<(Name, Shaping)> {
-    match (mark, earth) {
-        (Mark::Areas(areas), _) => Some((areas.field(), Shaping::Triangles(earth))),
-        (Mark::Lines(lines), Some(projection)) => Some((lines.traced(), Shaping::Path(projection))),
-        _ => None,
-    }
-}
-
-/// The projection of `space`, if it is the earth.
-fn earth_of(space: &Space) -> Option<Projection> {
-    match space {
-        Space::Earth(earth) => Some(earth.projection),
+/// The field mark `mark` shapes, and how: an area's polygons, or on the `earth` a line's paths.
+fn shaping_of(mark: &Mark, earth: bool) -> Option<(Name, Shaping)> {
+    match mark {
+        Mark::Areas(areas) => Some((areas.field(), Shaping::Triangles { earth })),
+        Mark::Lines(lines) if earth => Some((lines.traced(), Shaping::Path)),
         _ => None,
     }
 }
 
 /// The fields of table `table` of dataset `data` that the scene's marks shape, and how, each once.
 pub(crate) fn shapings(scene: &Scene, data: &Name, table: &Name) -> Vec<(Name, Shaping)> {
-    let earth = earth_of(&scene.space);
+    let earth = matches!(scene.space, Space::Earth(_));
     let mut shapings = Vec::new();
     for mark in scene.marks.iter().filter(|m| m.style().data == *data && m.style().table == *table) {
         if let Some(shaping) = shaping_of(mark, earth).filter(|s| !shapings.contains(s)) {
@@ -313,7 +304,7 @@ pub(crate) fn shapings(scene: &Scene, data: &Name, table: &Name) -> Vec<(Name, S
 
 /// The fields the scene's marks shape: every area's polygons, and on the earth every line's paths.
 fn wants(input: &Input<'_>) -> Vec<Want> {
-    let earth = earth_of(&input.scene.space);
+    let earth = matches!(input.scene.space, Space::Earth(_));
     let mut wants: Vec<Want> = Vec::new();
     for mark in &input.scene.marks {
         let Some((field, shaping)) = shaping_of(mark, earth) else { continue };
@@ -555,11 +546,8 @@ impl Shaped {
         // Whether row `row` may find a shape made before: it is aligned, or rows moved since the
         // last complete set (`aligned` is 0), so a lookup by id may find one.
         let found = |row: usize| row < aligned || self.made.is_some() && aligned == 0;
-        let path = match want.shaping {
-            Shaping::Path(projection) => Some(projection),
-            Shaping::Triangles(_) => None,
-        };
-        let fresh = self.before.is_none() && self.landed.rows.is_empty() && path.is_none();
+        let path = want.shaping == Shaping::Path;
+        let fresh = self.before.is_none() && self.landed.rows.is_empty() && !path;
         let mut pages: Vec<Page> = Vec::with_capacity(column.pages().len());
         let mut missing = Missing::default();
         for (p, page) in column.pages().iter().enumerate() {
@@ -576,7 +564,7 @@ impl Shaped {
                 continue;
             };
             // A path page needing no bending is its own shape. Sharing it means no new upload.
-            if path.is_some_and(|projection| !bends(geometry, projection)) {
+            if path && !bends(geometry) {
                 pages.push(page.clone());
                 continue;
             }
@@ -671,9 +659,9 @@ impl Shaped {
         let digest = geometry.row_hash(i);
         if let Some((landed, at)) = self.landed.row(&id, digest).or_else(|| self.kept(&id, digest)) {
             shapes.push_from(landed, at);
-        } else if let Shaping::Path(projection) = want.shaping {
+        } else if want.shaping == Shaping::Path {
             // Bending is cheap, so it runs here. Rows needing none keep their geometry.
-            match values.get(i).and_then(|v| crate::geo::shapes::earth_path(&v, projection)) {
+            match values.get(i).and_then(|v| crate::geo::shapes::earth_path(&v)) {
                 Some(shape) => {
                     shapes.push_value(&shape);
                 }
@@ -718,10 +706,10 @@ fn aligned(now: &Table, then: &Table) -> usize {
     }
 }
 
-/// Whether any two consecutive coordinates of `geometry` are shaped as an earth path under
-/// `projection`. A page with none is its own shape.
-fn bends(geometry: &Geometry, projection: Projection) -> bool {
-    geometry.coords().windows(2).any(|w| crate::geo::shapes::bends(w[0], w[1], projection))
+/// Whether any two consecutive coordinates of `geometry` are shaped as an earth path. A page with
+/// none is its own shape.
+fn bends(geometry: &Geometry) -> bool {
+    geometry.coords().windows(2).any(|w| crate::geo::shapes::bends(w[0], w[1]))
 }
 
 /// The geometry of rows `rows` of geometry column `column`, in that order.
