@@ -2,7 +2,7 @@
 
 The [three-bus dataset](data.md) draws a branch between each pair of referenced buses. The bus positions are schematic. Color shows voltage magnitude from 0.98 to 1.02 p.u.
 
-```{literalinclude} ../npm/test/consumer/three-bus.ts
+```{literalinclude} ../npm/lab/src/gallery/network.ts
 :language: typescript
 :start-at: export function voltageDiagram
 ```

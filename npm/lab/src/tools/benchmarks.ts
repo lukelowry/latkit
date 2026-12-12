@@ -59,7 +59,7 @@ export default function benchmarks(room: HTMLElement, signal: AbortSignal) {
       const host = newFrame(preview, '/bench.html');
       const deadline = AbortSignal.any([controller.signal, signal, AbortSignal.timeout(180000)]);
       try {
-        await waitFor(() => !!host.contentWindow?.runBenchmark, deadline);
+        await waitFor(() => !!host.contentWindow?.bench, deadline);
         const stop = new Promise<never>((_, reject) =>
           deadline.addEventListener(
             'abort',
@@ -68,7 +68,7 @@ export default function benchmarks(room: HTMLElement, signal: AbortSignal) {
           ),
         );
         const r = structuredClone(
-          await Promise.race([host.contentWindow!.runBenchmark!(name, n), stop]),
+          await Promise.race([host.contentWindow!.bench.run(name, n), stop]),
         );
         const ok = !r.errors.length;
         if (ok) passed++;

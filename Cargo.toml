@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "xtask", "npm/examples/gate/driver"]
+members = ["crates/*", "xtask", "npm/lab/gate/driver"]
 default-members = ["crates/latkit"]
 resolver = "3"
 

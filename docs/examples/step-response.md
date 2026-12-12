@@ -7,12 +7,12 @@
 
 The command changes at 3 s and 14 s. The output follows with a two-second time constant. Both traces use the same time axis. Step interpolation holds the command between changes.
 
-With the [browser examples](index.md#try-the-browser-examples) running, [open it in the gallery](http://127.0.0.1:5200/#gallery?picture=step-response). To reproduce the image:
+[Start the lab](index.md#try-the-browser-examples) and [open the scene](http://127.0.0.1:5370/#scenes/steps). To reproduce the image, run
 
 ```sh
 node docs/gallery/render.ts step-response
 ```
 
-```{literalinclude} ../gallery/step-response.ts
+```{literalinclude} ../../npm/lab/src/gallery/step-response.ts
 :language: typescript
 ```

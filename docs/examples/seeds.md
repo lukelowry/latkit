@@ -11,6 +11,6 @@ The 32,000 seeds sit a golden angle apart. A spiral wave sets their size and col
 node docs/gallery/render.ts seeds
 ```
 
-```{literalinclude} ../gallery/seeds.ts
+```{literalinclude} ../../npm/lab/src/gallery/seeds.ts
 :language: typescript
 ```

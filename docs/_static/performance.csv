@@ -1,25 +1,26 @@
 Scenario,Largest,Open (ms),Frame (ms),GPU (ms),Pick (ms)
-"A first visit: latkit, the GPU, and pipelines made without a shader cache","10,000 rows",223,,,
-"A first visit to a grid on the globe: lines, buses, and the globe compiled cold","10,000 buses","1,756",,,
-A first visit to labeled points: the text pipelines compiled cold,"10,000 rows",984,,,
-A first visit to every kind of marker: all built-in pipelines compiled cold,"10,000 rows",563,,,
-"Vertices on a plane, colored through a colormap","1,000,000 rows",336,0.1,0.4,7.6
-"A lattice grid on the globe: buses, and the geodesic lines between them","1,000,000 buses",841,0.4,3.6,39.1
-"Every vertex labeled: the texts in view found, set, and drawn","1,000,000 rows",408,0.3,1.2,
-"Buses raised by load on a tilted globe: heights sorted on the GPU, depth tested","1,000,000 buses",808,0.2,0.8,4.7
-"Shapes, gauges, pies, icons, and a vector symbol, a fifth of the rows each","1,000,000 rows",342,0.4,18.1,16.2
-"Comets flowing along every line of a grid, moved by the GPU each frame","1,000,000 buses",840,0.2,0.5,7.9
-"Buses colored and sized by fields joined from another dataset, under a title and legend","1,000,000 buses",813,0.3,0.7,
-"Lines colored by a field of the bus each starts at, read through its reference","1,000,000 buses",837,0.2,0.8,
-A lattice grid on a plane whose lines each carry a marker along them,"1,000,000 buses",773,0.3,1.0,4.5
-Edges by the thousand between the same sixteen pairs of vertices,"100,000 edges",118,0.1,0.9,5.6
-"Polygons of 33 points on the mercator map, triangulated in jobs","30,000 polygons",380,0.1,1.4,5.0
-Vector tiles fetched from a local server as the camera needs them,"4,096 squares a tile",189,0.2,0.2,
-"Nodes without positions in trees of 64 on a plane, laid out in ranks in a job","10,000 nodes",209,0.2,1.0,
-"A plot of traces 1,024 frames long, fed a frame every animation frame","10,000 traces",274,0.8,16.8,27.5
-One trace with a long history: levels of detail,"1,000,000 frames",103,0.4,0.7,
-"Every row moving to a new place at once, then one row a frame, easing over a second","1,000,000 rows",875,0.2,0.7,
-"Views of one GPU drawing one dataset: pages shared, not copied",8 views,307,0.4,6.9,
-"A 16 MiB budget: paged tables fit, and nothing fails","2,000,000 buses","1,350",0.2,1.4,
-"Pictures and video of two views of a 100,000-bus grid","8,294,400 pixels",150,,,
-A lost device: the views move to a new one and draw everything again,"1,000,000 buses",873,,,
+Initialize a point cloud,"10,000 rows",223,,,
+Initialize a globe with bus and line layers,"10,000 buses","1,756",,,
+Initialize labels,"10,000 rows",984,,,
+Initialize all built-in markers,"10,000 rows",563,,,
+Color points by value,"1,000,000 rows",336,0.1,0.4,7.6
+Draw buses and geodesic links,"1,000,000 buses",841,0.4,3.6,39.1
+Place labels on visible points,"1,000,000 rows",408,0.3,1.2,
+Sort elevated buses on a tilted globe,"1,000,000 buses",808,0.2,0.8,4.7
+"Compare shapes, gauges, pies, icons and symbols","1,000,000 rows",342,0.4,18.1,16.2
+Animate flow along grid lines,"1,000,000 buses",840,0.2,0.5,7.9
+Join fields by ID across datasets,"1,000,000 buses",813,0.3,0.7,
+Color edges by the source bus,"1,000,000 buses",837,0.2,0.8,
+Draw midpoint markers,"1,000,000 buses",773,0.3,1.0,4.5
+Route parallel edges across 16 pairs,"100,000 edges",118,0.1,0.9,5.6
+Triangulate polygons on a Mercator map,"30,000 polygons",597,0.1,1.2,1.7
+Fetch local vector tiles as the camera moves,"4,096 squares a tile",227,0.1,0.2,
+Arrange trees in ranks,"10,000 nodes",209,0.2,1.0,
+"Stream traces with 1,024 samples each","10,000 traces",341,0.5,1.2,7.6
+"Color 4,000-sample XY traces by time","1,000 lines",175,,,
+Zoom through a long signal history,"1,000,000 frames",103,0.4,0.7,
+Animate bulk and single-row changes,"1,000,000 rows",875,0.2,0.7,
+Share a dataset across views,8 views,307,0.4,6.9,
+Page data under a 16 MiB budget,"2,000,000 buses","1,350",0.2,1.4,
+"Export two views of a 100,000-bus grid","8,294,400 pixels",150,,,
+Recover views after device loss,"1,000,000 buses",873,,,

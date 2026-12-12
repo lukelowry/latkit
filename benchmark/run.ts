@@ -40,11 +40,11 @@ import {
   launch,
   serve,
   type Chrome,
-} from '../npm/examples/gate/browser.ts';
+} from '../npm/lab/gate/browser.ts';
 import { judge, times, work, type TimeBaseline, type WorkBaseline } from './judge.ts';
 import { report } from './report.ts';
-import type { Listed, Run } from './page/main.ts';
-import { LIMIT } from './page/stage.ts';
+import type { Listed, Run } from '../npm/lab/src/bench/main.ts';
+import { LIMIT } from '../npm/lab/src/bench/stage.ts';
 
 /** Navigation can finish while the scenario entry module is still importing its dependencies. */
 async function openBench(page: Page, url: string) {
@@ -135,7 +135,8 @@ function watched<T>(work: Promise<T>, heard: () => number, what: string): Promis
   return Promise.race([work, silent]).finally(() => clearInterval(timer));
 }
 
-const { url, close } = await serve(here, 5230, 'the bench');
+const { url: origin, close } = await serve(5230, 'the bench');
+const url = new URL('bench.html', origin).href;
 const runs: Run[] = [];
 const failures: string[] = [];
 const notes: string[] = [];

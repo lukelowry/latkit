@@ -189,6 +189,10 @@ if (mode === 'prepare') {
   );
   const consumer = scratch();
   fs.cpSync(path.join(root, 'npm/test/consumer'), consumer, { recursive: true });
+  fs.copyFileSync(
+    path.join(root, 'npm/lab/src/gallery/network.ts'),
+    path.join(consumer, 'network.ts'),
+  );
   write(path.join(consumer, 'package.json'), {
     name: 'latkit-package-consumer',
     private: true,

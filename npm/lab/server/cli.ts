@@ -72,14 +72,17 @@ const commands: Record<string, string[]> = {
 const list = Object.fromEntries(
   Object.entries(commands).map(([id, args]) => [id, 'latkit ' + args.join(' ')]),
 );
-const fixtures = path.resolve('server/fixtures');
-const inputs = fs.readdirSync(fixtures);
-const dir = path.resolve('node_modules/.cache/latkit-lab');
-const binary = process.env.LATKIT_CLI ? path.resolve(process.env.LATKIT_CLI) : 'latkit';
+
 const execute = promisify(execFile);
 
 // Only the fixed examples above are executable. Never pass request parameters to the CLI.
-export function cli(): Connect.NextHandleFunction {
+export function cli(root: string): Connect.NextHandleFunction {
+  const fixtures = path.join(root, 'server/fixtures');
+  const inputs = fs.readdirSync(fixtures);
+  const dir = path.join(root, 'node_modules/.cache/latkit-lab');
+  const binary = process.env.LATKIT_CLI
+    ? path.resolve(process.env.LATKIT_CLI)
+    : path.resolve(root, '../../target/cli/latkit' + (process.platform === 'win32' ? '.exe' : ''));
   const files = new Set(inputs);
   fs.cpSync(fixtures, dir, { recursive: true });
   let busy = false;
@@ -159,7 +162,7 @@ export function cli(): Connect.NextHandleFunction {
         {
           error:
             e.code === 'ENOENT'
-              ? 'Install the latkit CLI or set LATKIT_CLI to its executable.'
+              ? 'Run cargo build -p latkit-cli --profile cli or set LATKIT_CLI.'
               : e.stderr || e.message,
           ms: performance.now() - start,
         },

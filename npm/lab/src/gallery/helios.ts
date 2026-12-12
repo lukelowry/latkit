@@ -43,6 +43,7 @@ export default function (): Picture {
     .replace('Branch', { from: reference('Bus', from), to: reference('Bus', to) });
   return {
     sources: [art],
+    elapsed: 1.25,
     scene: {
       space: { plane: { grid: 'off' } },
       ease: 0,

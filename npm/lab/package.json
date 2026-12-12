@@ -2,21 +2,22 @@
   "name": "latkit-lab",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.30.0",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "dev": "vite",
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc -p gate",
     "build": "pnpm run check && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "history": "node scripts/history.ts"
   },
   "dependencies": {
     "latkit": "link:.."
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
+    "playwright-core": "1.64.0",
     "typescript": "^5.7.0",
     "vite": "^7.0.0"
   }

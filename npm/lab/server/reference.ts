@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { Plugin } from 'vite';
 
 // Resolve re-exports and overloads once, outside the browser.
-export function reference(): Plugin {
+export function reference(kit: string): Plugin {
   const id = 'virtual:latkit-reference';
   return {
     name: 'lab-reference',
@@ -12,7 +12,7 @@ export function reference(): Plugin {
     async load(source) {
       if (source !== '\0' + id) return;
       const ts = await import('typescript');
-      const entry = path.resolve('node_modules/latkit/dist/index.d.ts');
+      const entry = path.join(kit, 'dist/index.d.ts');
       const program = ts.createProgram([entry], {
         noLib: true,
         types: [],

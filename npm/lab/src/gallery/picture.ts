@@ -4,4 +4,8 @@ export interface Picture {
   camera?: Camera;
   fit?: Fit;
   sources?: Data[];
+  /** Frame and output size for a still render. */
+  elapsed?: number;
+  at?: number;
+  size?: readonly [number, number];
 }

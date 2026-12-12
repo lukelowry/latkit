@@ -164,13 +164,8 @@ function start(hash: string) {
   });
 }
 
-// The checks runner owns a same-origin iframe per scene.
-declare global {
-  interface Window {
-    lab?: { shot: typeof Shot; readonly current?: Session; close: () => void };
-  }
-}
-if (window !== window.parent)
+// The local browser gate and the checks iframe inspect the active session.
+if (import.meta.env.DEV || window !== window.parent)
   window.lab = {
     shot: Shot,
     get current() {

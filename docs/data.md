@@ -4,7 +4,7 @@
 
 This example has three buses and two branches. Each branch references its terminal buses by ID. `kv` is nominal voltage in kV. `vm` is voltage magnitude in per unit on that base.
 
-```{literalinclude} ../npm/test/consumer/three-bus.ts
+```{literalinclude} ../npm/lab/src/gallery/network.ts
 :language: typescript
 :start-at: export function threeBusGrid
 :end-before: export function voltageDiagram

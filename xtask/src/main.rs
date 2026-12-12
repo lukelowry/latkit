@@ -12,7 +12,7 @@
 //!   - `npm`: lints the browser crates, builds the npm package as a release does and holds its WebAssembly to its size
 //!     budget, then lints, documents, type-checks, and tests it. Local `check` also runs the
 //!     browser gate over that build.
-//! - `browser`: the browser gate (`npm/examples/gate/gate.ts`) over a fresh `wasm --dev`. Checks
+//! - `browser`: the browser gate (`npm/lab/gate/gate.ts`) over a fresh `wasm --dev`. Checks
 //!   that every shader variant's pipelines compile in Chrome within budget, and that every example
 //!   page draws and responds to the pointer without errors or missed frames. On `SwiftShader`,
 //!   which Linux always uses, checks only that every pipeline compiles, since pages and times need
@@ -36,7 +36,7 @@
 //! - `package-browser`: draws the bundled consumer from `package-test` in a local browser.
 //! - `release`: runs `npm/release.mjs`, which verifies or publishes each artifact, then tags the
 //!   release.
-//! - `examples [--open]`: `wasm --dev`, then serves the example suite at <http://127.0.0.1:5200>.
+//! - `examples [--open]`: `wasm --dev`, then serves the lab at <http://127.0.0.1:5370>.
 //!   `--open` opens it in the browser once it is ready.
 
 use std::path::{Path, PathBuf};
@@ -60,10 +60,10 @@ fn main() -> ExitCode {
         "version" => version(),
         "package" => in_scratch(package),
         "package-test" => in_scratch(package_test),
-        "package-browser" => run("node", &["npm/examples/gate/package.ts"]),
+        "package-browser" => run("node", &["npm/lab/gate/package.ts"]),
         "release" => run("node", &["npm/release.mjs"]),
         "examples" => build_wasm(true, "npm", ShaderGate::Skip).and_then(|_| {
-            let mut vite = vec!["--dir", "npm/examples", "exec", "vite"];
+            let mut vite = vec!["--dir", "npm/lab", "exec", "vite"];
             if std::env::args().any(|a| a == "--open") {
                 vite.push("--open");
             }
@@ -190,10 +190,10 @@ fn browser() -> Result {
 /// itself: the integer scans and sorts against a CPU reference, the package's views, exports, and
 /// recovery, and the WebGL2 device through the Rust API.
 fn browser_gate(shaders: &str) -> Result {
-    run("node", &["npm/examples/gate/gate.ts", shaders])?;
-    run("node", &["npm/examples/gate/webgl2.ts", shaders, "--integer"])?;
-    run("node", &["npm/examples/gate/webgl2-runtime.ts"])?;
-    run("node", &["npm/examples/gate/webgl2-driver.ts"])
+    run("node", &["npm/lab/gate/gate.ts", shaders])?;
+    run("node", &["npm/lab/gate/webgl2.ts", shaders, "--integer"])?;
+    run("node", &["npm/lab/gate/webgl2-runtime.ts"])?;
+    run("node", &["npm/lab/gate/webgl2-driver.ts"])
 }
 
 /// Builds the npm modules and wrapper. Returns Cargo's output directory; local gate builds
@@ -304,7 +304,7 @@ fn package_test(consumer: &str) -> Result {
             tarball,
         ],
     )?;
-    run("node", &["npm/examples/gate/verify-package.ts", consumer])?;
+    run("node", &["npm/lab/gate/verify-package.ts", consumer])?;
     run("node", &["npm/build.mjs", "verified", sha256])
 }
 

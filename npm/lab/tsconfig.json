@@ -16,5 +16,5 @@
       "latkit-bindings": ["./node_modules/latkit/pkg/latkit.d.ts"]
     }
   },
-  "include": ["src", "server", "vite.config.ts"]
+  "include": ["src", "server", "scripts", "vite.config.ts"]
 }

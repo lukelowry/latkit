@@ -2,7 +2,7 @@
  * Formats the results as a text table: per scenario, a row per phase and measure, a column per
  * size, and each row's growth exponent.
  */
-import type { Listed } from './page/main.ts';
+import type { Listed } from '../npm/lab/src/bench/main.ts';
 import type { Summary, Verdict } from './judge.ts';
 
 const ms = (v: number) => v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0);

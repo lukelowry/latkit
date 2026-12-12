@@ -26,12 +26,15 @@ export class Timeline implements Shown {
   });
   readonly #time = el('output', '', '0.00 s');
 
+  readonly #options: TimelineOptions;
+
   constructor(
-    private readonly options: TimelineOptions,
+    options: TimelineOptions,
     footer: HTMLElement,
     key: (key: string, run: () => void) => void,
     signal: AbortSignal,
   ) {
+    this.#options = options;
     const { span, replay } = options;
     this.#span = span ?? [0, 0];
     this.#rates = options.rates ?? [1];
@@ -78,7 +81,7 @@ export class Timeline implements Shown {
 
   /** Goes live at the end of the recording, or plays a recorded span on. */
   play(): void {
-    if (this.options.span) this.#set('playing');
+    if (this.#options.span) this.#set('playing');
     else {
       this.#set('live');
       this.playhead.at = this.#span[1];
@@ -88,7 +91,7 @@ export class Timeline implements Shown {
 
   /** Plays the last `replay.seconds` at `replay.rate`, then goes live. */
   replay(): void {
-    const { replay } = this.options;
+    const { replay } = this.#options;
     if (!replay) return;
     this.#set('playing');
     this.playhead.at = Math.max(this.#span[0], this.#span[1] - replay.seconds);
@@ -97,7 +100,7 @@ export class Timeline implements Shown {
 
   extend(end: number): void {
     this.#first ??= end;
-    this.#span = [Math.max(this.#first, end - (this.options.keep ?? Infinity)), end];
+    this.#span = [Math.max(this.#first, end - (this.#options.keep ?? Infinity)), end];
     this.playhead.span = this.#span;
     this.#range();
   }
@@ -123,12 +126,12 @@ export class Timeline implements Shown {
     const was = this.mode === 'live';
     this.mode = mode;
     this.#label();
-    if (was !== (mode === 'live')) this.options.change?.(mode === 'live');
+    if (was !== (mode === 'live')) this.#options.change?.(mode === 'live');
   }
 
   #label(): void {
     this.#toggle.textContent =
-      this.mode !== 'paused' ? 'Pause' : this.options.span ? 'Play' : 'Live';
+      this.mode !== 'paused' ? 'Pause' : this.#options.span ? 'Play' : 'Live';
     this.#toggle.append(el('kbd', '', 'K'));
   }
 
@@ -142,6 +145,6 @@ export class Timeline implements Shown {
   #show(at: number): void {
     this.#slider.value = String(at);
     this.#time.value = `${at.toFixed(2)} s`;
-    this.options.show?.(at);
+    this.#options.show?.(at);
   }
 }

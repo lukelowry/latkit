@@ -3,7 +3,7 @@
 //! for drawing. Here they read only fields, with sampled fields read at one axis coordinate.
 
 use std::cell::{OnceCell, RefCell};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use rustc_hash::FxHashMap;
 
@@ -23,6 +23,10 @@ struct SampleRead {
     step: bool,
 }
 
+/// A weak handle reserves the address of a dropped input until its extent leaves the cache.
+/// This keeps temporary expressions distinct without retaining their subtrees.
+type Fits = FxHashMap<(*const Node, bool), (Weak<Node>, [f64; 2])>;
+
 /// The rows an expression reads: a table, and every dataset its joins may name.
 pub(crate) struct Rows<'a> {
     pub(crate) table: &'a Table,
@@ -35,7 +39,7 @@ pub(crate) struct Rows<'a> {
     /// Where each read samples its field, found once for every row.
     points: RefCell<FxHashMap<SampleRead, SamplePoint>>,
     /// Extents already computed, keyed by their input node and whether they cover its history.
-    fitted: RefCell<FxHashMap<(*const Node, bool), [f64; 2]>>,
+    fitted: RefCell<Fits>,
     /// The texts `contains` looks for, lowercased once.
     lowered: RefCell<FxHashMap<Arc<str>, Arc<str>>>,
     /// The dataset that holds `table`, found the first time a field is read through a reference.
@@ -232,7 +236,7 @@ impl<'a> Rows<'a> {
     /// no value.
     fn fit(&self, input: &Expr, history: bool) -> [f64; 2] {
         let key = (Arc::as_ptr(&input.0), history);
-        if let Some(&extent) = self.fitted.borrow().get(&key) {
+        if let Some(&(_, extent)) = self.fitted.borrow().get(&key) {
             return extent;
         }
         let extent = if history
@@ -249,7 +253,7 @@ impl<'a> Rows<'a> {
             self.row_extent(input)
         }
         .unwrap_or([0., 1.]);
-        self.fitted.borrow_mut().insert(key, extent);
+        self.fitted.borrow_mut().insert(key, (Arc::downgrade(&input.0), extent));
         extent
     }
 

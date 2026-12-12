@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { Data, field, type Mark } from 'latkit';
 import { BASE, angles, flows, shifts } from './flow.ts';
 import { readCase } from './grids.ts';
-import type { Picture } from './render.ts';
+import type { Picture } from '../../npm/lab/src/gallery/picture.ts';
 
 /** Reads each bus's frequency deviation in hertz from the file `record.ts` writes. */
 function frequency(): Float32Array {
@@ -63,7 +63,7 @@ export default async function (): Promise<Picture> {
     '../../crates/latkit-cli/examples/branch-opening/states.geojson',
     import.meta.url,
   );
-  const maps = new URL('../../npm/examples/public/maps/', import.meta.url);
+  const maps = new URL('../../npm/lab/public/maps/', import.meta.url);
   const coastline = fs.readFileSync(new URL('coastline.geojson.gz', maps));
   const countries = fs.readFileSync(new URL('countries.geojson.gz', maps));
   const states = await Data.read(fs.readFileSync(usa), { name: 'states' });

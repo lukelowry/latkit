@@ -13,11 +13,11 @@ The diagram shows the synthetic Hawaii40 case for Oʻahu, with 37 buses, 89 bran
 
 ## Explore the diagram
 
-From the latkit checkout, run `cargo xtask examples --open`, choose **Gallery**, then **Hawaiʻi one-line**. It draws the scene and drawing data below. Zoom in on a transformer, or click a conductor to inspect its drawing row.
+From the latkit checkout, run `cargo xtask examples --open`, open **Scenes** and select **Hawaiʻi one-line**. It draws the scene and drawing data below. Zoom in on a transformer, or click a conductor to inspect its drawing row.
 
 ## Render the diagram
 
-Download the {download}`scene <../gallery/hawaii/scene.json>`, {download}`drawing data <../gallery/hawaii/data.json>` and {download}`camera <../gallery/hawaii/camera.json>` to one directory. With the [CLI installed](../installation.md), run these commands there.
+Download the {download}`scene <../../npm/lab/src/gallery/hawaii/scene.json>`, {download}`drawing data <../../npm/lab/src/gallery/hawaii/data.json>` and {download}`camera <../../npm/lab/src/gallery/hawaii/camera.json>` to one directory. With the [CLI installed](../installation.md), run these commands there.
 
 ```sh
 latkit validate scene.json -d data.json

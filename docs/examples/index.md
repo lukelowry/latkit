@@ -58,22 +58,24 @@ cargo build --locked -p latkit-cli --profile cli
 
 ## Try the browser examples
 
-From a checkout, run `cargo xtask examples --open` and choose an example.
+From a checkout, run `cargo xtask examples --open`. Press `/` to find a scene or `X` to export it.
 
-| Example         | What to try                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------- |
-| Power grids     | Explore synthetic cases on a map or globe.                                                  |
-| One-line        | Toggle breakers, loading gauges, and flow animation on a generated schematic.               |
-| One-line editor | Place busbars, connect circuits, and attach equipment on a 69/138 kV drawing.               |
-| Soft body       | Fling the Stanford bunny, then replay its history.                                          |
-| Orbits          | Move the pointer through the galaxy to magnify nearby bodies.                               |
-| Telemetry       | Monitor up to 10,000 signals live, replay a recording, or play a day fetched as time tiles. |
-| Chaos           | Compare a phase portrait with its time plot. Drag the playhead to rewind.                   |
-| Gallery         | Explore and export selected examples from this page.                                        |
+| Scene          | What to try                                                        |
+| -------------- | ------------------------------------------------------------------ |
+| Harmonic field | Change the waveform and channel count.                             |
+| Phase space    | Compare a phase portrait with its time plot.                       |
+| Live telemetry | Stream signals, replay a recording or explore a day in time tiles. |
+| Graph layout   | Switch between layered and stress layouts.                         |
+| Power grids    | Explore synthetic cases on a map or globe.                         |
+| One-line       | Toggle breakers, gauges and flow animation.                        |
+| Network editor | Place busbars, connect circuits and attach equipment.              |
+| Marker lab     | Compare marker shapes, sizes and colors.                           |
+| Soft body      | Fling the Stanford bunny, then replay its history.                 |
+| Orbits         | Move the pointer to magnify nearby bodies.                         |
 
-In **One-line editor**, choose **New drawing** to start a blank sheet. Place a 69 kV bus and a 138 kV bus, then use **Connect buses** to draw between them. The circuit takes a transformer at the voltage change. **Undo** reverses one edit, including a complete drag.
+In **Network editor**, choose **New drawing**. Place a 69 kV bus and a 138 kV bus, then choose **Connect buses**. A transformer appears at the voltage change. **Undo** reverses one edit, including a complete drag.
 
-[Browser example source](https://github.com/lukelowry/latkit/tree/main/npm/examples).
+Use **Checks** to verify scenes, **Benchmarks** to measure workloads and **CLI** to render the sample recording. [View the lab source](https://github.com/lukelowry/latkit/tree/main/npm/lab).
 
 ```{toctree}
 :hidden:

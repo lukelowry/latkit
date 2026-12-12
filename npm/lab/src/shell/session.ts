@@ -57,11 +57,12 @@ export class Session implements Context<State> {
   onPick = () => {};
   refresh = () => {};
 
-  constructor(
-    readonly id: string,
-    readonly settings: State,
-    title: string,
-  ) {
+  readonly id: string;
+  readonly settings: State;
+
+  constructor(id: string, settings: State, title: string) {
+    this.id = id;
+    this.settings = settings;
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', title);
     $('#drawing').replaceChildren(this.canvas);

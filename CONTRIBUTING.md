@@ -8,7 +8,7 @@
 | [`latkit-js`](crates/latkit-js)   | The WebAssembly bindings the npm package wraps                     |
 | [npm `latkit`](npm)               | The library in the browser, with types for every scene             |
 | [`latkit-cli`](crates/latkit-cli) | Pictures and video of scenes, from JSON or binary data             |
-| [Examples](npm/examples)          | Small examples to copy, and the browser gate that tests them       |
+| [Latkit Lab](npm/lab)             | Interactive scenes, checks, benchmarks and the local browser gate  |
 | [Benchmark](benchmark)            | Every scenario at a few sizes, checked against committed baselines |
 | [Docs](docs)                      | The site on [Read the Docs](https://latkit.readthedocs.io)         |
 | [Gallery](docs/gallery)           | The documentation's pictures, each drawn by latkit                 |
@@ -23,7 +23,7 @@ You need Rust (pinned in `rust-toolchain.toml`), Node.js 24, pnpm 10.30, and uv 
 
 ```sh
 pnpm install
-cargo xtask examples --open   # the example pages at http://127.0.0.1:5200
+cargo xtask examples --open   # the lab at http://127.0.0.1:5370
 cargo xtask check             # format, lint, tests and the local browser gate
 cargo xtask bench --quick     # every benchmark scenario once, at its smallest size
 ```
@@ -67,12 +67,14 @@ Drawing the pictures also needs the npm package, built with `cargo xtask wasm`.
 
 ## Browser performance checks
 
-The browser gate compiles each pipeline cold in Chrome (800 ms limit), then opens each example
-without a shader cache. It checks the gallery's monitor traces and exercises input and
-image export on pages with the example controls. Console errors, first-use
-pipeline compilation, and missing exports fail immediately. A page gets one cold retry if a
-view takes over 1,000 ms to draw its first frame or the page misses consecutive display frames.
-SwiftShader checks shader compilation and monitor rendering without GPU timing limits.
+The local gate compiles each pipeline in Chrome with an 800 ms limit. It launches a fresh browser
+per scene with the shader cache disabled. A blank page measures the display rate before navigation.
+Each scene has 1,000 ms from navigation to its first frame, including visible traces for the two
+monitors. A slow start or consecutive missed frames gets one cold retry.
+
+The gate also checks input and PNG downloads. Console errors, first-use pipeline compilation and
+missing downloads fail immediately. SwiftShader checks compilation and monitor rendering without
+GPU timing limits.
 
 latkit requests pipelines before drawing and polls
 [`KHR_parallel_shader_compile`](https://registry.khronos.org/webgl/extensions/KHR_parallel_shader_compile/)

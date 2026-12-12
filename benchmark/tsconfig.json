@@ -14,5 +14,5 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable", "ESNext.Disposable"],
     "paths": { "latkit-bindings": ["../npm/pkg/latkit.d.ts"] }
   },
-  "include": ["*.ts", "page"]
+  "include": ["*.ts"]
 }

@@ -16,6 +16,7 @@ export default function (): Picture {
 
   return {
     sources: [run],
+    size: [1200, 720],
     camera: { x: [0, 24], y: [30, 90] },
     scene: {
       space: {

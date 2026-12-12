@@ -1,13 +1,15 @@
 import { Data } from 'latkit';
 import type { Picture } from './picture.ts';
 
-import recording from './john-day.latk?url';
+export default async function draw(): Promise<Picture> {
+  return voltageDip(await Data.read(new URL('./john-day.latk', import.meta.url).href));
+}
 
 // WECC 240, bus 4005. Both samples at each fault boundary are retained.
-export default async function voltageDip(): Promise<Picture> {
-  const grid = await Data.read(recording);
+export function voltageDip(grid: Data): Picture {
   return {
     sources: [grid],
+    size: [1200, 720],
     camera: { x: [0.8, 1.6], y: [0.9, 1.1] },
     scene: {
       space: {
