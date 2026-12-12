@@ -1,0 +1,25 @@
+{
+  "space": {
+    "plot": {
+      "x": {
+        "label": "Time (s)"
+      },
+      "y": {
+        "label": "Signal"
+      },
+      "ahead": false
+    }
+  },
+  "theme": "dark",
+  "title": {
+    "text": "Sensor response"
+  },
+  "marks": [
+    {
+      "lines": ["demo", "Sensor"],
+      "trace": "reading",
+      "color": "#7fe1d1",
+      "width": 2.3
+    }
+  ]
+}
