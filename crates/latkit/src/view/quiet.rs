@@ -2,7 +2,8 @@
 //! lie wherever their values do, so a line that sits still would draw a segment for every frame on
 //! the same pixel. A bucket whose frames, in every row, lie within a pixel each way draws instead as
 //! its box's diagonal, from both fields' least to their greatest (see `Shape::Boxes`), which is
-//! within a pixel of each of its frames. Elsewhere it draws as its eight entries below, down to
+//! within a pixel of each of its frames. A side that draws the samples' coordinate spreads as far as
+//! the bucket's frames do. Elsewhere it draws as its eight entries below, down to
 //! frames. The budget may draw wider buckets. A bucket with a gap descends to finer entries,
 //! or leaves a gap in each interrupted row when the budget requires that level.
 //!
@@ -28,6 +29,8 @@ pub(crate) struct Quiet {
     buckets: FxHashMap<(u32, u64), Bucket>,
     last: Option<(PlanKey, Arc<[Run]>)>,
     pub(super) tiled: bool,
+    /// Which side draws the samples' coordinate rather than its field's values, if one does.
+    pub(super) coordinate: Option<usize>,
     pub(super) requests: Arc<[Run]>,
     needed: Vec<Run>,
 }
@@ -62,7 +65,7 @@ impl Quiet {
         let key = PlanKey {
             history: fields.map(Samples::append_history),
             frames,
-            choice: Choice { within: within.into(), floor },
+            choice: Choice { within: within.into(), floor, coordinate: self.coordinate },
             tiled: self.tiled,
         };
         if let Some((old, runs)) = &self.last
@@ -80,7 +83,7 @@ impl Quiet {
         let mut runs = Vec::new();
         let mut start = key.frames.start;
         if let Some((old, prior)) = &self.last {
-            if old.history != key.history {
+            if old.history != key.history || old.choice.coordinate != key.choice.coordinate {
                 self.buckets.clear();
             } else if old.tiled == key.tiled
                 && old.frames.start == start
@@ -177,7 +180,15 @@ impl Quiet {
             let bucket = self.buckets.entry((level, entry)).or_default();
             let fits = level <= choice.floor
                 || choice.within.is_some_and(|within| {
-                    let spread = bucket.spread.get_or_insert_with(|| fields.map(|s| s.widest(level, entry)));
+                    let spread = bucket.spread.get_or_insert_with(|| {
+                        std::array::from_fn(|side| {
+                            if choice.coordinate == Some(side) {
+                                coordinate_spread(fields[side], level, entry)
+                            } else {
+                                fields[side].widest(level, entry)
+                            }
+                        })
+                    });
                     spread[0] <= within[0] && spread[1] <= within[1]
                 });
             if fits
@@ -208,12 +219,22 @@ impl Quiet {
     }
 }
 
-/// How a line chooses its buckets: the most their frames may spread across and up, and the level
-/// whose buckets draw whatever they span.
+/// How a line chooses its buckets: the most their frames may spread across and up, the level whose
+/// buckets draw whatever they span, and which side draws the coordinate.
 #[derive(Clone, Copy, PartialEq)]
 struct Choice {
     within: Option<[f32; 2]>,
     floor: u32,
+    coordinate: Option<usize>,
+}
+
+/// How far bucket `entry` of `level` spreads across the axis coordinate, from its first frame's to
+/// its last's.
+fn coordinate_spread(samples: &Samples, level: u32, entry: u64) -> f32 {
+    match (samples.coordinate(level, entry, 0), samples.coordinate(level, entry, 1)) {
+        (Some(first), Some(last)) => (last - first) as f32,
+        _ => f32::INFINITY,
+    }
 }
 
 /// A box can represent a row when both fields are present throughout, or either is absent

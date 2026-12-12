@@ -11,6 +11,6 @@ Each closed contour has a different color. The ripples shift phase from one cont
 node docs/gallery/render.ts tides
 ```
 
-```{literalinclude} ../gallery/tides.ts
+```{literalinclude} ../../npm/lab/src/gallery/tides.ts
 :language: typescript
 ```

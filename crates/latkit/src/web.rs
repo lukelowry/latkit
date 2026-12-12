@@ -270,7 +270,7 @@ fn tick(frames: &Rc<RefCell<Frames>>, now: f64) {
     let mapping = gpu.0.lock().readbacks.mapping() > 0;
     let again = mapping
         || !frames.borrow().listeners.is_empty()
-        || playheads.iter().any(Playhead::playing)
+        || playheads.iter().any(Playhead::moves)
         || canvases.iter().any(|c| c.borrow().wants_frame());
     if again {
         schedule(frames);
@@ -463,8 +463,8 @@ const MOST_PLAYED: f64 = 0.25;
 
 /// A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
 /// while it plays. Views on one `Gpu` that follow it show the same coordinate in the same animation
-/// frame, and the page runs nothing per frame to move them. Scrubbing a view that follows it moves
-/// it, and every other view that follows it.
+/// frame, and the page runs nothing per frame to move them. Dragging the playhead line of a view
+/// that follows it, or clicking elsewhere on its plot, moves it, and every other view that follows it.
 #[derive(Clone)]
 pub struct Playhead(Rc<RefCell<Moving>>);
 
@@ -476,9 +476,8 @@ pub enum AtEnd {
     Stop,
     /// It wraps to the other end.
     Loop,
-    /// Playing forward, it rests there, and plays on at its rate when the span grows, as a
-    /// recording's does. It meets a growing end at the pace the end moves, so it does not stop
-    /// at each arrival. Playing backward, it stops.
+    /// Playing forward, it waits there, still playing, and moves to each new end as the span grows,
+    /// so it sits on a growing recording's newest sample. Playing backward, it stops.
     Wait,
 }
 
@@ -500,12 +499,6 @@ struct Moving {
     span: Option<[f64; 2]>,
     /// What it does at the end of its span it plays toward.
     at_end: AtEnd,
-    /// Whether it plays along the end of its span (see [`Playhead::set_live`]).
-    live: bool,
-    /// How the end of its span moves, heard while it plays toward an end it rests at.
-    trail: crate::time::Live,
-    /// Whether it rests at the end of its span until the span grows.
-    resting: bool,
     /// The animation frame time it last played at, in seconds. `None` until it plays a frame.
     played: Option<f64>,
     followers: Vec<Weak<RefCell<Held>>>,
@@ -515,6 +508,14 @@ struct Moving {
     untold: Vec<PlayheadEvent>,
     /// Whether its listeners are hearing an event.
     telling: bool,
+}
+
+impl Moving {
+    /// Whether it plays forward and waits on the end of its span for the span to grow.
+    fn waits(&self) -> bool {
+        let at_end = self.span.is_some_and(|[_, end]| self.at >= end);
+        self.playing && self.at_end == AtEnd::Wait && self.rate > 0.0 && at_end
+    }
 }
 
 impl Playhead {
@@ -527,9 +528,6 @@ impl Playhead {
             playing: false,
             span: None,
             at_end: AtEnd::Stop,
-            live: false,
-            trail: crate::time::Live::default(),
-            resting: false,
             played: None,
             followers: Vec::new(),
             listeners: Vec::new(),
@@ -545,21 +543,13 @@ impl Playhead {
     }
 
     /// Moves it to `at`, within its span, and every view that follows it at once. A coordinate that
-    /// is not finite changes nothing. A live playhead stops playing along the end of its span. One
-    /// that rested at the end of its span plays on from `at`.
+    /// is not finite changes nothing. One that plays plays on from `at`.
     pub fn seek(&self, at: f64) {
-        let (live, rested) = self.leave();
-        if live {
-            self.set_playing(false);
-        }
         self.place(at);
-        if rested && !live {
-            self.wake();
-        }
         self.tell();
     }
 
-    /// Moves it to `at`, within its span, as [`seek`](Playhead::seek) does without leaving live.
+    /// Moves it to `at`, within its span, noting the move for its listeners.
     fn place(&self, at: f64) {
         {
             let mut moving = self.0.borrow_mut();
@@ -573,47 +563,9 @@ impl Playhead {
         self.moved();
     }
 
-    /// Requested playback rate in axis units per second. While live, the measured rate of the
-    /// span's end. Playback can slow as it approaches a growing end.
+    /// Playback rate in axis units per second, backward when negative.
     pub fn rate(&self) -> f64 {
-        let moving = self.0.borrow();
-        if moving.live { moving.trail.rate() } else { moving.rate }
-    }
-
-    /// Whether it plays along the end of its span as the span grows (see
-    /// [`set_live`](Playhead::set_live)).
-    pub fn live(&self) -> bool {
-        self.0.borrow().live
-    }
-
-    /// Plays along the end of its span while the page extends the span as data arrives, as a
-    /// recording does. It trails the end by a little more than the time between arrivals, at the
-    /// rate the end moves, so data that arrives in uneven chunks plays at an even pace, and it eases
-    /// to a stop at the end when no more arrives. It starts at the end. Seeking, playing, or pausing
-    /// stops it, as does turning it off, which pauses it where it is.
-    pub fn set_live(&self, live: bool) {
-        if !live {
-            self.pause();
-            return;
-        }
-        let end = {
-            let mut moving = self.0.borrow_mut();
-            (moving.live, moving.resting) = (true, false);
-            moving.trail = crate::time::Live::default();
-            moving.span.map(|[_, end]| end)
-        };
-        if let Some(end) = end {
-            self.place(end);
-        }
-        self.wake();
-        self.tell();
-    }
-
-    /// Stops playing along the end of its span, and resting there. Says whether it was live, and
-    /// whether it rested.
-    fn leave(&self) -> (bool, bool) {
-        let mut moving = self.0.borrow_mut();
-        (std::mem::take(&mut moving.live), std::mem::take(&mut moving.resting))
+        self.0.borrow().rate
     }
 
     /// Plays from the next animation frame, requesting it for every view that follows.
@@ -638,32 +590,32 @@ impl Playhead {
         }
     }
 
-    /// Whether it plays.
+    /// Whether it plays, moving or, with [`AtEnd::Wait`], waiting on the end of its span.
     pub fn playing(&self) -> bool {
         self.0.borrow().playing
     }
 
+    /// Whether it plays and does not wait on the end of its span, so it moves each frame.
+    fn moves(&self) -> bool {
+        let moving = self.0.borrow();
+        moving.playing && !moving.waits()
+    }
+
     /// Plays at `rate` axis units per second from the next animation frame, backward when negative.
     /// At the end of its span it does what [`AtEnd`] says. A rate of 0, or one that is not finite,
-    /// pauses it. A live playhead stops playing along the end of its span.
+    /// pauses it.
     pub fn play(&self, rate: f64) {
         if !(rate.is_finite() && rate != 0.0) {
             self.pause();
             return;
         }
-        self.leave();
-        {
-            let mut moving = self.0.borrow_mut();
-            moving.rate = rate;
-            moving.trail = crate::time::Live::default();
-        }
+        self.0.borrow_mut().rate = rate;
         self.wake();
         self.tell();
     }
 
-    /// Stops it where it is, live or not.
+    /// Stops it where it is.
     pub fn pause(&self) {
-        self.leave();
         self.set_playing(false);
         self.tell();
     }
@@ -674,18 +626,21 @@ impl Playhead {
     }
 
     /// Keeps it between the two coordinates of `span`, in either order, moving it inside if it is
-    /// out. `None`, or a span that is not finite, lets it move anywhere. A playhead that rests at
-    /// the end plays on when the end moves.
+    /// out. `None`, or a span that is not finite, lets it move anywhere. One that waits on the end
+    /// moves to the new end (see [`AtEnd::Wait`]).
     pub fn set_span(&self, span: Option<[f64; 2]>) {
         let span = span.filter(|s| s.iter().all(|v| v.is_finite())).map(|[a, b]| [a.min(b), a.max(b)]);
-        let resumes = {
+        let (at, resume) = {
             let mut moving = self.0.borrow_mut();
-            let grew = span.is_some_and(|[_, end]| moving.span.is_none_or(|[_, last]| end > last));
+            let waits = moving.waits();
             moving.span = span;
-            grew && moving.resting
+            match span {
+                Some([_, end]) if waits => (end, false),
+                _ => (moving.at, waits && span.is_none()),
+            }
         };
-        self.place(self.at());
-        if resumes {
+        self.place(at);
+        if resume {
             self.wake();
         }
         self.tell();
@@ -696,13 +651,18 @@ impl Playhead {
         self.0.borrow().at_end
     }
 
-    /// Sets what it does at the end of its span it plays toward. One that rested there for the
-    /// span to grow no longer plays on when it does, unless it is live.
+    /// Sets what it does at the end of its span it plays toward. One that waited on the end there
+    /// moves again, so its next frame stops or loops it.
     pub fn set_at_end(&self, at_end: AtEnd) {
-        let mut moving = self.0.borrow_mut();
-        moving.at_end = at_end;
-        if !moving.live && at_end != AtEnd::Wait {
-            moving.resting = false;
+        let waited = {
+            let mut moving = self.0.borrow_mut();
+            let waited = moving.waits();
+            moving.at_end = at_end;
+            waited
+        };
+        if waited && self.moves() {
+            self.wake();
+            self.tell();
         }
     }
 
@@ -738,38 +698,20 @@ impl Playhead {
             }
             let step = moving.played.map_or(0.0, |played| (now - played).clamp(0.0, MOST_PLAYED));
             moving.played = Some(now);
-            // Whether it plays toward an end it rests at until the span grows.
-            let grows = moving.live || (moving.at_end == AtEnd::Wait && moving.rate > 0.0);
-            let (at, playing) = match moving.span {
-                // Live, it rests until it has a span.
-                None if moving.live => (moving.at, false),
-                Some([low, high]) if grows => {
-                    moving.trail.heard(high, now);
-                    if moving.live {
-                        // It plays along the end, and rests until the rate is known.
-                        let at = moving.trail.next(moving.at, high, step).max(low);
-                        (at, at < high && moving.trail.rate() > 0.0)
-                    } else {
-                        let at = moving.trail.played(moving.at, moving.rate, high, step).max(low);
-                        (at, at < high)
-                    }
+            let mut at = moving.at + moving.rate * step;
+            let mut playing = true;
+            if let Some([low, high]) = moving.span {
+                if moving.at_end == AtEnd::Loop && high > low {
+                    at = low + (at - low).rem_euclid(high - low);
+                } else {
+                    at = at.clamp(low, high);
+                    // It stops at the end it plays toward, unless it waits there for the span to
+                    // grow.
+                    let forward = moving.rate > 0.0;
+                    let stops = if forward { at >= high && moving.at_end != AtEnd::Wait } else { at <= low };
+                    playing = !stops;
                 }
-                span => {
-                    let mut at = moving.at + moving.rate * step;
-                    let mut playing = true;
-                    if let Some([low, high]) = span {
-                        if moving.at_end == AtEnd::Loop && high > low {
-                            at = low + (at - low).rem_euclid(high - low);
-                        } else {
-                            at = at.clamp(low, high);
-                            // It stops at the end it plays toward.
-                            playing = !((moving.rate > 0.0 && at >= high) || (moving.rate < 0.0 && at <= low));
-                        }
-                    }
-                    (at, playing)
-                }
-            };
-            moving.resting = grows && !playing;
+            }
             let moved = at.to_bits() != moving.at.to_bits();
             moving.at = at;
             (moved, playing)
@@ -879,8 +821,8 @@ impl PageView {
         f(&self.0.borrow().view)
     }
 
-    /// Follows `playhead`, showing its coordinate from now on, or follows none. Scrubbing the view
-    /// moves the playhead it follows.
+    /// Follows `playhead`, showing its coordinate from now on, or follows none. Moving the
+    /// view's coordinate, by its playhead line or a click, moves the playhead it follows.
     pub fn follow(&self, playhead: Option<&Playhead>) {
         let old = std::mem::replace(&mut self.0.borrow_mut().playhead, playhead.cloned());
         if let Some(old) = old {
@@ -925,8 +867,8 @@ impl PageView {
         })))
     }
 
-    /// Sends the view's pending events to its listeners as one batch. A scrub moves the playhead the
-    /// view follows first.
+    /// Sends the view's pending events to its listeners as one batch. A move of the coordinate shown
+    /// moves the playhead the view follows first.
     fn dispatch(&self) {
         let (events, listeners, playhead) = {
             let mut held = self.0.borrow_mut();
@@ -1359,6 +1301,7 @@ impl Painted {
                 Cursor::Grab => "grab",
                 Cursor::Grabbing => "grabbing",
                 Cursor::Crosshair => "crosshair",
+                Cursor::Across => "ew-resize",
             };
             let _ = element.style().set_property("cursor", css);
         }

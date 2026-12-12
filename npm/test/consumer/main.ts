@@ -1,4 +1,18 @@
-import { load, field, Data, Gpu, Patch, Shot, TileWriter, Tiles, View, type Scene } from 'latkit';
+import {
+  load,
+  field,
+  Data,
+  Gpu,
+  Patch,
+  Playhead,
+  Shot,
+  TileWriter,
+  Tiles,
+  View,
+  type Camera,
+  type Sample,
+  type Scene,
+} from 'latkit';
 import { quickstart } from './quickstart';
 import wasmUrl from 'latkit/wasm?url';
 import jobsUrl from 'latkit/jobs?url';
@@ -43,6 +57,133 @@ const scene: Scene = {
     },
   ],
 };
+
+/**
+ * A recording drawn as it is written: a monitor of 2,000 rows whose playhead waits on the newest
+ * sample, and a line of `[x, y]` whose x lands a batch after its y.
+ */
+async function recorded(gpu: Gpu): Promise<void> {
+  const files = new Map<string, Uint8Array>();
+  const save = (path: string, bytes: Uint8Array) => {
+    files.set(path, bytes);
+    return Promise.resolve();
+  };
+  const rows = 2000;
+  const writer = await TileWriter.create(
+    new Patch('live')
+      .axis('time', 's')
+      .replace('Bus', { count: rows })
+      .replace('Phasor', { count: 1 })
+      .toBytes(),
+    {
+      recording: 'live',
+      store: {
+        put: save,
+        publish: save,
+        read: (path) => Promise.resolve(files.get(path) ?? new Response(null, { status: 404 })),
+      },
+    },
+  );
+  const source = await writer.source();
+  const hidden = { hidden: true, grid: false };
+  const shown = async (marks: Scene['marks'], camera: Camera) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.width = canvas.style.height = '128px';
+    document.body.append(canvas);
+    const space = { plot: { x: hidden, y: hidden } };
+    const view = await View.create(
+      canvas,
+      { space, ease: 0, marks },
+      { gpu, sources: [source], camera },
+    );
+    view.on('error', (error) => {
+      throw error;
+    });
+    return { view, canvas };
+  };
+  const monitor = await shown([{ lines: ['live', 'Bus'], trace: 'v' }], {
+    x: [-0.4, 0],
+    y: [-1, 1],
+    follow: 'trail',
+  });
+  const phasor = await shown([{ lines: ['live', 'Phasor'], trace: ['x', 'y'], width: 4 }], {
+    x: [-1, 1],
+    y: [-1, 1],
+  });
+  const playhead = new Playhead({ span: [0, 0], atEnd: 'wait' });
+  playhead.play();
+  monitor.view.playhead = playhead;
+
+  // Batches 80 ms apart. Past the first, which compiles, each draws whole as it lands.
+  const frames = 16;
+  for (let batch = 0; batch < 8; batch++) {
+    const t = Float64Array.from({ length: frames }, (_, i) => (batch * frames + i + 1) * 0.005);
+    const v = Float32Array.from({ length: frames * rows }, (_, k) =>
+      Math.sin(t[(k / rows) | 0]! * 9),
+    );
+    await writer.append(new Patch().append('Bus', t, { v }));
+    const end = t[frames - 1]!;
+    playhead.span = [0, end];
+    check(playhead.at === end, 'a waiting playhead moves to the newest sample');
+    const drawn = monitor.view.stats.frames;
+    await until(() => monitor.view.at === end && monitor.view.complete);
+    const late = monitor.view.stats.frames - drawn;
+    check(batch === 0 || late <= 2, `a batch drew whole ${late} frames after it landed`);
+  }
+  // Clearing a waiting playhead's span wakes its attached view.
+  const end = playhead.at;
+  playhead.span = null;
+  await until(() => playhead.at > end);
+  playhead.span = [0, end];
+  // One that waited on the end stops there once it no longer waits.
+  playhead.atEnd = 'stop';
+  await until(() => !playhead.playing);
+
+  // Across the phasor's plot at half its height: its y lands first, then its x.
+  const at = Float64Array.from({ length: frames }, (_, i) => i);
+  const x = Float32Array.from(at, (i) => -0.8 + (1.6 * i) / (frames - 1));
+  await writer.append(new Patch().append('Phasor', at, { y: new Float32Array(frames).fill(0.5) }));
+  const before = await Shot.of(phasor.view).image();
+  const pixels = new Uint32Array(before.rgba.buffer);
+  check(
+    pixels.every((pixel) => pixel === pixels[0]),
+    'a line of [x, y] draws nothing before its x lands',
+  );
+  before.destroy();
+  await writer.append(new Patch().append('Phasor', at, { x }));
+  await phasor.view.done();
+  const [left, top, width, height] = phasor.view.area;
+  const point: [number, number] = [left + width * 0.65, top + height * 0.25];
+  const picked = (await phasor.view.pick(point, { radius: 4 }))[0]?.sample;
+  const hovered = new Promise<Sample | undefined>((resolve) =>
+    phasor.view.on('hovered', ({ hit }) => resolve(hit?.sample)),
+  );
+  const box = phasor.canvas.getBoundingClientRect();
+  phasor.canvas.dispatchEvent(
+    new PointerEvent('pointermove', {
+      clientX: box.left + point[0],
+      clientY: box.top + point[1],
+      pointerId: 1,
+      pointerType: 'mouse',
+      bubbles: true,
+    }),
+  );
+  for (const [how, sample] of [
+    ['pick', picked],
+    ['hover', await hovered],
+  ] as const) {
+    check(
+      sample?.across !== undefined && Math.abs(sample.across - 0.3) < 0.05,
+      `a ${how} on a line of [x, y] gives the x drawn there: ${JSON.stringify(sample)}`,
+    );
+  }
+  for (const { view, canvas } of [monitor, phasor]) {
+    view.destroy();
+    canvas.remove();
+  }
+  playhead.destroy();
+  await writer.destroy();
+}
 
 async function run(custom: boolean, compiled: boolean) {
   let blob: string | undefined;
@@ -280,7 +421,7 @@ async function run(custom: boolean, compiled: boolean) {
     await writer.append(new Patch().append('Signal', at, { v: at.map((t) => t % 2) }));
     await writer.finish();
   } finally {
-    writer.destroy();
+    await writer.destroy();
   }
   const asked: string[] = [];
   const history = new Tiles('history', 'app:history/frames.json', {
@@ -313,6 +454,8 @@ async function run(custom: boolean, compiled: boolean) {
   );
   plot.destroy();
   plotCanvas.remove();
+  // Once, in the default deployment.
+  if (!custom && !compiled) await recorded(secondGpu);
   secondGpu.destroy();
   data.destroy();
   const exampleCanvas = document.createElement('canvas');

@@ -2,17 +2,19 @@
 //! (given directly or read from a TileJSON document). Jobs decode them, and their rows are
 //! appended to the dataset a set draws. Near its focus, the camera picks tiles that draw no larger
 //! than their own pixel size. It splits the tiles drawn largest first, and lists them nearest
-//! first. Tiles decode only the layers a set's marks draw, and decode again for a set whose scene
-//! draws other layers. The job decoding a tile also computes its rows' shapes for their marks, so a
-//! tile arrives with its triangles and paths. A set holds the rows with their shapes, and draws a
-//! dataset of the rows as the tiles wrote them.
+//! first. Each table a set's marks draw is a layer of the tiles, decoded once per tile: a set whose
+//! scene comes to draw other layers decodes only those, and one job decodes every layer a tile
+//! lacks. The job also computes the rows' shapes for their marks, so a tile arrives with its
+//! triangles and paths. A set holds the rows with their shapes, and draws a dataset of the rows as
+//! the tiles wrote them.
 //!
 //! A set's tables hold the rows of the tiles it drew, in the order they arrived. A landing tile
 //! appends its rows, and the pages earlier tiles filled stay as they are. Each table is paged in
 //! table order, and its tiles are the vector tiles drawn, each the span of rows it wrote. A tile
 //! that stops drawing keeps its rows, and draws them again if it returns. This lasts until the rows
-//! that no drawn tile holds outnumber the rows drawn by at least a page. Then every table drops
-//! them at once.
+//! that no drawn tile holds outnumber the rows drawn by at least a page. Then the table drops them
+//! at once. Rows made for an earlier decoding or priority stay drawn until their replacement
+//! lands, so no table empties and refills.
 
 use std::collections::BinaryHeap;
 use std::ops::Range;
@@ -23,8 +25,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::TileKey;
 use super::retry::Retry;
 use super::sets::Updated;
-use super::tiling::{Decoding, Pieces, Requested, Tiling};
-use crate::data::{Field, Id, Keyed, Name, Op, Patch, Snapshot, Table, Values};
+use super::tiling::{Decoding, Drawn, Pieces, Requested, Tiling};
+use crate::data::{Field, Id, Ids, Name, Named, Op, Patch, Snapshot, Table, Values};
 use crate::derive::order::Order;
 use crate::derive::shapes::shapings;
 use crate::derive::sight::{Domain, SPLIT_PX, Sight, meets};
@@ -208,23 +210,120 @@ impl Fetched {
     }
 }
 
-/// Each tile whose rows a set's tables hold, with the span of rows it wrote in each table.
-type Spans = FxHashMap<TileKey, Vec<(Name, Range<u32>)>>;
-
-/// What one set draws of vector tiles. It records the tiles whose rows its dataset holds, with
-/// their spans, and the tiles drawn, nearest the camera's focus first. A stamp records what the
-/// rows were made from: the stamp they were decoded for, and their tables' priorities. `held`
-/// holds the same rows as the dataset, including their derived shape fields.
-pub(crate) struct Drawing {
-    spans: Spans,
+/// What one set draws of one table: the span of rows each tile wrote in it, with the stamp of what
+/// the rows were made from (their decoding and the table's priority), and the tiles drawn, nearest
+/// the camera's focus first.
+#[derive(Clone, Default)]
+struct Layer {
+    spans: FxHashMap<TileKey, (Range<u32>, u64)>,
     drawn: Vec<TileKey>,
-    made: u64,
+}
+
+/// What a layer changes at an update: the tiles it draws, the rows to write for tiles that lack
+/// rows made for the current stamp, and whether to drop the rows of tiles not drawn.
+struct Plan {
+    showing: Vec<TileKey>,
+    writes: Vec<(TileKey, Table)>,
+    compact: bool,
+}
+
+impl Plan {
+    fn changes(&self) -> bool {
+        self.compact || !self.writes.is_empty()
+    }
+}
+
+impl Layer {
+    /// What the layer changes to draw tiles `drawn` with rows made for `made`. `decoded` gives
+    /// a tile's rows once decoded, empty if it has none. A tile drawn before whose rows were made
+    /// for an earlier stamp goes on drawing while the layer stands in, so it draws until what
+    /// replaces it lands.
+    fn plan(&self, drawn: &Drawn<TileKey>, made: u64, mut decoded: impl FnMut(&TileKey) -> Option<Table>) -> Plan {
+        let stale = |key: &TileKey| self.spans.get(key).is_some_and(|(_, m)| *m != made);
+        let mut showing = drawn.keys.clone();
+        if drawn.standing_in {
+            let kept: Vec<TileKey> = self.drawn.iter().filter(|k| !showing.contains(k) && stale(k)).copied().collect();
+            showing.extend(kept);
+        }
+        let writes = (drawn.keys.iter())
+            .filter(|key| self.spans.get(key).is_none_or(|(_, m)| *m != made))
+            .filter_map(|&key| Some((key, decoded(&key)?)))
+            .collect();
+        let (mut shown, mut idle) = (0_usize, 0_usize);
+        for (key, (span, _)) in &self.spans {
+            if showing.contains(key) {
+                shown += span.len();
+            } else {
+                idle += span.len();
+            }
+        }
+        Plan { showing, writes, compact: idle > shown && idle >= PAGE_ROWS as usize }
+    }
+
+    /// Applies `plan` to table `name`, which `held` holds as it is, writing rows made for
+    /// `made`, and adds the changes to `patch`. A tile new to the table appends its rows after
+    /// every row the table holds. A tile written again writes over its rows where it has the same
+    /// ids in the same order, and otherwise appends its rows and drops the old. With
+    /// `plan.compact`, the rows of tiles not drawn go too. The table drops rows in one removal, so
+    /// rows after the first removed row move only once, and the spans after them move down.
+    fn apply(&mut self, name: &Name, plan: Plan, made: u64, held: Option<&Table>, patch: &mut Patch) {
+        let Plan { showing, writes, compact } = plan;
+        let id = |row: u32| held.and_then(|table| table.ids.id(row as usize));
+        // A tile not drawn that wrote no rows has nothing to keep.
+        self.spans.retain(|key, (span, _)| showing.contains(key) || !Range::is_empty(span));
+        let mut gone: FxHashSet<TileKey> = FxHashSet::default();
+        if compact {
+            gone.extend(self.spans.keys().filter(|key| !showing.contains(key)));
+        }
+        let mut appends: Vec<(TileKey, Table)> = Vec::new();
+        for (key, table) in writes {
+            let over = self.spans.get_mut(&key).filter(|(span, _)| {
+                span.len() == table.len() && span.clone().enumerate().all(|(i, row)| id(row) == table.ids.id(i))
+            });
+            if let Some((_, was)) = over {
+                *was = made;
+                if !table.is_empty() {
+                    *patch = std::mem::take(patch).set(table);
+                }
+            } else {
+                if self.spans.contains_key(&key) {
+                    gone.insert(key);
+                }
+                appends.push((key, table));
+            }
+        }
+        let ids: Vec<Id> = (gone.iter())
+            .filter_map(|key| self.spans.get(key))
+            .flat_map(|(span, _)| span.clone().filter_map(id))
+            .collect();
+        if !ids.is_empty() {
+            *patch = std::mem::take(patch).remove(name.clone(), ids);
+        }
+        self.spans.retain(|key, _| !gone.contains(key));
+        pack(&mut self.spans);
+        let mut end = self.spans.values().map(|(span, _)| span.end).max().unwrap_or(0);
+        for (key, table) in appends {
+            let len = table.len() as u32;
+            self.spans.insert(key, (end..end + len, made));
+            end += len;
+            if len > 0 {
+                *patch = std::mem::take(patch).set(table);
+            }
+        }
+        self.drawn = showing;
+    }
+}
+
+/// What one set draws of vector tiles: a layer per table its marks draw, by table. `held` holds the
+/// same rows as the dataset, including their derived shape fields.
+pub(crate) struct Drawing {
+    layers: Named<Layer>,
     held: Snapshot,
 }
 
 impl Drawing {
     pub(crate) fn new() -> Drawing {
-        Drawing { spans: Spans::default(), drawn: Vec::new(), made: 0, held: Snapshot::new("held") }
+        Drawing { layers: Named::default(), held: Snapshot::new("held") }
     }
 
     /// The rows the dataset holds, including their derived shape fields.
@@ -232,9 +331,9 @@ impl Drawing {
         &self.held
     }
 
-    /// Tiles drawn.
+    /// Tiles drawn in any layer.
     pub(crate) fn drawn(&self) -> usize {
-        self.drawn.len()
+        self.layers.values().flat_map(|layer| layer.drawn.iter().copied()).collect::<FxHashSet<TileKey>>().len()
     }
 
     /// What `table`, one of the dataset's tables, draws within `rows` rows. It draws the span of
@@ -246,10 +345,11 @@ impl Drawing {
         let len = table.len() as u32;
         let (mut left, mut capped) = (rows, false);
         let mut spans: Vec<(u8, Range<u32>)> = Vec::new();
-        for key in &self.drawn {
-            let Some(span) = self.span(key, &table.name).filter(|span| !span.is_empty() && span.end <= len) else {
-                continue;
-            };
+        let layer = self.layers.get(&table.name);
+        let drawn = layer
+            .into_iter()
+            .flat_map(|layer| layer.drawn.iter().filter_map(|key| Some((key, &layer.spans.get(key)?.0))));
+        for (key, span) in drawn.filter(|(_, span)| !span.is_empty() && span.end <= len) {
             if left == 0 {
                 capped = true;
                 break;
@@ -262,11 +362,6 @@ impl Drawing {
         crate::order::by_key(&mut spans, |(z, span)| crate::order::pair(u32::from(*z), span.start));
         let ranges = spans.into_iter().map(|(_, span)| span).collect();
         Chosen { order: Order::Table { rows: len, order: table.order }, ranges, capped }
-    }
-
-    /// The span of rows tile `key` wrote in table `table`, while the tables hold them.
-    fn span(&self, key: &TileKey, table: &Name) -> Option<&Range<u32>> {
-        self.spans.get(key)?.iter().find(|(name, _)| name == table).map(|(_, span)| span)
     }
 
     /// Updates `data` to what `sight` shows and set `set`'s scene draws of dataset `name`, from
@@ -291,103 +386,82 @@ impl Drawing {
             let opening = matches!(fetched.opened, Opened::Root(..));
             return Updated { standing_in: opening, bare: opening, failure, ..Updated::default() };
         };
-        let stamp = stamp_of(&tables);
+        let layers: Vec<u64> = tables.iter().map(stamp_of).collect();
         let wanted = sight.map(|s| wanted(s, zooms, bounds)).unwrap_or_default();
         let Fetched { url, opened, leaves, leaf_fetches, leaf_retries, tiling } = fetched;
-        let mut pieces = Find { url, opened, leaves, leaf_fetches, leaf_retries, tables: &tables };
-        let drawn = tiling.update(set, &wanted, stamp, &mut pieces, jobs);
-        let mut updated =
-            Updated { changed: self.draw(&drawn.keys, stamp, tiling, input, data), failure, ..Updated::default() };
-        updated.add(&drawn);
+        let mut pieces = Find { url, opened, leaves, leaf_fetches, leaf_retries, tables: &tables, layers: &layers };
+        tiling.claim(set, &layers);
+        let mut updated = Updated { failure, ..Updated::default() };
+        let drawn: Vec<Drawn<TileKey>> = (layers.iter())
+            .map(|&layer| {
+                let drawn = tiling.update(set, &wanted, layer, &mut pieces, jobs);
+                updated.add(&drawn);
+                drawn
+            })
+            .collect();
+        updated.changed = self.draw(&tables, &layers, &drawn, tiling, input, data);
         updated
     }
 
-    /// Draws tiles `drawn`, decoded for `stamp`. A tile new to the tables appends its rows after
-    /// every row they hold, as the tile wrote them but in its table's priority order. The rows go
-    /// to `data`, and with their shapes to `held`. Rows of tiles not drawn stay until they
-    /// outnumber the rows drawn by at least a page. Then each table drops them in one removal, and
-    /// the spans after them move down. Every row goes when the stamp or a priority changes, since
-    /// each tile then appends its rows anew, with the same ids. Returns whether `data` changed.
+    /// Draws each table of `tables` in the tiles `drawn` lists for it, from the patches decoded
+    /// for the layer of the same index in `layers`, with its rows in its priority order (see
+    /// [`Layer::apply`]). A table no layer draws any more empties. The rows go to `data`, and with
+    /// their shapes to `held`. Returns whether `data` changed.
     fn draw(
         &mut self,
-        drawn: &[TileKey],
-        stamp: u64,
+        tables: &[Decoded],
+        layers: &[u64],
+        drawn: &[Drawn<TileKey>],
         tiling: &Tiling<TileKey>,
         input: &Input<'_>,
         data: &mut Snapshot,
     ) -> bool {
         let priorities = priorities(input.scene, data.name());
-        let made = stamp_of((stamp, format!("{priorities:?}")));
-        let renewed = made != self.made;
-        let showing: FxHashSet<TileKey> = drawn.iter().copied().filter(|_| !renewed).collect();
-        // A tile not drawn that wrote no rows has nothing to keep.
-        self.spans.retain(|key, spans| showing.contains(key) || spans.iter().any(|(_, span)| !span.is_empty()));
-        // Rows of the tiles drawn, and of the tiles not drawn.
-        let (mut shown, mut idle) = (0_usize, 0_usize);
-        for (key, spans) in &self.spans {
-            let rows: usize = spans.iter().map(|(_, span)| span.len()).sum();
-            if showing.contains(key) {
-                shown += rows;
-            } else {
-                idle += rows;
-            }
+        let gone: Vec<Name> =
+            self.layers.keys().filter(|name| !tables.iter().any(|t| t.table == **name)).cloned().collect();
+        let mut kinds = FxHashMap::default();
+        let mut plans: Vec<(Name, u64, Plan)> = Vec::with_capacity(tables.len());
+        let new = Layer::default();
+        for ((decoded, &layer), drawn) in tables.iter().zip(layers).zip(drawn) {
+            let priority = priorities.iter().find(|(name, _)| *name == decoded.table).map(|(_, p)| p);
+            let made = stamp_of((layer, format!("{priority:?}")));
+            let name = &decoded.table;
+            let rows = |key: &TileKey| {
+                let patch = tiling.decoded(key, layer)?;
+                let set = patch.ops.iter().find_map(|op| if let Op::Set(table) = op { Some(table) } else { None });
+                let table = set.map_or_else(
+                    || Table::new(name.clone(), Ids::from(Vec::<u64>::new())),
+                    |table| harmonized(&ranked(table, priority, input.data), &self.held, &mut kinds),
+                );
+                Some(table)
+            };
+            let plan = self.layers.get(name).unwrap_or(&new).plan(drawn, made, rows);
+            plans.push((name.clone(), made, plan));
         }
-        let compact = renewed || (idle > shown && idle >= PAGE_ROWS as usize);
-        if !compact && drawn.iter().all(|key| self.spans.contains_key(key)) {
-            (self.drawn, self.made) = (drawn.to_vec(), made);
+        if gone.is_empty() && !plans.iter().any(|(_, _, plan)| plan.changes()) {
+            for (name, _, plan) in plans {
+                self.layers.entry(name).or_default().drawn = plan.showing;
+            }
             return false;
         }
-        let mut spans = self.spans.clone();
+        let mut next = self.layers.clone();
         let mut patch = Patch::new();
         let mut changed: Vec<Name> = Vec::new();
-        if compact {
-            // One removal per table, so rows after the first removed row move only once.
-            let mut gone: Keyed<Name, Vec<Id>> = Keyed::default();
-            for (key, tile) in &spans {
-                if showing.contains(key) {
-                    continue;
-                }
-                for (name, span) in tile.iter().filter(|(_, span)| !span.is_empty()) {
-                    let Some(table) = self.held.table(name) else { continue };
-                    let ids = span.clone().filter_map(|row| table.ids.id(row as usize));
-                    gone.entry(name.clone()).or_default().extend(ids);
-                }
+        for name in gone {
+            next.remove(&name);
+            if self.held.table(&name).is_some() {
+                patch = patch.replace(Table::new(name.clone(), Ids::from(Vec::<u64>::new())));
+                changed.push(name);
             }
-            spans.retain(|key, _| showing.contains(key));
-            pack(&mut spans);
-            for (name, ids) in gone {
+        }
+        for (name, made, plan) in plans {
+            if plan.changes() {
                 changed.push(name.clone());
-                patch = patch.remove(name, ids);
             }
-        }
-        // Each table's row count once the removals apply: where its last span ends.
-        let mut ends: Keyed<Name, u32> = Keyed::default();
-        for (name, span) in spans.values().flatten() {
-            let end = ends.entry(name.clone()).or_default();
-            *end = (*end).max(span.end);
-        }
-        let mut kinds = FxHashMap::default();
-        for &key in drawn {
-            if spans.contains_key(&key) {
-                continue;
-            }
-            let Some(tile) = tiling.decoded(&key, stamp) else { continue };
-            let mut wrote = Vec::new();
-            for op in &tile.ops {
-                let Op::Set(table) = op else { continue };
-                let end = ends.entry(table.name.clone()).or_default();
-                wrote.push((table.name.clone(), *end..*end + table.len() as u32));
-                *end += table.len() as u32;
-                if !changed.contains(&table.name) {
-                    changed.push(table.name.clone());
-                }
-                let priority = priorities.iter().find(|(name, _)| *name == table.name).map(|(_, p)| p);
-                patch = patch.set(harmonized(&ranked(table, priority, input.data), &self.held, &mut kinds));
-            }
-            spans.insert(key, wrote);
+            next.entry(name.clone()).or_default().apply(&name, plan, made, self.held.table(&name), &mut patch);
         }
         if patch.is_empty() {
-            (self.spans, self.drawn, self.made) = (spans, drawn.to_vec(), made);
+            self.layers = next;
             return false;
         }
         let Ok(held) = self.held.applied(patch) else { return false };
@@ -398,8 +472,8 @@ impl Drawing {
             table.fields.retain(|(name, _)| !shapes_field(name));
             table
         });
-        let Ok(next) = data.applied(tables.fold(Patch::new(), Patch::replace)) else { return false };
-        (*data, self.held, self.spans, self.drawn, self.made) = (next, held, spans, drawn.to_vec(), made);
+        let Ok(next_data) = data.applied(tables.fold(Patch::new(), Patch::replace)) else { return false };
+        (*data, self.held, self.layers) = (next_data, held, next);
         true
     }
 }
@@ -430,25 +504,21 @@ fn ranked(table: &Table, priority: Option<&Expr>, all: &[Snapshot]) -> Table {
     table.rows(&rows)
 }
 
-/// Moves each table's spans in `spans` down to close the gaps that removed rows left between them,
-/// keeping their order and lengths.
-fn pack(spans: &mut Spans) {
-    let mut tables: Keyed<Name, Vec<&mut Range<u32>>> = Keyed::default();
-    for (name, span) in spans.values_mut().flatten() {
-        tables.entry(name.clone()).or_default().push(span);
-    }
-    for (_, mut table) in tables {
-        crate::order::by_key(&mut table, |span| u64::from(span.start));
-        let mut at = 0;
-        for span in table {
-            let len = span.end - span.start;
-            *span = at..at + len;
-            at += len;
-        }
+/// Moves the spans in `spans` down to close the gaps that removed rows left between them, keeping
+/// their order and lengths.
+fn pack(spans: &mut FxHashMap<TileKey, (Range<u32>, u64)>) {
+    let mut table: Vec<&mut Range<u32>> = spans.values_mut().map(|(span, _)| span).collect();
+    crate::order::by_key(&mut table, |span| u64::from(span.start));
+    let mut at = 0;
+    for span in table {
+        let len = span.end - span.start;
+        *span = at..at + len;
+        at += len;
     }
 }
 
-/// Locates a source's tiles, with the tables a set's marks draw from them, which decoding writes.
+/// Locates a source's tiles, with the tables a set's marks draw from them, which decoding writes,
+/// and the stamp of each table's layer.
 struct Find<'a> {
     url: &'a Arc<str>,
     opened: &'a Opened,
@@ -456,6 +526,7 @@ struct Find<'a> {
     leaf_fetches: &'a mut FxHashMap<(u64, u64), Pending<Vec<u8>>>,
     leaf_retries: &'a FxHashMap<(u64, u64), (Retry, Error)>,
     tables: &'a [Decoded],
+    layers: &'a [u64],
 }
 
 impl Pieces<TileKey> for Find<'_> {
@@ -498,8 +569,12 @@ impl Pieces<TileKey> for Find<'_> {
         }
     }
 
-    fn decode(&self, key: TileKey, bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
-        Decoding::Job(jobs.spawn(Job::tile(key, self.tables, bytes)))
+    /// Decodes the tables of `layers`, each one of the set's layers.
+    fn decode(&self, key: TileKey, layers: &[u64], bytes: &Arc<Vec<u8>>, jobs: &Jobs<'_>) -> Decoding {
+        let tables: Vec<Decoded> = (layers.iter())
+            .filter_map(|layer| Some(self.tables[self.layers.iter().position(|l| l == layer)?].clone()))
+            .collect();
+        Decoding::Patches(jobs.spawn(Job::tile(key, &tables, bytes)))
     }
 }
 

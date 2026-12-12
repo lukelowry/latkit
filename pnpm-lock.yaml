@@ -57,9 +57,6 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
-      vite:
-        specifier: ^7.0.0
-        version: 7.3.6(@types/node@26.1.1)(yaml@2.9.0)
 
   docs/gallery:
     dependencies:
@@ -80,7 +77,7 @@ importers:
         specifier: ^5.7.0
         version: 5.9.3
 
-  npm/examples:
+  npm/lab:
     dependencies:
       latkit:
         specifier: link:..

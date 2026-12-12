@@ -75,6 +75,13 @@ impl Holding {
     }
 }
 
+/// One mark's contribution to a shared domain and the data versions it came from.
+#[derive(Clone, Default)]
+pub(super) struct DomainSpan {
+    pub(super) versions: Vec<Version>,
+    pub(super) ends: Option<[f64; 2]>,
+}
+
 pub(crate) struct Shown {
     pub(crate) mark: Mark,
     pub(crate) key: Key,
@@ -128,11 +135,10 @@ pub(crate) struct Shown {
     pub(crate) freeze_block: u32,
     pub(crate) ease_block: u32,
     /// The program's code and constants, with colormap layers, text codes, and the domains spanning
-    /// sampled fields' values filled in. `histories` holds the versions of the fields each domain
-    /// over a field's history was filled from.
+    /// field values filled in. The spans follow the program's extents in order.
     pub(crate) code: Vec<[u32; 4]>,
     pub(crate) constants: Vec<u32>,
-    pub(crate) histories: Vec<(u32, Vec<Version>)>,
+    pub(super) spans: Vec<DomainSpan>,
     /// The end table of each endpoint reference: where the vertex rows it references are held.
     pub(crate) ends: Vec<End>,
     /// The mark's region of the program buffer, `[start, capacity]` in words. `offsets` locates its
@@ -206,6 +212,8 @@ pub(crate) struct Shown {
     pub(crate) told: Vec<Error>,
     /// Whether it has an earlier mark's key, so it draws nothing.
     pub(crate) twin: bool,
+    /// Whether it joined the view's frames: its own pipelines landed (see `view/variants.rs`).
+    pub(crate) joined: bool,
 }
 
 impl Shown {
@@ -240,7 +248,7 @@ impl Shown {
             ease_block: wgsl::NONE,
             code: Vec::new(),
             constants: Vec::new(),
-            histories: Vec::new(),
+            spans: Vec::new(),
             ends: Vec::new(),
             region: None,
             offsets: Offsets::default(),
@@ -275,6 +283,7 @@ impl Shown {
             failures: Vec::new(),
             told: Vec::new(),
             twin: false,
+            joined: false,
         }
     }
 
@@ -364,11 +373,11 @@ impl Shown {
         }
     }
 
-    /// Whether the mark can evaluate and draw: it has a program, held rows with pages of words for
-    /// them, and columns synced at least once. A mark holding only the rows that drawn edges end at
-    /// evaluates them but draws none.
+    /// Whether the mark can evaluate and draw: it joined the view's frames, has a program, held rows
+    /// with pages of words for them, and columns synced at least once. A mark holding only the rows
+    /// that drawn edges end at evaluates them but draws none.
     pub(crate) fn drawable(&self) -> bool {
-        self.compiled.is_some() && self.held() > 0 && self.tables.synced() && self.pages_held()
+        self.joined && self.compiled.is_some() && self.held() > 0 && self.tables.synced() && self.pages_held()
     }
 
     /// Whether its state pages have the current row width and cover every held row.
@@ -659,7 +668,7 @@ impl Shown {
                 self.fitted.resize(compiled.program.domains.len(), None);
                 self.code.clone_from(&compiled.program.code);
                 self.constants.clone_from(&compiled.program.constants);
-                self.histories.clear();
+                self.spans = vec![DomainSpan::default(); compiled.program.extents.len()];
                 let failures = std::mem::take(&mut compiled.failures);
                 self.compiled = Some(compiled);
                 self.all_dirty();

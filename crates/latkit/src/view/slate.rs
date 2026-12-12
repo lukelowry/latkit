@@ -12,13 +12,15 @@
 //! Each frame draws the columns the range newly shows, and those whose segments changed: where the
 //! trace's plan differs from the plan they were drawn from, as frames arrive or time tile spans
 //! land, leave, or refresh. A strip of columns draws the segments that reach into it, clipped to
-//! it, and one segment more at each side so every joint in it has both its neighbors.
+//! it, and one segment more at each side so every joint in it has both its neighbors. What the
+//! trace's newest frames add draws whole in the frame they land, whatever the frame's draw
+//! allowance (see [`Budget`](crate::Budget)): a batch of frames bounds it.
 //!
 //! When the scale, the value range, the size, or how the rows paint changes, or samples whose
 //! values may differ anywhere replace those drawn (see `Samples::lineage`), every column draws
-//! again. Past the frame's draw allowance (see [`Budget`](crate::Budget)) that spreads over
-//! frames: the slate shown stays, stretched to the new range and kept up with the trace, while the
-//! next one fills newest column first, and takes its place once whole.
+//! again. Past the allowance that spreads over frames: the slate shown stays, stretched to the new
+//! range and kept up with the trace, while the next one fills, and takes its place once whole. A
+//! first slate past the allowance shows once whole too.
 //!
 //! A slate never shows less than it did the frame before while its mark has more to draw. It
 //! shows what it holds while the mark's data is on its way, and a trace that replaces another on
@@ -354,11 +356,13 @@ impl Layer {
         start.max(end - self.basis.look.ring())..end
     }
 
-    /// Brings columns `wanted` up to `course`, and returns the strips to draw: first the columns it
-    /// holds that the course draws differently, newest first, then those newer than it holds, then
-    /// those older. It draws the segments `left` allows, and at least a [`SPREAD`]th of the columns.
-    /// The columns it holds that still wait stay stale, and show as they were drawn. Each row
-    /// draws a strip's segments, so `rows` rows cost that many times its segments.
+    /// Brings columns `wanted` up to `course`, and returns the strips to draw. What the trace's
+    /// newest frames add draws whole, whatever `left` allows: the columns newer than it holds and
+    /// those it holds that the course draws differently, from the point it last drew newest on.
+    /// Then the other columns it holds that the course draws differently, newest first, and those
+    /// older than it holds draw the segments `left` allows, and at least a [`SPREAD`]th of the
+    /// columns. The columns it holds that still wait stay stale, and show as they were drawn. Each
+    /// row draws a strip's segments, so `rows` rows cost that many times its segments.
     fn update(
         &mut self,
         course: &Course,
@@ -369,14 +373,15 @@ impl Layer {
         left: &mut u64,
     ) -> Vec<Strip> {
         let (scale, ring) = (self.scale(), self.basis.look.ring());
-        self.stale.extend(match &self.course {
-            Some(before) if before.lineage == course.lineage => course.changed(before, scale, reach),
-            Some(_) if keep == Keep::Newest && self.tail.is_finite() => {
-                only((self.tail * scale).floor() as i64 - reach..i64::MAX)
-            }
-            Some(_) if keep == Keep::Newest => Vec::new(),
-            Some(_) | None => only(i64::MIN..i64::MAX),
-        });
+        // The columns that draw differently, and the column the newest frames draw from: where it
+        // last drew newest, under the same samples or following the newest end across others.
+        let tail = self.tail.is_finite().then(|| (self.tail * scale).floor() as i64 - reach);
+        let (changed, newest) = match &self.course {
+            Some(before) if before.lineage == course.lineage => (course.changed(before, scale, reach), tail),
+            Some(_) if keep == Keep::Newest => (tail.map_or_else(Vec::new, |from| only(from..i64::MAX)), tail),
+            Some(_) | None => (only(i64::MIN..i64::MAX), None),
+        };
+        self.stale.extend(changed);
         self.held = self.held.start.max(wanted.start)..self.held.end.min(wanted.end);
         if self.held.end <= self.held.start {
             self.held = wanted.end..wanted.end;
@@ -395,31 +400,38 @@ impl Layer {
                 _ => merged.push(span),
             }
         }
-        // Each span to draw, and whether it draws from its older end: a stale span and the older
-        // columns draw newest first, and the newer ones from the columns held.
-        let spans = merged.into_iter().rev().map(|s| (s, false)).chain([(held.end..wanted.end, true)]);
-        let spans = spans.chain([(wanted.start..held.start, false)]);
+        // Each span to draw, whether it draws from its older end, and whether it draws whole: what
+        // the newest frames add, then the other stale spans newest first, then the older columns.
+        // The newer columns draw on from those held, and the older ones toward them, so the columns
+        // held stay one run.
+        let from = newest.unwrap_or(i64::MAX);
+        let added = merged.iter().filter(|s| s.end > from).map(|s| (s.start.max(from)..s.end, false, true));
+        let stale = merged.iter().rev().filter(|s| s.start < from).map(|s| (s.start..s.end.min(from), false, false));
+        let newer = held.end..wanted.end;
+        let whole = newer.start >= from;
+        let spans = [(newer, true, whole)].into_iter().chain(added).chain(stale);
+        let spans = spans.chain([(wanted.start..held.start, false, false)]).collect::<Vec<_>>();
         let mut least = ((wanted.end - wanted.start + SPREAD - 1) / SPREAD).max(1);
         let mut strips = Vec::new();
-        for (columns, oldest) in spans.filter(|(columns, _)| columns.end > columns.start) {
+        for (columns, oldest, whole) in spans.into_iter().filter(|(columns, ..)| columns.end > columns.start) {
             let part = |n: i64| if oldest { columns.start..columns.start + n } else { columns.end - n..columns.end };
             let cost = |n: i64| {
                 let pieces = course.pieces(&part(n), scale, reach);
-                (pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows, pieces)
+                pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows
             };
             let all = columns.end - columns.start;
             let (mut low, mut high) = (all, all);
-            if cost(all).0 > *left {
+            if !whole && cost(all) > *left {
                 low = 0;
                 while low < high {
                     let middle = low + (high - low + 1) / 2;
-                    if cost(middle).0 <= *left { low = middle } else { high = middle - 1 }
+                    if cost(middle) <= *left { low = middle } else { high = middle - 1 }
                 }
             }
             let n = low.max(least.min(all));
             least -= n.min(least);
             if n > 0 {
-                *left = left.saturating_sub(cost(n).0);
+                *left = left.saturating_sub(cost(n));
                 // A strip lies in one page, and draws only the segments that reach its columns.
                 let drawn = part(n);
                 let mut start = drawn.start;
@@ -581,16 +593,9 @@ impl Slate {
         let Traced { course, basis, landed, reach, rows } = *traced;
         let wanted = planning.wanted.clone();
         self.work = [Vec::new(), Vec::new()];
-        // A layer that shows none of the range draws again in place: there is nothing to keep
-        // showing meanwhile.
         let shows = |layer: &Layer| {
             let within = layer.showing(&wanted, &planning.look);
             layer.held.start < within.end && within.start < layer.held.end
-        };
-        // So does one that every column fits the frame's allowance to draw.
-        let whole = |course: &Course| {
-            let pieces = course.pieces(&wanted, basis.look.scale, reach);
-            pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows
         };
         // A layer of other samples stays until the mark's own have landed: a course that stands in
         // for them never takes its place.
@@ -604,21 +609,27 @@ impl Slate {
             self.hold(planning);
             return;
         }
-        let stays =
-            self.shown.as_ref().is_some_and(|shown| shown.matches(basis) || (shows(shown) && whole(course) > *left));
-        if !stays {
+        // A layer of another basis that shows none of the range has nothing to keep showing.
+        if self.shown.as_ref().is_some_and(|shown| !shown.matches(basis) && !shows(shown)) {
             self.spare = self.shown.take().map(|old| old.textures).or(self.spare.take());
-            let layer = self.layer(planning, basis);
-            self.shown = Some(layer);
         }
-        let shown = self.shown.as_mut().expect("just made");
-        if shown.matches(basis) {
+        // A layer that every column fits the frame's allowance to draw draws whole in place.
+        let cost = || {
+            let pieces = course.pieces(&wanted, basis.look.scale, reach);
+            pieces.iter().map(|p| u64::from(p.end - p.start - 1)).sum::<u64>() * rows
+        };
+        if self.shown.as_ref().is_none_or(|shown| !shown.matches(basis)) && cost() <= *left {
+            self.spare = self.shown.take().map(|old| old.textures).or(self.spare.take());
+            self.shown = Some(self.layer(planning, basis));
+        }
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.matches(basis)) {
             self.work[0] = shown.update(course, wanted.clone(), Keep::Exact, reach, rows, left);
             self.spare = self.next.take().map(|next| next.textures).or(self.spare.take());
         } else {
             // The layer shown keeps up with the trace while the next one draws, in its own columns,
             // whatever look it was drawn at: new frames and spans never wait for a whole layer.
-            if shown.course.is_some() {
+            // With none shown, nothing shows until the next one is whole.
+            if let Some(shown) = self.shown.as_mut().filter(|shown| shown.course.is_some()) {
                 let end = shown.showing(&wanted, &planning.look).end;
                 let within = shown.held.start..end.min(shown.held.start + shown.basis.look.ring());
                 self.work[0] = shown.update(course, within, Keep::Newest, reach, rows, left);
@@ -650,8 +661,7 @@ impl Slate {
             };
             self.work[1] = next.update(course, within.clone(), keep, reach, rows, left);
             if next.whole(&within) {
-                let old = self.shown.replace(next).expect("shown");
-                self.spare = Some(old.textures);
+                self.spare = self.shown.replace(next).map(|old| old.textures).or(self.spare.take());
                 self.work.swap(0, 1);
                 // The old layer's strips drew into a textures no frame shows now.
                 self.work[1].clear();
@@ -659,8 +669,8 @@ impl Slate {
                 self.next = Some(next);
             }
         }
-        let shown = self.shown.as_ref().expect("shown");
-        self.building = self.next.is_some() || !shown.matches(basis) || !shown.whole(&wanted);
+        self.building = self.next.is_some()
+            || self.shown.as_ref().is_none_or(|shown| !shown.matches(basis) || !shown.whole(&wanted));
         self.show(planning);
         self.idle = if self.spare.is_some() && self.next.is_none() { self.idle + 1 } else { 0 };
         if self.idle > SPARE_UNUSED {

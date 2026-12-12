@@ -11,6 +11,6 @@ The Helios network has 480 vertices in five rings. Color distinguishes the verti
 node docs/gallery/render.ts helios
 ```
 
-```{literalinclude} ../gallery/helios.ts
+```{literalinclude} ../../npm/lab/src/gallery/helios.ts
 :language: typescript
 ```

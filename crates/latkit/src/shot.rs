@@ -267,10 +267,16 @@ struct Panel {
     origin: [u32; 2],
 }
 
+/// A picture and the submission that fills its readback buffer.
+pub(crate) struct Submitted {
+    readback: Readback,
+    index: wgpu::SubmissionIndex,
+}
+
 /// The outcome of one drawing step.
 pub(crate) enum Step {
     /// Every view was complete. Holds the readback of the picture's bytes.
-    Done(Readback),
+    Done(Submitted),
     /// Every view was complete, and the picture is drawn at the top left of the GPU's canvas, which
     /// this holds. Nothing is read back (see [`Drawing::on_canvas`]).
     #[cfg(target_arch = "wasm32")]
@@ -379,7 +385,11 @@ impl Drawing {
         if views.len() != expected {
             return Err(Error::invalid(format!("a shot of {expected} panels was given {} views", views.len())));
         }
-        if self.picture.is_none() {
+        if self.picture.is_some() {
+            if self.lent.iter().zip(views).any(|(lent, view)| !Arc::ptr_eq(lent, view.signal())) {
+                return Err(Error::invalid("each video frame needs the same views in panel order"));
+            }
+        } else {
             for (i, view) in views.iter().enumerate() {
                 if view.lent() || views[..i].iter().any(|other| Arc::ptr_eq(other.signal(), view.signal())) {
                     return Err(Error::invalid("a view is listed twice or already in use by a shot or video"));
@@ -535,7 +545,7 @@ impl Drawing {
             && picture.fill.is_none()
             && views.iter().all(|view| view.scene().theme.background.to_array()[3] == 1.0);
         let composes = direct || picture.composes(self.pixels, &self.waker)?;
-        let step = if complete && !easing && composes {
+        if complete && !easing && composes {
             let picture = self.picture.as_mut().expect("the picture being drawn");
             if !direct {
                 picture.output(self.pixels, self.shot.size);
@@ -582,26 +592,27 @@ impl Drawing {
             };
             let readback = Readback::images(&inner.readbacks, device, &mut encoder, &planes, &self.waker);
             drop(inner);
-            Step::Done(readback)
-        } else if easing {
-            Step::Easing
-        } else {
-            Step::Waiting
-        };
+            let index = gpu.queue().submit([encoder.finish()]);
+            return Ok(Step::Done(Submitted { readback, index }));
+        }
         gpu.queue().submit([encoder.finish()]);
-        Ok(step)
+        Ok(if easing { Step::Easing } else { Step::Waiting })
     }
 
     /// Returns `readback`'s bytes once the GPU has written them. Fails at the deadline or when the
     /// device is lost.
-    pub(crate) async fn read<T: for<'a> From<&'a [u8]> + From<Vec<u8>>>(&self, readback: &Readback) -> Result<T> {
+    pub(crate) async fn read<T: for<'a> From<&'a [u8]> + From<Vec<u8>>>(&self, submitted: &Submitted) -> Result<T> {
         #[cfg(target_arch = "wasm32")]
         let mut backoff = crate::time::Backoff::default();
         loop {
             self.check_deadline()?;
-            self.finish();
+            if let Some(bytes) = submitted.readback.take_into() {
+                return bytes;
+            }
+            // Later frames may still be drawing. Wait only for this picture.
+            self.finish(Some(submitted.index.clone()));
             self.check_deadline()?;
-            if let Some(bytes) = readback.take_into() {
+            if let Some(bytes) = submitted.readback.take_into() {
                 return bytes;
             }
             if self.picture.as_ref().is_some_and(|p| p.gpu.lost()) {
@@ -621,7 +632,7 @@ impl Drawing {
 
     /// Waits until work a view depends on arrives, or one frame's time passes.
     pub(crate) async fn wait(&self) {
-        self.finish();
+        self.finish(None);
         self.notify.wait(FRAME).await;
     }
 
@@ -635,20 +646,18 @@ impl Drawing {
     }
 
     /// Advances readbacks even while an export has borrowed every page view.
-    fn finish(&self) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(picture) = &self.picture {
-            let _ = picture.gpu.device().poll(wgpu::PollType::Poll);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(picture) = &self.picture {
+    fn finish(&self, submission_index: Option<wgpu::SubmissionIndex>) {
+        let Some(picture) = &self.picture else { return };
+        let mode = if cfg!(target_arch = "wasm32") {
+            wgpu::PollType::Poll
+        } else {
             let remaining = match (self.started, self.shot.deadline) {
                 (Some(started), Some(deadline)) => deadline.saturating_sub(started.elapsed()),
                 _ => FRAME,
             };
-            let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(FRAME.min(remaining)) };
-            let _ = picture.gpu.device().poll(wait);
-        }
+            wgpu::PollType::Wait { submission_index, timeout: Some(FRAME.min(remaining)) }
+        };
+        let _ = picture.gpu.device().poll(mode);
     }
 }
 

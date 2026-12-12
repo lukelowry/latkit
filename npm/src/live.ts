@@ -64,9 +64,8 @@ export interface LivePublished {
 export type LiveUpdate = LiveFrames | LivePublished;
 
 /**
- * Options for opening a recording with {@link Tiles.live}. A reader holds the entries of the
- * fields its feed delivers within the recording's `maxPendingBytes`: those not yet archived, and
- * archived ones while they fit, the earliest released first. Views read those without fetching.
+ * Options for {@link Tiles.live}. Above `maxPendingBytes`, readers evict the oldest archived
+ * entries that no view uses. Visible entries stay in memory even above the limit.
  */
 export type LiveTilesOptions = TilesOptions & Wait;
 
@@ -94,10 +93,10 @@ export interface TileWriterOptions {
    */
   chunk?: number;
   /**
-   * The most bytes of entries not yet archived that the writer holds, and of entries a reader
-   * holds, archived or not. An append past it waits for the archive. Each field reserves one span of every level of it when it joins, and
-   * the append a field finds no room with fails as `limit`. It stays the recording's, resumed or
-   * not. Defaults to 256 MiB.
+   * Budget for unarchived entries, in bytes. Defaults to 256 MiB and persists across restarts.
+   * Appends wait for archiving when needed. A new field reserves one span per level and fails
+   * with `limit` if it cannot fit. Readers also cache archived entries within this budget and
+   * keep visible entries even above it.
    */
   maxPendingBytes?: number;
 }
@@ -574,7 +573,7 @@ function metadata(index: Index, frontier: Frontier) {
  * view.sources = [await writer.source()];
  * for await (const patch of results) await writer.append(patch);
  * await writer.finish();
- * writer.destroy();
+ * await writer.destroy();
  * ```
  */
 export class TileWriter {
@@ -702,7 +701,7 @@ export class TileWriter {
       await options.store.put(checkpoint.data, bytes);
       await options.store.publish('live.json', format(index));
     } catch (cause) {
-      writer.destroy();
+      await writer.destroy();
       throw cause;
     }
     return writer;
@@ -731,7 +730,7 @@ export class TileWriter {
       if (index.published.final) writer.#owner.close();
       writer.#last = event(index.recording, index.published);
     } catch (error) {
-      writer.destroy();
+      await writer.destroy();
       throw error;
     }
     return writer;
@@ -966,16 +965,18 @@ export class TileWriter {
     });
   }
 
-  /** Stops recording, cancels queued work, and releases resources after active writes settle.
+  /** Stops recording and cancels queued work. Await it before removing the recording's files so
+   * active archive writes have settled.
    * Await {@link TileWriter.finish} first to leave a finalized archive. */
-  destroy() {
+  async destroy(): Promise<void> {
     this.#lifetime.abort(
       thrown({ code: 'destroyed', message: 'this recording has been destroyed' }),
     );
     this.#release();
+    await this.#queue;
   }
   [Symbol.dispose]() {
-    this.destroy();
+    void this.destroy();
   }
 
   #check() {

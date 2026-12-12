@@ -2169,16 +2169,26 @@ impl Samples {
         }
     }
 
+    /// The ranges of `entries` of `level` that are present, each as long as its entries are
+    /// contiguous.
+    pub(crate) fn present(&self, level: u32, entries: Range<u64>) -> Vec<Range<u64>> {
+        let mut out: Vec<Range<u64>> = Vec::new();
+        let Some(log) = self.axes.get(level as usize) else { return out };
+        let visible = self.visible(level);
+        for (_, range) in held(log, entries.start.max(visible.start)..entries.end.min(visible.end)) {
+            match out.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => out.push(range),
+            }
+        }
+        out
+    }
+
     /// The ranges of `entries` of `level` that are not present.
     fn missing(&self, level: u32, entries: Range<u64>) -> Vec<Range<u64>> {
-        let visible = self.visible(level);
-        let held_runs = self
-            .axes
-            .get(level as usize)
-            .map_or_else(Vec::new, |log| held(log, entries.start.max(visible.start)..entries.end.min(visible.end)));
         let mut out = Vec::new();
         let mut at = entries.start;
-        for (_, range) in held_runs {
+        for range in self.present(level, entries.clone()) {
             if at < range.start {
                 out.push(at..range.start);
             }

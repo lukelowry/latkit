@@ -213,7 +213,7 @@ const writer = await TileWriter.create(grid, { store });
 view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
-writer.destroy();
+await writer.destroy();
 ```
 
 ```{rubric} Properties
@@ -288,8 +288,9 @@ writer.destroy();
   spans are written, so a writer that resumes after a finish that failed ends there too.
 
 {#tilewriter-destroy .member}
-**`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
-: Stops recording, cancels queued work, and releases resources after active writes settle.
+**`destroy`**`(): Promise<void>` [¶](#tilewriter-destroy){.headerlink}
+: Stops recording and cancels queued work. Await it before removing the recording's files so
+  active archive writes have settled.
   Await [`TileWriter.finish()`](#tilewriter-finish) first to leave a finalized archive.
 
 (liveframes)=
@@ -381,9 +382,8 @@ The recorded fields an update listener takes (see [`TileWriter.on()`](#tilewrite
 {.signature}
 `type LiveTilesOptions =` [`TilesOptions`](#tilesoptions) `&` [`Wait`](#wait)
 
-Options for opening a recording with [`Tiles.live()`](#tiles-live). A reader holds the entries of the
-fields its feed delivers within the recording's `maxPendingBytes`: those not yet archived, and
-archived ones while they fit, the earliest released first. Views read those without fetching.
+Options for [`Tiles.live()`](#tiles-live). Above `maxPendingBytes`, readers evict the oldest archived
+entries that no view uses. Visible entries stay in memory even above the limit.
 
 (liveupdate)=
 
@@ -419,10 +419,10 @@ Options for [`TileWriter.create()`](#tilewriter-create).
 
 {#tilewriteroptions-maxpendingbytes .member}
 **`maxPendingBytes`**`?: number` [¶](#tilewriteroptions-maxpendingbytes){.headerlink}
-: The most bytes of entries not yet archived that the writer holds, and of entries a reader
-  holds, archived or not. An append past it waits for the archive. Each field reserves one span of every level of it when it joins, and
-  the append a field finds no room with fails as `limit`. It stays the recording's, resumed or
-  not. Defaults to 256 MiB.
+: Budget for unarchived entries, in bytes. Defaults to 256 MiB and persists across restarts.
+  Appends wait for archiving when needed. A new field reserves one span per level and fails
+  with `limit` if it cannot fit. Readers also cache archived entries within this budget and
+  keep visible entries even above it.
 
 (tilestore)=
 
@@ -1388,21 +1388,21 @@ A value mapped through a colormap or onto a range. Its input domain and its curv
 
 {#mapped-domain .member}
 **`domain`**`(low: number, high: number): Mapped` [¶](#mapped-domain){.headerlink}
-: Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-  the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-  is a field, times a value plus a value, which may each read fields without frames, of the row
-  or joined to it:
-  `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
-  fits the values shown.
+: Sets fixed limits or uses `'all'` for the full range across rows and samples. The default
+  fits the values shown. Marks in the same view share an `'all'` domain when they map the
+  same input through the same colormap, or onto numeric ranges.
+
+  The input can scale or offset a field with numbers or unsampled fields, including joins.
+  For example, `field('v').mul(field('base'))` scales each row by its own base.
 
 {.member}
 **`domain`**`(all: 'all'): Mapped`
-: Sets the input values that map to the ends of the colormap or range. `'all'` spans every value
-  the input takes, in every frame of a sampled field, so colors stay put as `at` moves. Its input
-  is a field, times a value plus a value, which may each read fields without frames, of the row
-  or joined to it:
-  `field('v').mul(field('base'))` spans each row's values at its own base. Without it, the domain
-  fits the values shown.
+: Sets fixed limits or uses `'all'` for the full range across rows and samples. The default
+  fits the values shown. Marks in the same view share an `'all'` domain when they map the
+  same input through the same colormap, or onto numeric ranges.
+
+  The input can scale or offset a field with numbers or unsampled fields, including joins.
+  For example, `field('v').mul(field('base'))` scales each row by its own base.
 
 {#mapped-center .member}
 **`center`**`(center: number): Mapped` [¶](#mapped-center){.headerlink}
@@ -1490,8 +1490,8 @@ The camera's zoom: the web mercator level on the earth, log₂ CSS pixels per un
 {.signature}
 `function coordinate():` [`Expr`](#expr)
 
-The axis coordinate shown, which a sampled field is read at. In the color of a line on a plot,
-mapped through a colormap, each sample's own.
+The current axis coordinate. In a trace pair or a trace's continuous colormap, this reads
+each sample's coordinate. Use `trace: ['voltage', coordinate()]` to put time on the y axis.
 
 (rgbaimage)=
 
@@ -1689,15 +1689,13 @@ Options for [`Gpu.create()`](#gpu-create) and [`Gpu.shared()`](#gpu-shared).
 {.signature}
 `class Playhead extends` [`Handle`](#handle)
 
-A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
-while it plays. Views that follow it show the same coordinate in the same frame, and the page
-runs nothing per frame to move them. Scrubbing a view that follows it moves it, and every other
-view that follows it.
+Synchronizes the axis coordinate across views. Playback, dragging the playhead line, and
+clicking a time plot update all attached views in the same frame.
 
 ```ts
 const playhead = new Playhead({ span: [0, duration] });
 monitor.playhead = map.playhead = playhead;
-playhead.on('at', (at) => (scrubber.value = String(at)));
+playhead.on('at', (at) => (slider.value = String(at)));
 playhead.play(); // one axis unit per second
 ```
 
@@ -1706,7 +1704,7 @@ playhead.play(); // one axis unit per second
 
 {#playhead-new .member}
 **`new Playhead`**`(options?: { at?: number; span?: readonly [number, number] | null; atEnd?:` [`AtEnd`](#atend) `})` [¶](#playhead-new){.headerlink}
-: A paused playhead, which plays forward at one axis unit per second once it plays.
+: Creates a paused playhead. The default playback rate is one axis unit per second.
 
   {#playhead-new-at .member}
   **`at`**`?: number` [¶](#playhead-new-at){.headerlink}
@@ -1725,33 +1723,15 @@ playhead.play(); // one axis unit per second
 
 {#playhead-at .member}
 **`at`**`: number` [¶](#playhead-at){.headerlink}
-: The axis coordinate it is at. Setting it moves every view that follows it at once, and stops a
-  live playhead.
+: Current axis coordinate. Setting it moves every attached view.
 
 {#playhead-rate .member}
 `readonly` **`rate`**`: number` [¶](#playhead-rate){.headerlink}
-: Requested playback rate in axis units per second, backward when negative. While live, the
-  measured rate of the span's end. Playback can slow as it approaches a growing end.
+: Playback rate in axis units per second, backward when negative.
 
 {#playhead-playing .member}
 `readonly` **`playing`**`: boolean` [¶](#playhead-playing){.headerlink}
-: Whether it is moving. A playhead that rests at the end of its span, live or with `atEnd`
-  `wait`, is not playing until the span grows. `on('playing')` tells each change.
-
-{#playhead-live .member}
-**`live`**`: boolean` [¶](#playhead-live){.headerlink}
-: Whether it plays along the end of its span while the page extends the span as data arrives, as
-  a recording does. It trails the end by a little more than the time between arrivals, at the rate
-  the end moves, so data that arrives in uneven chunks plays at an even pace, and eases to a stop
-  at the end when no more arrives. Turning it on starts at the end. Seeking, playing, or pausing
-  stops it, and turning it off pauses it where it is.
-
-  ```ts
-  playhead.live = true;
-  // As frames arrive:
-  data.append('Bus', times, { vm });
-  playhead.span = [0, times.at(-1)];
-  ```
+: True during playback, including while waiting for a longer span with `atEnd: 'wait'`.
 
 {#playhead-span .member}
 **`span`**`: readonly [number, number] | null` [¶](#playhead-span){.headerlink}
@@ -1759,12 +1739,14 @@ playhead.play(); // one axis unit per second
 
 {#playhead-atend .member}
 **`atEnd`**`:` [`AtEnd`](#atend) [¶](#playhead-atend){.headerlink}
-: What it does at the end of its span it plays toward.
+: Behavior at the end of the span in the current playback direction.
 
   ```ts
-  // Play a recording under way four times faster than it grows, then along its end.
+  // Catch up at 4x speed, then follow the newest sample.
   playhead.atEnd = 'wait';
   playhead.play(4);
+  // As each batch lands:
+  playhead.span = [0, last];
   ```
 
 ```{rubric} Methods
@@ -1772,23 +1754,22 @@ playhead.play(); // one axis unit per second
 
 {#playhead-play .member}
 **`play`**`(rate?: number): void` [¶](#playhead-play){.headerlink}
-: Plays at `rate` axis units per second from the next frame, backward when negative. At the end of
-  its span it does what `atEnd` says. A frame moves it at most a quarter second's worth, so a page
-  that stalls or is hidden resumes where it was.
+: Plays at `rate` axis units per second. Negative rates play backward. Zero or a nonfinite rate
+  pauses playback. Each frame advances by at most 250 ms of playback time.
 
 {#playhead-pause .member}
 **`pause`**`(): void` [¶](#playhead-pause){.headerlink}
-: Stops it where it is, live or not.
+: Stops it where it is.
 
 {#playhead-on .member}
 **`on`**`(type: 'at', listener: (at: number) => void): () => void` [¶](#playhead-on){.headerlink}
 : Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
-  and whenever it is set or scrubbed. Returns a function that stops it.
+  and whenever it is set or dragged. Returns a function that stops it.
 
 {.member}
 **`on`**`(type: 'playing', listener: (playing: boolean) => void): () => void`
-: Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
-  rests there for more. Returns a function that stops it.
+: Calls `listener` when playback starts or stops. Waiting at the end keeps playback active.
+  Returns an unsubscribe function.
 
 (atend)=
 
@@ -1797,13 +1778,11 @@ playhead.play(); // one axis unit per second
 {.signature}
 `type AtEnd = 'stop' | 'loop' | 'wait'`
 
-What a playhead does at the end of its span it plays toward.
+Playback behavior at the end of a span.
 
-- `stop`: it stops.
-- `loop`: it wraps to the other end.
-- `wait`: playing forward, it rests there, and plays on at its rate when the span grows, as a
-  recording's does. It meets a growing end at the pace the end moves, so it does not stop at
-  each arrival. Playing backward, it stops.
+- `stop` pauses playback.
+- `loop` wraps to the opposite end.
+- `wait` follows the newest sample as the span grows. Reverse playback stops at the start.
 
 (view)=
 
@@ -1868,7 +1847,7 @@ const view = await View.create(canvas, {
 {#view-playhead .member}
 **`playhead`**`:` [`Playhead`](#playhead) `| null` [¶](#view-playhead){.headerlink}
 : The playhead the view follows, or `null`. The view shows the playhead's coordinate as its `at`
-  from the frame it moves in, and scrubbing the view moves the playhead.
+  from the frame it moves in, and dragging its playhead line moves the playhead.
 
 {#view-camera .member}
 **`camera`**`:` [`Camera`](#camera) [¶](#view-camera){.headerlink}
@@ -1895,12 +1874,10 @@ const view = await View.create(canvas, {
 
 {#view-domains .member}
 `readonly` **`domains`**`: ([least: number, greatest: number] | null)[]` [¶](#view-domains){.headerlink}
-: The values at the ends of the domain each mark's color maps through, by the mark's place in
-  `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
-  (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
-  colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
-  event reports each change. Two marks whose colors map the same input over every value share
-  these ends.
+: Color domains in mark order. Each entry is a fixed range, `[0, categories]`, the range of
+  a plotted trace, or the full range for `'all'`. Marks with the same input and colormap share
+  the full range across tables in this view. An entry is `null` for a mark without a colormap
+  or a range fitted on the GPU. The `domains` event reports changes.
 
   ```ts
   view.on('domains', ([buses]) => (colorbar.domain = buses));
@@ -1969,7 +1946,8 @@ const view = await View.create(canvas, {
   {#view-create-camera .member}
   **`camera`**`?: Partial<`[`Camera`](#camera)`>` [¶](#view-create-camera){.headerlink}
   : Where the view looks first. Without a center and zoom (or a plot's `x`), it frames
-    everything drawn, at the camera's pitch and bearing.
+    everything drawn once its marks are ready, at the camera's pitch and bearing, and fetches
+    no tiles before. Tiles count toward no fit.
 
   {#view-create-sources .member}
   **`sources`**`?: readonly` [`Source`](#source)`[]` [¶](#view-create-sources){.headerlink}
@@ -1999,8 +1977,9 @@ const view = await View.create(canvas, {
   reveal asked for while another fit is due follows that fit instead. Defaults to every row. It
   applies once the rows have their places (their data streamed, any layout placed them, and they
   eased there), a frame or two later when the GPU must measure the extent. With nothing drawn to
-  frame, it frames the rows that arrive later. Until a view's first fit applies, it shows only
-  its background. A fit frames the earth at most at zoom 16, which is also where it frames a
+  frame, it frames the rows that arrive later. Marks of tiles, which draw where the camera looks,
+  frame nothing. Until a view's first fit applies, it shows only its background and fetches no
+  tiles. A fit frames the earth at most at zoom 16, which is also where it frames a
   single point. Resolves to the camera it framed, or to
   `null` when a camera move or another fit replaces it.
 
@@ -2119,14 +2098,15 @@ The events a view emits, mapping each type to its detail. Intents (`click`, `ope
 (`hovered`, `selection`, `camera`, `at`, `area`, `waiting`, `failures`) are named after the
 property that changed and carry only its latest value. An `error` event says the view can't draw, and its
 detail is a [`LatkitError`](#latkiterror). Setters emit nothing, so events report only what the application
-did not do itself. Views share their selection, hover, and time through these events:
+did not do itself. Views share their selection and hover through these events, and their time
+through one [`Playhead`](#playhead):
 
 ```ts
 for (const [from, to] of [[map, monitor], [monitor, map]]) {
   from.on('selection', ({ rows }) => (to.selection = rows));
   from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
-  from.on('at', (at) => (to.at = at));
 }
+map.playhead = monitor.playhead = playhead;
 ```
 
 (placed)=
@@ -2276,7 +2256,7 @@ const png = await (await Shot.of(view, { scale: 2 }).image()).encode('png');
 `class Video`
 
 A video being drawn, encoded, and written. Create one with [`Shot.video()`](#shot-video). Draw frames with
-[`Video.frame()`](#video-frame) or [`Video.record()`](#video-record), then call [`Video.finish()`](#video-finish).
+[`Video.frame()`](#video-frame) followed by [`Video.finish()`](#video-finish), or use [`Video.record()`](#video-record) to do both.
 
 ```{rubric} Properties
 ```

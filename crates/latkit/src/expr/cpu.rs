@@ -3,7 +3,7 @@
 //! for drawing. Here they read only fields, with sampled fields read at one axis coordinate.
 
 use std::cell::{OnceCell, RefCell};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use rustc_hash::FxHashMap;
 
@@ -23,6 +23,10 @@ struct SampleRead {
     step: bool,
 }
 
+/// A weak handle reserves the address of a dropped input until its extent leaves the cache.
+/// This keeps temporary expressions distinct without retaining their subtrees.
+type Fits = FxHashMap<(*const Node, bool), (Weak<Node>, [f64; 2])>;
+
 /// The rows an expression reads: a table, and every dataset its joins may name.
 pub(crate) struct Rows<'a> {
     pub(crate) table: &'a Table,
@@ -35,7 +39,7 @@ pub(crate) struct Rows<'a> {
     /// Where each read samples its field, found once for every row.
     points: RefCell<FxHashMap<SampleRead, SamplePoint>>,
     /// Extents already computed, keyed by their input node and whether they cover its history.
-    fitted: RefCell<FxHashMap<(*const Node, bool), [f64; 2]>>,
+    fitted: RefCell<Fits>,
     /// The texts `contains` looks for, lowercased once.
     lowered: RefCell<FxHashMap<Arc<str>, Arc<str>>>,
     /// The dataset that holds `table`, found the first time a field is read through a reference.
@@ -144,16 +148,16 @@ impl<'a> Rows<'a> {
         Some((table, reference))
     }
 
+    /// Whether the field holds frames, in this table or the one it joins.
+    pub(crate) fn sampled(&self, f: &FieldRef) -> bool {
+        self.source(f).is_some_and(|(table, _)| matches!(table.field_named(&f.name), Some(Field::Sampled(..))))
+    }
+
     /// Field `f`'s value in `row`: from the table, from the joined table's row with the same id,
     /// from the row that its `of` reference names, or with both, from the joined table's row with
     /// the id the reference names. A sampled field is read its lag behind the coordinate.
     fn value(&self, f: &FieldRef, row: usize) -> Option<Value> {
-        let (table, reference) = self.source(f)?;
-        let row = match (&f.from, reference) {
-            (Some(_), _) => table.row(self.table.join_key(row, reference)?)?,
-            (None, Some(reference)) => reference.target(row)? as usize,
-            (None, None) => row,
-        };
+        let (table, row) = self.joined(f, row)?;
         let value = table.field_named(&f.name)?.value(row, |samples| {
             let at = f.from.as_ref().zip(self.joined_at).map(|((data, _), shown)| shown(data)).or(self.at);
             let key = SampleRead { field: samples, at: at.map(f64::to_bits), lag: f.lag.to_bits(), step: f.step };
@@ -164,6 +168,18 @@ impl<'a> Rows<'a> {
             (Value::Point(p), Some(k)) => Value::Number(p[usize::from(k.min(1))]),
             (value, _) => value,
         })
+    }
+
+    /// The table field `f` is read from, and its row that `row` reads it in (see
+    /// [`value`](Rows::value)).
+    fn joined(&self, f: &FieldRef, row: usize) -> Option<(&'a Table, usize)> {
+        let (table, reference) = self.source(f)?;
+        let row = match (&f.from, reference) {
+            (Some(_), _) => table.row(self.table.join_key(row, reference)?)?,
+            (None, Some(reference)) => reference.target(row)? as usize,
+            (None, None) => row,
+        };
+        Some((table, row))
     }
 
     /// `expr` computed as the GPU computes it, with NaN for missing.
@@ -220,55 +236,64 @@ impl<'a> Rows<'a> {
     /// no value.
     fn fit(&self, input: &Expr, history: bool) -> [f64; 2] {
         let key = (Arc::as_ptr(&input.0), history);
-        if let Some(&extent) = self.fitted.borrow().get(&key) {
+        if let Some(&(_, extent)) = self.fitted.borrow().get(&key) {
             return extent;
         }
         let extent = if history
             && let Node::Field(f) = &*input.0
-            && let Some((table, _)) = self.source(f)
-            && let Some(Field::Sampled(samples, _)) = table.field_named(&f.name)
+            && self.sampled(f)
         {
-            table.history_extent(&f.name, samples).unwrap_or([0., 1.]).map(f64::from)
+            self.history(f, false, &Terms::Same([1., 0.]))
         } else if history
-            && let Some((Read::Field(name), terms)) = linear(input)
-            && let Some(extent) = self.history(&name, false, &Terms::of(&terms))
+            && let Some((Read::Field(f), terms)) =
+                linear(input, &|read| matches!(read, Read::Field(f) if self.sampled(f)))
         {
-            extent
+            self.history(&f, false, &Terms::of(&terms))
         } else {
             self.row_extent(input)
-        };
-        self.fitted.borrow_mut().insert(key, extent);
+        }
+        .unwrap_or([0., 1.]);
+        self.fitted.borrow_mut().insert(key, (Arc::downgrade(&input.0), extent));
         extent
     }
 
-    /// The least and greatest of each value sampled field `field` holds in any row and frame, or
-    /// with `coordinates`, each axis coordinate it holds, at the scale and offset `terms` gives,
-    /// which each row reads where they are not numbers. `None` where the field holds no value.
-    pub(crate) fn history(&self, field: &str, coordinates: bool, terms: &Terms) -> Option<[f64; 2]> {
-        let Some(Field::Sampled(samples, _)) = self.table.field_named(field) else { return None };
-        let every = || {
-            if coordinates {
-                samples.span()
-            } else {
-                self.table.history_extent(field, samples).map(|extent| extent.map(f64::from))
-            }
-        };
+    /// The least and greatest of each value sampled field `f` holds in any row and frame, or with
+    /// `coordinates`, each axis coordinate it holds, at the scale and offset `terms` gives. Where
+    /// they are not numbers, each row reads its own, and spans the values of the field in the row
+    /// it reads it from, of its own table or joined to it. `None` where the field holds no value.
+    pub(crate) fn history(&self, f: &FieldRef, coordinates: bool, terms: &Terms) -> Option<[f64; 2]> {
+        let (table, _) = self.source(f)?;
+        let Some(Field::Sampled(samples, _)) = table.field_named(&f.name) else { return None };
         match terms {
-            Terms::Same(terms) => Some(applied(every()?, *terms)),
-            Terms::Rows(terms) => {
-                let row = |row| Some([self.number(&terms[0], row)?, self.number(&terms[1], row)?]);
+            Terms::Same(terms) if f.is_own() => {
+                let every = if coordinates {
+                    samples.span()
+                } else {
+                    table.history_extent(&f.name, samples).map(|extent| extent.map(f64::from))
+                };
+                Some(applied(every?, *terms))
+            }
+            _ => {
+                let rows = (0..self.table.len()).filter_map(|row| {
+                    let (_, read) = self.joined(f, row)?;
+                    let terms = match terms {
+                        Terms::Same(pair) => *pair,
+                        Terms::Rows(pair) => [self.number(&pair[0], row)?, self.number(&pair[1], row)?],
+                    };
+                    Some((read, terms))
+                });
                 if coordinates {
                     let span = samples.span()?;
-                    (0..self.table.len()).filter_map(|r| Some(applied(span, row(r)?))).reduce(union)
+                    rows.map(|(_, terms)| applied(span, terms)).reduce(union)
                 } else {
-                    self.table.row_history(field, samples, row)
+                    table.row_history(&f.name, samples, rows)
                 }
             }
         }
     }
 
-    /// The extent of `input` over every row. `[0, 1]` when no row has a value.
-    fn row_extent(&self, input: &Expr) -> [f64; 2] {
+    /// The extent of the finite values of `input` over every row.
+    pub(crate) fn row_extent(&self, input: &Expr) -> Option<[f64; 2]> {
         let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
         for row in 0..self.table.len() {
             let x = self.eval(input, row);
@@ -276,10 +301,7 @@ impl<'a> Rows<'a> {
                 extent = [extent[0].min(x), extent[1].max(x)];
             }
         }
-        if extent[0] > extent[1] {
-            extent = [0.0, 1.0];
-        }
-        extent
+        (extent[0] <= extent[1]).then_some(extent)
     }
 }
 
@@ -354,15 +376,23 @@ mod tests {
     fn a_domain_over_all_values_spans_each_rows_history_at_its_own_scale() {
         let data = crate::Data::new("d");
         let table = Table::new("T", Ids::count(2)).field("k", vec![1.0, -10.0]);
+        // Both rows of G read row 1 of T, which runs over 1 to 3: at 2, 2 to 6, and at 1, 1 to 3.
+        let joined = Table::new("G", Ids::count(2)).reference("bus", "T", vec![1_u64, 1]).field("g", vec![2.0, 1.0]);
         // Row 0 runs over 0 to 2, so 5 to 7, and row 1 over 1 to 3, so -25 to -5.
         let frames = [("v", [0., 1., 2., 3.])];
-        data.apply(crate::Patch::new().set(table).append("T", [0., 1.], frames)).unwrap();
+        data.apply(crate::Patch::new().set(table).set(joined).append("T", [0., 1.], frames)).unwrap();
         let all = [data.snapshot()];
         let rows = Rows::new(all[0].table("T").unwrap(), &all);
-        assert_eq!(rows.history("v", false, &Terms::of(&[field("k"), 5.0.into()])), Some([-25.0, 7.0]));
+        let v = FieldRef::own("v".into(), None);
+        assert_eq!(rows.history(&v, false, &Terms::of(&[field("k"), 5.0.into()])), Some([-25.0, 7.0]));
         let scaled: Expr = (field("v") * field("k") + 5.0).scale(0.0..=1.0).domain_all().into();
         assert_eq!(rows.number(&scaled, 0), Some(1.0), "row 0 shows 2, so 7, the greatest");
-        assert_eq!(rows.history("v", true, &Terms::of(&[field("k"), 0.0.into()])), Some([-10.0, 1.0]));
+        assert_eq!(rows.history(&v, true, &Terms::of(&[field("k"), 0.0.into()])), Some([-10.0, 1.0]));
+        let rows = Rows::new(all[0].table("G").unwrap(), &all);
+        assert_eq!(rows.fit(&field("v").of("bus"), true), [1., 3.], "both references read only row 1");
+        let scaled: Expr = (field("v").of("bus") * field("g")).scale(0.0..=1.0).domain_all().into();
+        let shown = [0, 1].map(|row| rows.number(&scaled, row));
+        assert_eq!(shown, [Some(1.0), Some(0.4)], "6 and 3 over 1 to 6, through the reference");
     }
 
     #[test]

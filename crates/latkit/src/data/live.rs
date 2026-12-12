@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
+
 use super::column::PAGE_ROWS;
 use super::frames::{FieldIndex, Listed, Manifest, chunks};
 use super::patch::{Op, Patch};
@@ -72,8 +74,8 @@ fn counters(rows: Vec<Vec<String>>) -> Result<Vec<Vec<u64>>> {
 /// [`publish`](RecordingHead::publish), once they are readable, releases their entries from
 /// memory. Unarchived entries stay within `limit` bytes. Its checkpoint is a dataset holding the
 /// entries not yet archived. [`Tiles::live`](crate::Tiles::live) draws it. Its head keeps archived
-/// entries while all it holds fits `limit`, and a view fetches the ones released that it needs
-/// again.
+/// entries while all it holds fits `limit`, and past it releases the earliest no view draws. A view
+/// fetches the ones released that it needs again.
 ///
 /// ```
 /// use latkit::{Data, Ids, Patch, Recording, Table};
@@ -109,10 +111,9 @@ struct Recorded {
     index: Arc<FieldIndex>,
     /// The coordinate of its last frame, kept after its entries are archived.
     last: Option<f64>,
-    /// The end of the entries archived at each level, from level 0.
+    /// The end of the entries archived at each level, from level 0. The head holds every entry
+    /// after it, and of those before, the ones it keeps (see `make_room`).
     archived: [u64; STORED],
-    /// The first entry held at each level, at most `archived`.
-    kept: [u64; STORED],
 }
 
 /// The accepted pages and publication frontier shared by a recording and its readers.
@@ -129,8 +130,12 @@ pub struct RecordingHead {
     seq: u64,
     published: u64,
     limit: u64,
-    /// Whether archived entries stay in memory while all it holds fits `limit` (see `make_room`).
-    keeps: bool,
+    /// For a reader, by set and file, the runs each set drawing the recording draws: archived
+    /// entries stay in memory while all it holds fits `limit`, and those a set draws stay past it
+    /// (see `make_room`). `None` for a writer, which keeps none.
+    views: Option<FxHashMap<(u64, u32), Vec<Run>>>,
+    /// A reader still over budget retries eviction when its views release entries.
+    over_budget: bool,
     finished: bool,
 }
 
@@ -267,7 +272,8 @@ impl Recording {
             seq: 0,
             published: 0,
             limit,
-            keeps: false,
+            views: None,
+            over_budget: false,
             finished: false,
         }))
     }
@@ -365,8 +371,8 @@ impl RecordingHead {
             let samples = Self::sample(&head, &table, &field).expect("declared");
             // At batch zero the base may already hold frames, without a separately recorded last.
             let last = samples.end().checked_sub(1).and_then(|f| samples.at(f));
-            let (archived, kept) = ([0; STORED], [0; STORED]);
-            fields.push(Recorded { table, field, file: file as u32, chunk, index, last, archived, kept });
+            let archived = [0; STORED];
+            fields.push(Recorded { table, field, file: file as u32, chunk, index, last, archived });
         }
         if ordered(&fields).is_none() {
             return Err(Error::invalid("duplicate recording field"));
@@ -383,7 +389,8 @@ impl RecordingHead {
             seq: counter(&index.seq)?,
             published: 0,
             limit: index.max_pending_bytes,
-            keeps: false,
+            views: None,
+            over_budget: false,
             finished: false,
         };
         let mut last = index.last;
@@ -420,12 +427,6 @@ impl RecordingHead {
         self.fields[i].file as usize
     }
 
-    /// The coordinate of the last frame of the field at place `i`.
-    #[cfg(feature = "gpu")]
-    pub(crate) fn last_at(&self, i: usize) -> Option<f64> {
-        self.fields[i].last
-    }
-
     /// The end of the entries archived at each level of the field at place `i`.
     #[cfg(feature = "gpu")]
     pub(crate) fn archived_at(&self, i: usize) -> &[u64] {
@@ -433,11 +434,26 @@ impl RecordingHead {
     }
 
     /// This head as a reader holds it for its views: archived entries stay in memory while they
-    /// fit `limit`.
+    /// fit `limit`, and those a view draws stay past it.
     #[cfg(feature = "gpu")]
     pub(crate) fn keeping(mut self) -> Self {
-        self.keeps = true;
+        self.views = Some(FxHashMap::default());
         self
+    }
+
+    /// Replaces all the runs a view draws before releasing entries it no longer needs.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn set_pins(&mut self, set: u64, drawn: impl IntoIterator<Item = (usize, Run)>) {
+        let Some(views) = &mut self.views else { return };
+        views.retain(|&(drawing, _), _| drawing != set);
+        for (file, run) in drawn {
+            if !run.entries.is_empty() {
+                views.entry((set, file as u32)).or_default().push(run);
+            }
+        }
+        if self.over_budget {
+            self.make_room();
+        }
     }
 
     /// Decodes each field's archived entry ends, per level, written as decimal strings.
@@ -483,25 +499,27 @@ impl RecordingHead {
         {
             return Err(Error::invalid("batch does not follow this recording head"));
         }
-        let before = std::mem::replace(self, batch.head.clone());
-        self.keeps = before.keeps;
-        // A field the batch brought whole keeps only what its head holds.
-        let followed =
-            self.fields.iter_mut().zip(&before.fields).zip(&batch.since).filter(|(_, since)| since.is_some());
+        let mut before = std::mem::replace(self, batch.head.clone());
+        self.views = before.views.take();
+        // The batch's head holds no archived entry. A field it carries on keeps those this head
+        // held, and one it brought whole holds only what its head holds.
+        let followed = self.fields.iter().zip(&before.fields).zip(&batch.since).filter(|(_, since)| since.is_some());
         for ((field, held), _) in followed {
-            let kept = std::mem::replace(&mut field.kept, held.kept);
-            if kept == held.kept {
-                continue;
-            }
             let source = before.samples(held);
-            self.head.sampled(&field.table, &field.field, |samples| {
-                for (level, (&from, to)) in held.kept.iter().zip(kept).enumerate() {
-                    if from < to {
-                        samples.borrow_run(source, &Run { level: level as u32, entries: from..to });
+            let runs: Vec<Run> = (0..STORED as u32)
+                .flat_map(|level| {
+                    let archived = source.present(level, 0..held.archived[level as usize]);
+                    archived.into_iter().map(move |entries| Run { level, entries })
+                })
+                .collect();
+            if !runs.is_empty() {
+                self.head.sampled(&field.table, &field.field, |samples| {
+                    for run in &runs {
+                        samples.borrow_run(source, run);
                     }
-                }
-                true
-            });
+                    true
+                });
+            }
         }
         self.make_room();
         Ok(())
@@ -628,7 +646,7 @@ impl RecordingHead {
                 return None;
             }
             let rows = rows.len();
-            let head = Recorded { table, field, file, chunk, index, last, archived, kept: archived };
+            let head = Recorded { table, field, file, chunk, index, last, archived };
             (Some(head), rows, archived, end, None)
         };
         let entries = body.rest();
@@ -733,7 +751,6 @@ impl RecordingHead {
             index: Arc::new(FieldIndex::build(samples, chunk, &samples.archive_runs())),
             last: samples.end().checked_sub(1).and_then(|f| samples.at(f)),
             archived: [0; STORED],
-            kept: [0; STORED],
         };
         Self::whole(&joined, samples, joined.last)?;
         Ok(joined)
@@ -765,7 +782,6 @@ impl RecordingHead {
             })?);
             samples.release_level(level as u32, *archived);
         }
-        field.kept = field.archived;
         field.last = end.checked_sub(1).and_then(|frame| samples.at(frame));
         Self::whole(field, &samples, field.last)?;
         data.sampled(&field.table, &field.field, |s| {
@@ -1091,63 +1107,92 @@ impl RecordingHead {
     }
 
     /// Releases the archived entries the head has no room to keep. A writer keeps none. A reader
-    /// keeps them for its views, and releases those at the earliest coordinate first, a span at a
-    /// time, until what it holds fits `limit`. The entries not yet archived always fit.
+    /// keeps them for its views while what it holds fits `limit`, and past it releases those no
+    /// view draws, a span at a time, the one that ends earliest first. The entries not yet archived
+    /// always fit, and those a view draws stay past `limit`.
     fn make_room(&mut self) {
-        if !self.keeps {
-            for i in 0..self.fields.len() {
-                self.release(i, self.fields[i].archived);
+        if self.views.is_none() {
+            for field in &self.fields {
+                let samples = self.samples(field);
+                let archived = |level: usize| field.archived[level];
+                if (0..STORED).all(|level| samples.present(level as u32, 0..archived(level)).is_empty()) {
+                    continue;
+                }
+                self.head.sampled(&field.table, &field.field, |samples| {
+                    for level in 0..STORED {
+                        samples.release_level(level as u32, archived(level));
+                    }
+                    true
+                });
             }
             return;
         }
-        while self.held() > self.limit {
-            let Some((i, to)) = self.earliest_kept() else { return };
-            self.release(i, to);
+        // Each release drops entries the head held, so this ends.
+        let mut held = self.held();
+        self.over_budget = false;
+        while held > self.limit {
+            let Some((i, run)) = self.releasable() else {
+                self.over_budget = true;
+                return;
+            };
+            let field = &self.fields[i];
+            let bytes = (run.entries.end - run.entries.start).saturating_mul(level_bytes(self.rows(field), run.level));
+            held = held.saturating_sub(bytes);
+            self.head.sampled(&field.table, &field.field, |samples| {
+                samples.remove(&run);
+                true
+            });
         }
     }
 
     /// The bytes of the entries held: those not yet archived, and the archived ones kept.
     fn held(&self) -> u64 {
-        (self.fields.iter()).map(|f| pending(self.rows(f), &f.kept, self.samples(f).end())).fold(0, u64::saturating_add)
+        let bytes = |field: &Recorded| {
+            let (samples, rows) = (self.samples(field), self.rows(field));
+            let kept = (0..STORED as u32).map(|level| {
+                let archived = samples.present(level, 0..field.archived[level as usize]);
+                let entries: u64 = archived.iter().map(|entries| entries.end - entries.start).sum();
+                entries.saturating_mul(level_bytes(rows, level))
+            });
+            kept.fold(pending(rows, &field.archived, samples.end()), u64::saturating_add)
+        };
+        self.fields.iter().map(bytes).fold(0, u64::saturating_add)
     }
 
-    /// The place of the field that keeps the archived entry at the earliest coordinate, and where
-    /// releasing it leaves the field: past one span of the finest level that keeps any, and past
-    /// the coarser spans that end by there.
-    fn earliest_kept(&self) -> Option<(usize, [u64; STORED])> {
-        let (_, i, level) = (self.fields.iter().enumerate())
-            .filter_map(|(i, field)| {
-                let level = (0..STORED).find(|&level| field.kept[level] < field.archived[level])?;
-                let at = self.samples(field).coordinate(level as u32, field.kept[level], 0);
-                Some((at.unwrap_or(f64::NEG_INFINITY), i, level))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let field = &self.fields[i];
-        let chunk = u64::from(field.chunk);
-        let mut to = field.kept;
-        to[level] = ((to[level] / chunk + 1) * chunk).min(field.archived[level]);
-        for above in level + 1..STORED {
-            let whole = (to[level] >> (3 * (above - level))) / chunk * chunk;
-            to[above] = whole.min(field.archived[above]).max(to[above]);
-        }
-        Some((i, to))
-    }
-
-    /// Drops the entries the field at place `i` holds before `to`, per level.
-    fn release(&mut self, i: usize, to: [u64; STORED]) {
-        let field = &mut self.fields[i];
-        let from = std::mem::replace(&mut field.kept, to);
-        if from == to {
-            return;
-        }
-        self.head.sampled(&field.table, &field.field, |samples| {
-            for (level, (&to, from)) in to.iter().zip(from).enumerate() {
-                if to > from {
-                    samples.release_level(level as u32, to);
+    /// The archived entries the head holds that no view draws and that end earliest, with the
+    /// place of their field: at each level, from the first such entry to the end of its span, or
+    /// to the next entry drawn or not held. Levels compete by their entries' last coordinate, so a
+    /// bucket leaves after the frames in it.
+    fn releasable(&self) -> Option<(usize, Run)> {
+        let views = self.views.as_ref()?;
+        let mut earliest: Option<(f64, usize, Run)> = None;
+        for (i, field) in self.fields.iter().enumerate() {
+            let samples = self.samples(field);
+            let chunk = u64::from(field.chunk);
+            for level in 0..STORED as u32 {
+                let drawn = || {
+                    let runs = views.iter().filter(|((_, file), _)| *file == field.file).flat_map(|(_, runs)| runs);
+                    runs.filter(move |run| run.level == level).map(|run| &run.entries)
+                };
+                for held in samples.present(level, 0..field.archived[level as usize]) {
+                    let mut start = held.start;
+                    while let Some(within) = drawn().find(|entries| entries.contains(&start)) {
+                        start = within.end;
+                    }
+                    let end = held.end.min((start / chunk + 1) * chunk);
+                    let end = drawn().map(|entries| entries.start).filter(|&first| first > start).fold(end, u64::min);
+                    if start >= end {
+                        continue;
+                    }
+                    let last = samples.coordinate(level, end - 1, 1).unwrap_or(f64::NEG_INFINITY);
+                    if earliest.as_ref().is_none_or(|(at, ..)| last < *at) {
+                        earliest = Some((last, i, Run { level, entries: start..end }));
+                    }
+                    break;
                 }
             }
-            true
-        });
+        }
+        earliest.map(|(_, i, run)| (i, run))
     }
 
     /// Takes `last` as each field's last coordinate once the head holds what it should (see
@@ -1502,7 +1547,7 @@ mod tests {
     fn release_bounds_every_level_through_a_ten_minute_recording() {
         const CHUNK: u64 = 64;
         let mut rec = Recording::new(base(3), Some(CHUNK as u32), 1 << 20).unwrap();
-        let mut reader = RecordingHead { keeps: true, ..(*rec).clone() };
+        let mut reader = RecordingHead { views: Some(FxHashMap::default()), ..(*rec).clone() };
         for i in 0..600 {
             let first = i * 100;
             let at = (first..first + 100).map(|f| f as f64 / 100.).collect::<Vec<_>>();
@@ -1518,13 +1563,20 @@ mod tests {
             }
             assert!(reader.held() <= reader.limit);
         }
-        // A reader keeps the latest archived entries of every level that fit its limit.
-        let (kept, samples) = (reader.fields[0].kept, reader.samples(&reader.fields[0]));
-        assert!(kept[0] > 0 && kept[0].is_multiple_of(CHUNK) && reader.held() > reader.limit / 2);
-        for (level, &first) in kept.iter().enumerate() {
-            let entries = first..60_000 / bucket_frames(level as u32);
-            assert!(first == entries.end || samples.contains_run(&Run { level: level as u32, entries }));
-            assert_eq!(first / CHUNK, (kept[0] >> (3 * level)) / CHUNK, "levels leave together");
+        // A reader keeps the latest archived entries of every level that fit its limit, one run a
+        // level through its end, and a bucket leaves after the frames in it.
+        let samples = reader.samples(&reader.fields[0]);
+        let first: [u64; STORED] = std::array::from_fn(|level| {
+            let end = 60_000 / bucket_frames(level as u32);
+            match &samples.present(level as u32, 0..end)[..] {
+                [] => end,
+                [held] if held.end == end => held.start,
+                runs => panic!("level {level} holds {runs:?}"),
+            }
+        });
+        assert!(first[0] > 0 && first[0].is_multiple_of(CHUNK) && reader.held() > reader.limit / 2);
+        for level in 1..STORED {
+            assert!(first[level] <= first[level - 1] / 8, "level {level} keeps the buckets of the entries below");
         }
         assert_eq!(rec.samples(&rec.fields[0]).end(), 60_000);
         assert_eq!(rec.last(), [Some(599.99)]);
@@ -1533,6 +1585,48 @@ mod tests {
         assert_eq!(index.stride, 8);
         for (i, &at) in index.anchors.iter().enumerate() {
             assert_eq!(at.1, (i as u64 * index.stride * CHUNK) as f64 / 100.);
+        }
+        // What a view draws stays past the limit, until it draws it no more. Nothing else does: not
+        // what follows it, nor a run it draws from the archive.
+        #[cfg(feature = "gpu")]
+        {
+            let held = |reader: &RecordingHead, run: &Run| reader.samples(&reader.fields[0]).contains_run(run);
+            let drawn: Vec<Run> = (0..STORED as u32)
+                .map(|level| Run { level, entries: first[level as usize] + CHUNK..first[level as usize] + CHUNK + 1 })
+                .filter(|run| held(&reader, run))
+                .collect();
+            let fetched = Run { level: 0, entries: 0..CHUNK };
+            reader.set_pins(1, drawn.iter().cloned().chain([fetched]).map(|run| (0, run)));
+            let mut next = |reader: &mut RecordingHead, i: u64| {
+                let at = (i * 100..i * 100 + 100).map(|f| f as f64 / 100.).collect::<Vec<_>>();
+                let batch = rec.append(i + 1, Patch::new().append("Bus", at, [("v", vec![1f32; 300])])).unwrap();
+                reader.install(i + 1, &batch.encode(), None).unwrap();
+                let ends = rec.publishable(false);
+                rec.publish(i + 1, &ends, false).unwrap();
+                reader.publish(i + 1, &ends, false).unwrap();
+            };
+            for i in 600..700 {
+                next(&mut reader, i);
+            }
+            let pinned: u64 = drawn.iter().map(|run| level_bytes(3, run.level)).sum();
+            assert!(!drawn.is_empty() && drawn.iter().all(|run| held(&reader, run)));
+            let after = Run { level: 0, entries: drawn[0].entries.end..drawn[0].entries.end + 1 };
+            assert!(!held(&reader, &after) && reader.held() <= reader.limit + pinned);
+            let limit = reader.limit;
+            let archived = reader.fields[0].archived;
+            reader.set_pins(
+                2,
+                archived.into_iter().enumerate().map(|(level, end)| (0, Run { level: level as u32, entries: 0..end })),
+            );
+            reader.limit = reader.held() - 1;
+            reader.make_room();
+            reader.set_pins(1, []);
+            assert!(reader.held() > reader.limit, "the other view still draws every entry");
+            reader.set_pins(2, []);
+            assert!(reader.held() <= reader.limit);
+            reader.limit = limit;
+            next(&mut reader, 700);
+            assert!(!drawn.iter().any(|run| held(&reader, run)) && reader.held() <= reader.limit);
         }
     }
 

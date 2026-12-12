@@ -1,7 +1,7 @@
 /** Globe: routes between world cities along great circles, with comets flowing along them. */
 import fs from 'node:fs';
 import { Data, field, reference, units, when } from 'latkit';
-import type { Picture } from './render.ts';
+import type { Picture } from '../../npm/lab/src/gallery/picture.ts';
 
 /** A city's name, longitude, latitude, and population in millions. */
 type City = readonly [name: string, lon: number, lat: number, people: number];
@@ -112,7 +112,7 @@ export default async function (): Promise<Picture> {
       to: reference('City', to),
       degrees: routes.map(([a, b]) => arc(CITIES[a]!, CITIES[b]!)),
     });
-  const maps = new URL('../../npm/examples/public/maps/', import.meta.url);
+  const maps = new URL('../../npm/lab/public/maps/', import.meta.url);
   const coastline = fs.readFileSync(new URL('coastline.geojson.gz', maps));
   const countries = fs.readFileSync(new URL('countries.geojson.gz', maps));
   const coast = await Data.read(coastline, { name: 'coast' });

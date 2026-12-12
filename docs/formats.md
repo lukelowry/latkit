@@ -2,8 +2,8 @@
 
 ## Schema
 
-Run `latkit schema` to print the schema used for both JSON validation and the npm types. The npm
-package ships the same file as `latkit/schema.json`, for editors and JSON Schema validators.
+`latkit schema` prints the schema that validates JSON and types the npm package, which ships it
+as `latkit/schema.json` for editors and JSON Schema validators.
 Inputs such as `Scene`, `Data`, and `Patch` appear under `$defs`, so a scene file validates
 against `latkit/schema.json#/$defs/Scene`. Results such as `Stats`, `Description`, and `Failure`
 appear under `outputs`.
@@ -89,20 +89,21 @@ and buckets of `8^k` frames at level `k`, for levels 0 to 21. A bucket is left o
 entries one level below it are stored, since it can be computed from them. Writers outside latkit
 should record frames as `append` changes.
 
-The 12-byte header contains the magic `LTP1` and the frame length. Readers reject any other magic,
-unknown operation or storage tags, truncated frames, and trailing bytes. Changing the wire layout changes the magic. A [sample frame](https://github.com/lukelowry/latkit/blob/main/crates/latkit/tests/fixtures/patch.hex) is included with the Rust tests.
+Readers reject any magic other than `LTP1`, unknown operation or storage tags, truncated frames,
+and trailing bytes. A change to the layout changes the magic. The Rust tests include a
+[sample frame](https://github.com/lukelowry/latkit/blob/main/crates/latkit/tests/fixtures/patch.hex).
 
 Absolute frame indexes are `u64`, and counts within an encoded run are `u32`. JavaScript builders
-accept only safe integers. In Rust, `Patch::from_bytes` decodes with the default `DecodeLimits`: a
-256 MiB frame and 512 MiB of decoded storage. `Patch::stream(read, limits)` takes other limits.
+accept only safe integers. A frame held whole (`Patch::from_bytes`, and `Data.apply` in the
+browser) decodes at any length, into at most eight times its length of storage.
+`Patch::stream(read, limits)` reads untrusted input within `DecodeLimits`, which defaults to a
+256 MiB frame and 512 MiB of decoded storage.
 
 ## Live recording index
 
-A `TileWriter` keeps `live.json` in the recording's directory. Paths in it are relative to that
-directory. `fields` lists the fields that have joined the recording, in the order they joined, each
-with the entries in one of its spans (`chunk`). A field's place is its `{field}` in `url`, which
-names spans as a `frames.json` does, and its row in each list of `archived` ends. Like the
-[bytes](#bytes), the index has no version.
+A `TileWriter` stores `live.json` in the recording directory. Paths are relative to that
+directory. The index has no version. Fields appear in the order they joined. A field's
+zero-based position supplies `{field}` in `url` and its row in `archived`.
 
 ```json
 {
@@ -140,20 +141,21 @@ names spans as a `frames.json` does, and its row in each list of `archived` ends
 }
 ```
 
-Batch numbers and entry counts are unsigned 64-bit integers written as decimal strings, and
-`bigint`s in JavaScript. `published` names the last batch taken when its spans were written, and
-per field, the end of the entries archived at levels 0 through 6. Level 0 counts frames, and level
-`k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of the field's
-`chunk`. The top-level `chunk` is the span size the writer gives every field, or 0 for each
-field's own: the most entries from 8 to 256 that keep one span of its frames under 1 MiB.
-`maxPendingBytes` is the most bytes of entries not yet archived that the writer holds. A reader
-holds as many bytes of entries, archived or not. `checkpoint.data` holds the entries not yet
-archived at batch `seq` of the checkpoint's `fields`, and `last` the coordinate of each one's last frame. A field that joined after the
-checkpoint is listed in the top-level `fields` before its first span is written. A field given the
-end of its history as frames counts the spans before them as archived: the store held them. Each checkpoint
-is a file under `checkpoints/`. `published` may be newer than the checkpoint. `ending` is `null` until the writer begins to finish, then names
-the last batch, before the writer writes the last spans, which are partly full. Once `final`, the
-directory also holds a `frames.json` of the whole recording.
+Batch numbers and entry counts are unsigned 64-bit integers, encoded as decimal strings and
+read as `bigint` in JavaScript.
+
+- `chunk` sets entries per span. Zero selects a [size per field](time-series.md#record-a-live-feed).
+- `maxPendingBytes` limits unarchived entries on the writer. Readers evict the oldest unused
+  archived entries first and keep visible entries even over budget.
+- `checkpoint.data` holds unarchived entries at `checkpoint.seq`. The `last` array gives the
+  last coordinate of each checkpoint field. Later fields join the top-level `fields` list
+  before their first span is written.
+- `published` records the batch and exclusive archived ends for each field at levels 0 to 6.
+  Level 0 counts frames. Level `k` counts buckets of `8^k` frames. Ends are multiples of the
+  field's `chunk` until the final publication. Imported history before a supplied tail counts
+  as archived. A publication can be newer than the checkpoint.
+- `ending` is `null` until the writer starts finishing, then holds the last batch number.
+  Once `published.final` is true, `frames.json` describes the complete recording.
 
 The archive manifest requires schema `latkit.frames.1`. The field's `levels[k]` is its ordered list of disjoint half-open entry ranges at level `k`. Readers skip gaps before scheduling requests. Every field includes an index with its
 value domain, last coordinate, stride in raw tiles, and at most 128 `[absoluteFrame, coordinate]`
@@ -192,8 +194,7 @@ zero words are omitted. The signature hashes the ASCII string `latkit.time.v1`, 
 and eight ordered children. At level one the children are little-endian f64 timestamps with
 signed zero normalized to positive zero. Above it they are the child signatures. A reader checks the complete layout before installing it.
 
-A reader holds the fields its last update carried. A field comes as its head in the batch it joins
-the recording with, in a batch that gives it frames, and in the first update after a feed adds it. An update that leaves out a
-field drops it from the reader. Publish events carry durable coverage for every field, and a
-reader applies the rows of the fields it holds. Every batch advances the same sequence, including
-batches that only append to other fields. A finished archive uses the time-tile format above.
+Each update replaces the reader's field list. A field includes its head when it joins the
+recording, receives prepared frames, or first appears in a feed. Publications cover all fields.
+Readers apply coverage only to their own fields and advance the sequence even when a batch
+changes only other fields.

@@ -894,7 +894,7 @@ fn compile_markers(
     let theme = if drawing.kind == MarkKind::Edges { wgsl::THEME_EDGE } else { wgsl::THEME_LINE };
     for (k, marker) in markers.iter().enumerate() {
         let marking = c.within(k, |c| {
-            if !matches!(marker.marker, Marker::Shape(_) | Marker::Icon { .. } | Marker::Symbol { .. }) {
+            if !marker.marker.along() {
                 return Err(Error::invalid("a stroke's marker is a shape, an icon, or a symbol").at("marker"));
             }
             let mut words = [0_u32; wgsl::STROKE_MARKER_WORDS as usize];

@@ -4,15 +4,13 @@ import type * as bindings from '../pkg/latkit.js';
 import { emit, Handle, inner, wasm } from './internal.js';
 
 /**
- * A playhead views follow: the axis coordinate they show, such as a time, which moves on its own
- * while it plays. Views that follow it show the same coordinate in the same frame, and the page
- * runs nothing per frame to move them. Scrubbing a view that follows it moves it, and every other
- * view that follows it.
+ * Synchronizes the axis coordinate across views. Playback, dragging the playhead line, and
+ * clicking a time plot update all attached views in the same frame.
  *
  * ```ts
  * const playhead = new Playhead({ span: [0, duration] });
  * monitor.playhead = map.playhead = playhead;
- * playhead.on('at', (at) => (scrubber.value = String(at)));
+ * playhead.on('at', (at) => (slider.value = String(at)));
  * playhead.play(); // one axis unit per second
  * ```
  */
@@ -20,7 +18,7 @@ export class Playhead extends Handle {
   #listeners = new Map<PlayheadEvent, Set<(value: never) => void>>();
   #bound = new Map<PlayheadEvent, bindings.Listener>();
 
-  /** A paused playhead, which plays forward at one axis unit per second once it plays. */
+  /** Creates a paused playhead. The default playback rate is one axis unit per second. */
   constructor(
     options: {
       /** The axis coordinate it starts at. Defaults to 0. */
@@ -37,8 +35,7 @@ export class Playhead extends Handle {
   }
 
   /**
-   * The axis coordinate it is at. Setting it moves every view that follows it at once, and stops a
-   * live playhead.
+   * Current axis coordinate. Setting it moves every attached view.
    */
   get at(): number {
     return playhead(this).at;
@@ -48,56 +45,29 @@ export class Playhead extends Handle {
     playhead(this).seek(at);
   }
 
-  /**
-   * Requested playback rate in axis units per second, backward when negative. While live, the
-   * measured rate of the span's end. Playback can slow as it approaches a growing end.
-   */
+  /** Playback rate in axis units per second, backward when negative. */
   get rate(): number {
     return playhead(this).rate;
   }
 
   /**
-   * Whether it is moving. A playhead that rests at the end of its span, live or with `atEnd`
-   * `wait`, is not playing until the span grows. `on('playing')` tells each change.
+   * True during playback, including while waiting for a longer span with `atEnd: 'wait'`.
    */
   get playing(): boolean {
     return playhead(this).playing;
   }
 
   /**
-   * Plays at `rate` axis units per second from the next frame, backward when negative. At the end of
-   * its span it does what `atEnd` says. A frame moves it at most a quarter second's worth, so a page
-   * that stalls or is hidden resumes where it was.
+   * Plays at `rate` axis units per second. Negative rates play backward. Zero or a nonfinite rate
+   * pauses playback. Each frame advances by at most 250 ms of playback time.
    */
   play(rate = 1): void {
     playhead(this).play(rate);
   }
 
-  /** Stops it where it is, live or not. */
+  /** Stops it where it is. */
   pause(): void {
     playhead(this).pause();
-  }
-
-  /**
-   * Whether it plays along the end of its span while the page extends the span as data arrives, as
-   * a recording does. It trails the end by a little more than the time between arrivals, at the rate
-   * the end moves, so data that arrives in uneven chunks plays at an even pace, and eases to a stop
-   * at the end when no more arrives. Turning it on starts at the end. Seeking, playing, or pausing
-   * stops it, and turning it off pauses it where it is.
-   *
-   * ```ts
-   * playhead.live = true;
-   * // As frames arrive:
-   * data.append('Bus', times, { vm });
-   * playhead.span = [0, times.at(-1)];
-   * ```
-   */
-  get live(): boolean {
-    return playhead(this).live;
-  }
-
-  set live(live: boolean) {
-    playhead(this).live = live;
   }
 
   /** The coordinates it stays between, lowest first, or `null` to move anywhere. */
@@ -111,12 +81,14 @@ export class Playhead extends Handle {
   }
 
   /**
-   * What it does at the end of its span it plays toward.
+   * Behavior at the end of the span in the current playback direction.
    *
    * ```ts
-   * // Play a recording under way four times faster than it grows, then along its end.
+   * // Catch up at 4x speed, then follow the newest sample.
    * playhead.atEnd = 'wait';
    * playhead.play(4);
+   * // As each batch lands:
+   * playhead.span = [0, last];
    * ```
    */
   get atEnd(): AtEnd {
@@ -129,12 +101,12 @@ export class Playhead extends Handle {
 
   /**
    * Calls `listener` with the coordinate whenever it moves: at most once per frame while it plays,
-   * and whenever it is set or scrubbed. Returns a function that stops it.
+   * and whenever it is set or dragged. Returns a function that stops it.
    */
   on(type: 'at', listener: (at: number) => void): () => void;
   /**
-   * Calls `listener` whenever it starts or stops playing, as when it reaches the end of its span or
-   * rests there for more. Returns a function that stops it.
+   * Calls `listener` when playback starts or stops. Waiting at the end keeps playback active.
+   * Returns an unsubscribe function.
    */
   on(type: 'playing', listener: (playing: boolean) => void): () => void;
   on(type: PlayheadEvent, listener: (value: never) => void): () => void {
@@ -169,13 +141,11 @@ export class Playhead extends Handle {
 type PlayheadEvent = 'at' | 'playing';
 
 /**
- * What a playhead does at the end of its span it plays toward.
+ * Playback behavior at the end of a span.
  *
- * - `stop`: it stops.
- * - `loop`: it wraps to the other end.
- * - `wait`: playing forward, it rests there, and plays on at its rate when the span grows, as a
- *   recording's does. It meets a growing end at the pace the end moves, so it does not stop at
- *   each arrival. Playing backward, it stops.
+ * - `stop` pauses playback.
+ * - `loop` wraps to the opposite end.
+ * - `wait` follows the newest sample as the span grows. Reverse playback stops at the start.
  */
 export type AtEnd = 'stop' | 'loop' | 'wait';
 

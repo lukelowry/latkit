@@ -469,18 +469,30 @@ impl Transform {
             }
             let Some(sample) = sample else { return Err(Error::Io("the encoder returned no sample".into())) };
             let bytes = bytes(&sample)?;
-            let types: Vec<u8> = nals(&bytes).map(|nal| nal[0] & 0x1f).collect();
-            if !types.iter().any(|t| (1..=5).contains(t)) {
+            let mut picture = false;
+            let mut key = false;
+            let mut sps = false;
+            for nal in nals(&bytes) {
+                let kind = nal[0] & 0x1f;
+                picture |= (1..=5).contains(&kind);
+                key |= kind == 5;
+                sps |= kind == 7;
+            }
+            if !picture {
                 // Only parameter sets: prepend them to the next picture.
                 self.prefix.extend_from_slice(&bytes);
                 return Ok(true);
             }
-            let key = types.contains(&5);
-            let mut annex_b = std::mem::take(&mut self.prefix);
-            if key && !types.contains(&7) && !annex_b.windows(4).any(|w| w == [0, 0, 1, 0x67]) {
-                annex_b.extend_from_slice(&self.header);
+            if key && !sps && !nals(&self.prefix).any(|nal| nal[0] & 0x1f == 7) {
+                self.prefix.extend_from_slice(&self.header);
             }
-            annex_b.extend_from_slice(&bytes);
+            // Most samples already contain the entire access unit.
+            let annex_b = if self.prefix.is_empty() {
+                bytes
+            } else {
+                self.prefix.extend_from_slice(&bytes);
+                std::mem::take(&mut self.prefix)
+            };
             let time = self.times.pop_front().ok_or_else(|| Error::Io("the encoder returned extra pictures".into()))?;
             units.push(Unit { time, key, annex_b });
             return Ok(true);

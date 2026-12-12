@@ -1,7 +1,8 @@
 //! Interaction events. A secondary click, or a touch held still, requests a menu of the rows under
 //! it. Two fingers move the camera as their inputs say, and one left down pans on. Dragging from a vertex with the connect input connects to the vertex it is released over,
 //! and dragging an edge detaches its nearer end. A dragged row keeps its grab point under the pointer, and the drag's
-//! patch moves it there. Scrubbing a plot moves the coordinate shown. A double click opens the row
+//! patch moves it there. On a plot, dragging the playhead line or clicking moves the coordinate shown,
+//! and a drag elsewhere pans. A double click opens the row
 //! it hits, clicking again cycles through the rows under the point, and Delete reports the
 //! selection. Keys can step through rows too.
 //!
@@ -182,17 +183,40 @@ fn a_dragged_row_keeps_its_grab_point_under_the_pointer_and_its_patch_moves_it()
 }
 
 #[test]
-fn scrubbing_a_plot_moves_the_coordinate_shown() {
+fn on_a_plot_the_playhead_line_drags_a_click_moves_it_and_a_drag_elsewhere_pans() {
     let gpu = gpu();
-    let controls = with(&[("primary", Action::Scrub)]);
-    let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
+    // Without axes, the plot fills the view.
+    let hidden = latkit::Axis { hidden: true, ..latkit::Axis::default() };
+    let plot = latkit::Plot { x: hidden.clone(), y: hidden, ..latkit::Plot::default() };
+    let mut view = View::new(&gpu, Scene::new(plot).theme(plain_theme()));
     view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
+    view.set_at(5.0);
     frame(&gpu, &mut view);
     let seek = |e: &Event| if let Event::At(at) = e { Some(*at) } else { None };
-    let clicked = after(&gpu, &mut view, &[moved([C, C]), down([C, C], Button::Primary), up([C, C])], seek);
-    let dragged = [down([C, C], Button::Primary), moved([C + 20.0, C]), moved([C + 40.0, C]), up([C + 40.0, C])];
-    let scrubbed = after(&gpu, &mut view, &dragged, seek);
-    assert!(scrubbed > clicked && view.at() == scrubbed, "clicked at {clicked}, then scrubbed to {scrubbed}");
+    // A click away from the line moves it there.
+    let left = [C - 40.0, C];
+    let clicked = after(&gpu, &mut view, &[moved(left), down(left, Button::Primary), up(left)], seek);
+    assert!(clicked < 5.0, "the click moved it left, to {clicked}");
+    // A drag away from the line pans, and leaves the coordinate shown. Held still before its
+    // release, it does not coast.
+    let shown = *view.camera();
+    view.events().for_each(drop);
+    let away = [C + 20.0, C];
+    for input in [moved(away), down(away, Button::Primary), moved([C + 30.0, C]), moved([C + 40.0, C])] {
+        view.input(&input, common::now());
+        step(&gpu, &mut view);
+    }
+    common::wait(0.5);
+    view.input(&up([C + 40.0, C]), common::now());
+    frame(&gpu, &mut view);
+    assert!(*view.camera() != shown && view.at() == clicked, "panned, with the coordinate left at {clicked}");
+    assert!(!view.events().any(|e| matches!(e, Event::At(_))), "a pan moves no coordinate");
+    // A drag that starts on the line moves it with the pointer.
+    let line = view.screen([clicked, 0.5, 0.0]).expect("the line is in view");
+    let dragged = [moved(line), down(line, Button::Primary), moved([line[0] + 20.0, C]), moved([line[0] + 40.0, C])];
+    let to = after(&gpu, &mut view, &dragged, seek);
+    let under = view.position([line[0] + 40.0, C]).expect("on the plot")[0];
+    assert!((to - under).abs() < 1e-6 && view.at() == to, "the line follows the pointer to {under}, not {to}");
 }
 
 #[test]
@@ -825,8 +849,7 @@ fn a_cancelled_drag_of_a_row_the_layout_placed_leaves_its_fields_empty() {
 #[test]
 fn every_button_does_what_its_input_says() {
     let gpu = gpu();
-    let controls = with(&[("middle", Action::Scrub)]);
-    let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()).controls(controls));
+    let mut view = View::new(&gpu, Scene::new(latkit::Plot::default()).theme(plain_theme()));
     let shown = Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None };
     view.set_camera(shown);
     frame(&gpu, &mut view);
@@ -835,12 +858,12 @@ fn every_button_does_what_its_input_says() {
         view.input(&input, common::now());
     }
     frame(&gpu, &mut view);
-    assert!(!view.events().any(|e| matches!(e, Event::At(_) | Event::Click { .. })), "a middle click does nothing");
-    // A middle drag scrubs, and leaves the camera where it was.
+    assert!(!view.events().any(|e| matches!(e, Event::Camera(_) | Event::Click { .. })), "a middle click does nothing");
+    // A middle drag pans, as its input says.
     let dragged = [down([C, C], Button::Middle), moved([C + 20.0, C]), moved([C + 40.0, C]), up([C + 40.0, C])];
-    let seek = |e: &Event| if let Event::At(at) = e { Some(*at) } else { None };
-    let at = after(&gpu, &mut view, &dragged, seek);
-    assert!(at > 0.0 && *view.camera() == shown, "scrubbed to {at} without panning");
+    let panned = |e: &Event| if let Event::Camera(Camera::Plot { x, .. }) = e { Some(*x) } else { None };
+    let x = after(&gpu, &mut view, &dragged, panned);
+    assert!(x[0] < 0.0 && (x[1] - x[0] - 10.0).abs() < 1e-9, "panned left, keeping its width: {x:?}");
 }
 
 #[test]

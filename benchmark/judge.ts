@@ -23,8 +23,8 @@
  * can.
  */
 import type { Work } from 'latkit';
-import { quantile } from '../npm/examples/gate/quantile.ts';
-import type { Listed, Run } from './page/main.ts';
+import { quantile } from '../npm/lab/src/bench/quantile.ts';
+import type { Listed, Run } from '../npm/lab/src/bench/main.ts';
 
 /** A phase at one size, summarized across its visits: its fastest times and its least work. */
 export interface Summary {

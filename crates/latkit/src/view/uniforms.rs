@@ -266,8 +266,8 @@ fn fill(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Draw
 }
 
 /// Sets what `mark`, a line of `[x, y]`, draws across the plot: the records of the field `drawing`
-/// names there, where each of its points has the timestamp of the trace's. Elsewhere the line
-/// draws no point, as it pairs no values.
+/// names there, where each of its points has the timestamp of the trace's, or the trace's own where
+/// a side draws the coordinate. Elsewhere the line draws no point, as it pairs no values.
 fn across(mark: &mut wgsl::Mark, shown: &Shown, drawing: &crate::scene::mark::Drawing) {
     if drawing.trace_x == wgsl::NONE {
         return;
@@ -367,7 +367,8 @@ pub(crate) fn mark(
             mark.glow_radius = glow.radius;
             mark.glow_color = glow.color.map_or(0, Color::packed);
         }
-        if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns) {
+        // The trace is the column the compile chose, or none while a field it reads has no frame.
+        if let Some(layout) = shown.tables.trace_layout(shown.offsets.columns, drawing.trace) {
             [mark.trace, mark.trace_points, mark.trace_rows, mark.trace_capacity, mark.trace_head] = layout;
         }
         across(&mut mark, shown, drawing);

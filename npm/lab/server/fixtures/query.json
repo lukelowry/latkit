@@ -1,0 +1,10 @@
+{
+  "of": "Sensor",
+  "select": {
+    "name": "$label",
+    "reading": "$reading",
+    "gain": "$gain"
+  },
+  "at": 1,
+  "sort": [["$gain", "descending"]]
+}

@@ -1,12 +1,12 @@
 /**
- * Reads the synthetic grid cases that the example suite fetches from `npm/examples/public/grids`
+ * Reads the synthetic grid cases that the lab fetches from `npm/lab/public/grids`
  * into one dataset named `grid`. It holds buses with their voltage level, the lines between them,
  * the machines at them, and, for a case that simulated a fault, each machine's speed per frame. The suite's
  * `format.ts` describes the files and reads them.
  */
 import fs from 'node:fs';
 import { Data, reference } from 'latkit';
-import { inflate, parseCase, type CaseFile } from '../../npm/examples/src/pages/grids/format.ts';
+import { inflate, parseCase, type CaseFile } from '../../npm/lab/src/pages/grids/format.ts';
 
 /** A case's arrays, and its dataset `grid`. */
 export interface Case extends CaseFile {
@@ -14,7 +14,7 @@ export interface Case extends CaseFile {
 }
 
 export async function readCase(id: string): Promise<Case> {
-  const file = new URL(`../../npm/examples/public/grids/${id}.bin`, import.meta.url);
+  const file = new URL(`../../npm/lab/public/grids/${id}.bin`, import.meta.url);
   const c = parseCase(id, await inflate(fs.readFileSync(file)));
   const grid = new Data('grid')
     .replace('Bus', {

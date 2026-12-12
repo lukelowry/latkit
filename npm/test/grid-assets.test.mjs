@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { inflate, parseCase } from '../examples/src/pages/grids/format.ts';
+import { inflate, parseCase } from '../lab/src/pages/grids/format.ts';
 
 for (const id of ['wecc240', 'activsg2000', 'activsg10k', 'activsg25k', 'activsg70k']) {
   test(`grid asset: ${id}`, async () => {
-    const bytes = await readFile(new URL(`../examples/public/grids/${id}.bin`, import.meta.url));
+    const bytes = await readFile(new URL(`../lab/public/grids/${id}.bin`, import.meta.url));
     const grid = parseCase(id, await inflate(new Uint8Array(bytes)));
 
     assert.ok(grid.header.buses > 0);

@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "types": ["vite/client", "node"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "ESNext.Disposable"],
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "paths": {
+      "latkit-bindings": ["./node_modules/latkit/pkg/latkit.d.ts"]
+    }
+  },
+  "include": ["src", "server", "scripts", "vite.config.ts"]
+}

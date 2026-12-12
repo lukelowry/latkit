@@ -37,14 +37,15 @@ export let canvasOf: (view: View) => Canvas | undefined;
  * (`hovered`, `selection`, `camera`, `at`, `area`, `waiting`, `failures`) are named after the
  * property that changed and carry only its latest value. An `error` event says the view can't draw, and its
  * detail is a {@link LatkitError}. Setters emit nothing, so events report only what the application
- * did not do itself. Views share their selection, hover, and time through these events:
+ * did not do itself. Views share their selection and hover through these events, and their time
+ * through one {@link Playhead}:
  *
  * ```ts
  * for (const [from, to] of [[map, monitor], [monitor, map]]) {
  *   from.on('selection', ({ rows }) => (to.selection = rows));
  *   from.on('hovered', ({ hit }) => (to.hovered = hit?.row ?? null));
- *   from.on('at', (at) => (to.at = at));
  * }
+ * map.playhead = monitor.playhead = playhead;
  * ```
  */
 export type ViewEvents = {
@@ -133,7 +134,8 @@ export class View extends Handle {
       region?: Rect;
       /**
        * Where the view looks first. Without a center and zoom (or a plot's `x`), it frames
-       * everything drawn, at the camera's pitch and bearing.
+       * everything drawn once its marks are ready, at the camera's pitch and bearing, and fetches
+       * no tiles before. Tiles count toward no fit.
        */
       camera?: Partial<Camera>;
       /** Datasets to draw besides those the scene uses. See {@link View.sources}. */
@@ -266,7 +268,7 @@ export class View extends Handle {
 
   /**
    * The playhead the view follows, or `null`. The view shows the playhead's coordinate as its `at`
-   * from the frame it moves in, and scrubbing the view moves the playhead.
+   * from the frame it moves in, and dragging its playhead line moves the playhead.
    */
   get playhead(): Playhead | null {
     return this.#playhead;
@@ -321,12 +323,10 @@ export class View extends Handle {
   }
 
   /**
-   * The values at the ends of the domain each mark's color maps through, by the mark's place in
-   * `marks`: a fixed domain, a categorical map's `[0, categories]`, every value its input takes
-   * (`'all'`), or the values a line on a plot draws. `null` for a mark whose color maps through no
-   * colormap, and for a domain fitted to a mark's rows, which the GPU fits as it draws. A `domains`
-   * event reports each change. Two marks whose colors map the same input over every value share
-   * these ends.
+   * Color domains in mark order. Each entry is a fixed range, `[0, categories]`, the range of
+   * a plotted trace, or the full range for `'all'`. Marks with the same input and colormap share
+   * the full range across tables in this view. An entry is `null` for a mark without a colormap
+   * or a range fitted on the GPU. The `domains` event reports changes.
    *
    * ```ts
    * view.on('domains', ([buses]) => (colorbar.domain = buses));
@@ -425,8 +425,9 @@ export class View extends Handle {
    * reveal asked for while another fit is due follows that fit instead. Defaults to every row. It
    * applies once the rows have their places (their data streamed, any layout placed them, and they
    * eased there), a frame or two later when the GPU must measure the extent. With nothing drawn to
-   * frame, it frames the rows that arrive later. Until a view's first fit applies, it shows only
-   * its background. A fit frames the earth at most at zoom 16, which is also where it frames a
+   * frame, it frames the rows that arrive later. Marks of tiles, which draw where the camera looks,
+   * frame nothing. Until a view's first fit applies, it shows only its background and fetches no
+   * tiles. A fit frames the earth at most at zoom 16, which is also where it frames a
    * single point. Resolves to the camera it framed, or to
    * `null` when a camera move or another fit replaces it.
    */

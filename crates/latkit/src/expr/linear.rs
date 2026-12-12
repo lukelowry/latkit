@@ -3,42 +3,61 @@
 
 use std::sync::Arc;
 
-use super::{Binary, Node, State, Unary, node};
+use super::{Binary, FieldRef, Node, State, Unary, node};
 use crate::{Expr, Name};
 
-/// What an expression reads at each sample: a sampled field of the mark's own table, or the
+/// What an expression reads at each sample: a field of the row, or of a row joined to it, or the
 /// sample's axis coordinate.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Read {
-    Field(Name),
+    Field(FieldRef),
     Coordinate,
+}
+
+impl Read {
+    /// The field of the mark's own table it reads, where it reads one.
+    pub(crate) fn own(&self) -> Option<&Name> {
+        match self {
+            Read::Field(f) if f.is_own() => Some(&f.name),
+            _ => None,
+        }
+    }
+
+    /// Whether a trace, or a trace's color, reads it at each sample: a field of the row, or the
+    /// coordinate.
+    pub(crate) fn traced(&self) -> bool {
+        self.own().is_some() || *self == Read::Coordinate
+    }
 }
 
 /// What an expression reads at each sample, and the scale and offset it reads it at.
 pub(crate) type Linear = (Read, [Expr; 2]);
 
-/// What `expr` reads at each sample, where it is a field of the mark's own table or the axis
+/// What `expr` reads at each sample, where it is a field, read at the sample, or the axis
 /// coordinate.
 pub(crate) fn read(expr: &Expr) -> Option<Read> {
     match &*expr.0 {
         Node::State(State::Coordinate) => Some(Read::Coordinate),
-        _ => expr.field_name().cloned().map(Read::Field),
+        Node::Field(f) if f.lag == 0.0 && !f.step && f.component.is_none() => Some(Read::Field(f.clone())),
+        _ => None,
     }
 }
 
 /// `expr` as what it reads at each sample (see [`read`]) times a value plus a value: what it reads,
-/// and the scale and offset, each a number where the expression gives one. Where both sides of an
-/// operation read something, it is the first. `None` for any other expression.
-pub(crate) fn linear(expr: &Expr) -> Option<Linear> {
-    if let Some(base) = read(expr) {
+/// and the scale and offset, each a number where the expression gives one. What it reads is the
+/// first read that `takes` accepts, and any other field is a value, so a gain joined to the row
+/// scales the sampled field it multiplies. `None` for any other expression.
+pub(crate) fn linear(expr: &Expr, takes: &dyn Fn(&Read) -> bool) -> Option<Linear> {
+    if let Some(base) = read(expr).filter(|read| takes(read)) {
         return Some((base, [1.0.into(), 0.0.into()]));
     }
     match &*expr.0 {
-        Node::Unary(Unary::Neg, a) => linear(a).map(|(base, terms)| (base, terms.map(negated))),
+        Node::Unary(Unary::Neg, a) => linear(a, takes).map(|(base, terms)| (base, terms.map(negated))),
         Node::Binary(op, a, b) => {
             // The side that reads, and the other as a value.
-            let ((base, [scale, offset]), value, first) =
-                linear(a).map(|trace| (trace, b, true)).or_else(|| linear(b).map(|trace| (trace, a, false)))?;
+            let ((base, [scale, offset]), value, first) = linear(a, takes)
+                .map(|trace| (trace, b, true))
+                .or_else(|| linear(b, takes).map(|trace| (trace, a, false)))?;
             if value.any(&|e| read(e).as_ref() == Some(&base)) {
                 return None;
             }

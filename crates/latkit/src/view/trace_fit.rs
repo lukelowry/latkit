@@ -312,8 +312,9 @@ pub(super) struct RowFit {
 impl RowFit {
     pub(super) fn for_mark(mark: &Mark, all: &[Snapshot]) -> Option<Self> {
         let Mark::Lines(lines) = mark else { return None };
-        // It fits the values each row draws up the plot.
+        // It fits the values each row draws up the plot, where they are a field's.
         let traced = &lines.trace.as_ref()?.y;
+        traced.field()?;
         if (!traced.by_row() && lines.fill.is_none()) || !matches!(*mark.style().visible.0, Node::Bool(true)) {
             return None;
         }

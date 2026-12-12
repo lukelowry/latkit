@@ -667,7 +667,7 @@ impl View {
         // If the GPU's sample count is known, start compiling now. Otherwise the first frame asks.
         if let Some(most) = gpu.samples() {
             let samples = variants::samples(&self.scene, most);
-            let needs = self.draw_work();
+            let needs = self.draw_work().all();
             self.ask(&mut gpu.0.lock(), (crate::gpu::FORMAT, samples), true, &needs);
         }
         self.focus.dirty = true;
@@ -1143,7 +1143,8 @@ impl View {
 
     /// The cursor the view requests for what is under the pointer.
     pub fn cursor(&self) -> Cursor {
-        self.gestures.cursor(self.probing.hovered(), &self.scene)
+        let on_line = self.pointer.is_some_and(|pointer| self.on_playhead(pointer.point));
+        self.gestures.cursor(self.probing.hovered(), &self.scene, on_line)
     }
 
     /// Counters of the view's work and its last frame.
@@ -1239,11 +1240,14 @@ impl View {
     /// Whether the view can draw frames into `format` at `pixel_ratio` now, because the scene's
     /// draw pipelines for that target are compiled.
     ///
-    /// Requests the pipelines this target needs. Browser views with animated flows start compiling
-    /// text and interaction after recording their first frame. Each completed pipeline wakes the
-    /// view. Until the draw pipelines are ready, the view draws nothing new, so a canvas keeps
-    /// showing the last frame. Until each other stage is ready, frames do without it: text, easing,
-    /// the glow of lit rows, and layers where depth varies. Probes and queries wait for theirs.
+    /// Requests the pipelines this target needs: first the backdrop's and the guides', then the
+    /// marks'. Browser views with animated flows start compiling text and interaction after
+    /// recording their first frame. Each completed pipeline wakes the view. Until the backdrop and
+    /// the guides can draw, the view draws nothing new, so a canvas keeps showing the last frame.
+    /// Each mark joins the frames, whole, once its own pipelines land, and one that joined holds
+    /// back new frames while a pipeline it now needs compiles. Until each other stage is ready,
+    /// frames do without it: text, easing, the glow of lit rows, and layers where depth varies.
+    /// Probes and queries wait for theirs.
     /// Natively the view can always draw. [`render`](View::render) checks this
     /// itself and records nothing until it is true.
     pub fn ready(&mut self, format: wgpu::TextureFormat, pixel_ratio: f32) -> bool {
@@ -1258,9 +1262,10 @@ impl View {
         self.refresh(&mut inner);
         let budget = inner.budget.bytes;
         self.update_plan(&mut inner.ledger, budget);
-        let needs = self.draw_work();
+        let work = self.draw_work();
+        let needs = work.all();
         let at = self.ask(&mut inner, (format, self.samples(pixel_ratio)), input, &needs);
-        let (unready, asked) = self.unready(&inner, at, &needs);
+        let (unready, asked, ready) = self.unready(&inner, at, &work);
         let landed = inner.pipelines.landed();
         let refused = if inner.pipelines.refusing() { self.refusal(&inner, &needs) } else { None };
         drop(inner);
@@ -1280,10 +1285,15 @@ impl View {
         }
         self.refused = None;
         self.unready = unready;
-        // A compile landing wakes the view while it asked for a stage that compiles, or while a scene
-        // set since waits for its pipelines.
-        self.compiling = (asked != StageSet::default() || self.incoming.is_some()).then_some(landed);
-        let compiling = unready.meets(self.used()) || self.incoming.is_some();
+        // Each mark joins the frames once its own pipelines land, and stays.
+        for (shown, ready) in self.marks.iter_mut().zip(ready) {
+            shown.joined |= ready;
+        }
+        let joining = self.marks.iter().any(|shown| !shown.joined);
+        // A compile landing wakes the view while it asked for a stage that compiles, a mark waits to
+        // join, or a scene set since waits for its pipelines.
+        self.compiling = (asked != StageSet::default() || joining || self.incoming.is_some()).then_some(landed);
+        let compiling = unready.meets(self.used()) || joining || self.incoming.is_some();
         if self.waiting.compiling != compiling {
             self.waiting.compiling = compiling;
             self.events.tell(Event::Waiting(self.waiting));
@@ -1361,13 +1371,15 @@ impl View {
                 let inner = self.gpu.0.lock();
                 inner.pipelines.landed() != seen
                     && (self.unready.meets(self.used())
+                        || self.marks.iter().any(|shown| !shown.joined)
                         || self.incoming.is_some()
                         || self.probing.due()
                         || self.queries.due()
                         || inner.pipelines.refusing())
             })
         };
-        // While draw pipelines compile, the view draws nothing new. Each finished compile wakes it.
+        // While draw pipelines compile, the view draws nothing new. Each finished compile wakes it,
+        // and so it does while a mark waits to join frames that already draw.
         if !self.can_use(Stage::Draw) {
             return compiled();
         }
@@ -1457,7 +1469,10 @@ impl View {
         };
         Waiting {
             // A scene set since draws once its pipelines compile.
-            compiling: self.asked.is_empty() || self.unready.meets(self.used()) || self.incoming.is_some(),
+            compiling: self.asked.is_empty()
+                || self.unready.meets(self.used())
+                || self.marks.iter().any(|shown| !shown.joined)
+                || self.incoming.is_some(),
             data: !self.marks.iter().all(given)
                 || marks().any(|m| !m.tables.synced())
                 || self.staged.values().any(|s| !s.is_empty()),
@@ -1504,7 +1519,8 @@ impl View {
     /// through no colormap, and for a domain fitted to a mark's rows, which the GPU fits as it
     /// draws. A [`Domains`](Event::Domains) event reports each change.
     ///
-    /// Two marks whose colors map the same input over every value share these ends.
+    /// Marks whose colors map the same input through the same colormap over every value share
+    /// these ends, from the least to the greatest each spans.
     pub fn domains(&self) -> Vec<Option<[f64; 2]>> {
         (0..self.scene.marks.len()).map(|i| self.color_domain(i, false)).collect()
     }
@@ -1540,6 +1556,24 @@ impl View {
         }
         let [left, _, right, _] = self.edges();
         Some(left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
+    }
+
+    /// Where the playhead line lies, in CSS pixels from the left: on a plot whose x axis is the axis
+    /// coordinate, at the coordinate shown. `None` on any other plot, on one whose lines trace
+    /// `[x, y]`, and while the coordinate shown lies outside its range.
+    pub(super) fn playhead_line(&self) -> Option<f64> {
+        if !self.seeks() {
+            return None;
+        }
+        let Camera::Plot { x, .. } = self.drawn_camera() else { return None };
+        let [left, _, right, _] = self.edges();
+        (x[0]..=x[1]).contains(&self.at).then(|| left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
+    }
+
+    /// Whether a click moves the coordinate shown: on a plot whose x axis is the axis coordinate,
+    /// while it shows one.
+    pub(super) fn seeks(&self) -> bool {
+        matches!(self.scene.space, Space::Plot(_)) && !self.scene.traces_x() && self.at.is_finite()
     }
 
     /// Where marks draw, in CSS pixels: the area on sides where guides take room, and the view's

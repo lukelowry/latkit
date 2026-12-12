@@ -94,13 +94,6 @@ pub(crate) struct Frame {
     pub(crate) orbit: Option<f64>,
 }
 
-impl Frame {
-    /// A frame that shows axis coordinate `at` and changes nothing else.
-    pub(crate) fn showing(at: f64) -> Frame {
-        Frame { at: Some(at), patch: Patches::default(), camera: None, fly: None, fit: None, insets: None, orbit: None }
-    }
-}
-
 /// One value for every view, or one per view in order. `null` leaves a view unchanged.
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
@@ -142,8 +135,8 @@ impl Frames {
         Ok(Frames { path: path.to_path_buf(), lines: input.lines(), index: 0, host, deadline })
     }
 
-    /// The next frame, with its patches loaded. `None` at the end. Skips blank lines.
-    pub(crate) fn next(&mut self) -> Result<Option<Next>, Failure> {
+    /// The next nonblank frame, before loading its patches.
+    fn next(&mut self) -> Result<Option<Frame>, Failure> {
         loop {
             let Some(line) = self.lines.next() else { return Ok(None) };
             let line = line.map_err(|e| Failure::io(&e, &self.path))?;
@@ -153,44 +146,53 @@ impl Frames {
             let index = self.index;
             self.index += 1;
             let at = |error: Error| blame(&self.path, index, error);
-            let mut frame: Frame = latkit::from_json(&line).map_err(at)?;
+            let frame: Frame = latkit::from_json(&line).map_err(at)?;
             if frame.at.is_some_and(|a| !a.is_finite()) {
                 return Err(at(Error::invalid("expected a finite number").at("at")));
             }
-            let base = base(&self.path);
-            let reading = Reading { base: &base, host: Some(&self.host), name: None };
-            let patches = std::mem::take(&mut frame.patch).read(reading);
-            let patches = block(self.deadline, patches).map_err(|e| at(e.at("patch")))?;
-            return Ok(Some((index, frame, patches)));
+            return Ok(Some(frame));
         }
     }
 
-    /// Every frame, with its patches loaded, for a span. Each needs `at`, in order.
-    pub(crate) fn ordered(mut self) -> Result<Vec<Next>, Failure> {
-        let mut frames: Vec<Next> = Vec::new();
-        while let Some(next) = self.next()? {
-            let before = frames.last().and_then(|(_, frame, _)| frame.at).unwrap_or(f64::NEG_INFINITY);
-            let error = match next.1.at {
+    /// A span needs all camera keyframes up front. Leave external columns on disk until playback.
+    pub(crate) fn ordered(&mut self) -> Result<Vec<Frame>, Failure> {
+        let mut frames = Vec::new();
+        let mut before = f64::NEG_INFINITY;
+        while let Some(frame) = self.next()? {
+            let error = match frame.at {
                 None => Error::invalid("expected `at`, where the span applies the frame"),
                 Some(at) if at < before => Error::invalid("expected `at` at or after the frame before"),
-                Some(_) => {
-                    frames.push(next);
+                Some(at) => {
+                    frames.push(frame);
+                    before = at;
                     continue;
                 }
             };
-            return Err(blame(&self.path, next.0, error.at("at")));
+            return Err(blame(&self.path, frames.len(), error.at("at")));
         }
         Ok(frames)
     }
 
-    /// Reads and loads frames on a separate thread, a few ahead of the one taken, so their files
-    /// load while frames draw.
-    pub(crate) fn ahead(mut self) -> Ahead {
+    /// Load a bounded number of patches ahead of the renderer, with or without a span.
+    pub(crate) fn ahead(mut self, planned: Option<Vec<Frame>>) -> Ahead {
         let (send, frames) = mpsc::sync_channel(AHEAD);
         std::thread::spawn(move || {
-            while let Some(next) = self.next().transpose() {
-                let failed = next.is_err();
-                if send.send(next).is_err() || failed {
+            let base = base(&self.path);
+            let mut planned = planned.map(Vec::into_iter);
+            for index in 0.. {
+                let next = match &mut planned {
+                    Some(lines) => lines.next().map(Ok),
+                    None => self.next().transpose(),
+                };
+                let Some(next) = next else { break };
+                let loaded = next.and_then(|mut frame| {
+                    let reading = Reading { base: &base, host: Some(&self.host), name: None };
+                    let patches = std::mem::take(&mut frame.patch).read(reading);
+                    let patches = block(self.deadline, patches).map_err(|e| blame(&self.path, index, e.at("patch")))?;
+                    Ok((index, frame, patches))
+                });
+                let failed = loaded.is_err();
+                if send.send(loaded).is_err() || failed {
                     break;
                 }
             }

@@ -39,7 +39,7 @@
 
 [![A Clifford strange attractor of 260,000 translucent points, colored by the direction of each step](../images/clifford.png) Plot a strange attractor](clifford.md)
 
-[![Thirty-two thousand seeds a golden angle apart, in arms of sapphire, rose, and amber](../images/bloom.png) Color a spiral of points](bloom.md)
+[![Thirty-two thousand seeds a golden angle apart, in arms of sapphire, rose, and amber](../images/seeds.png) Color a spiral of points](seeds.md)
 
 [![Over a thousand streamlines swirling around seven vortices, slow ones deep blue and fast ones pale](../images/currents.png) Trace streamlines](currents.md)
 
@@ -48,7 +48,7 @@
 
 ## Reproduce a gallery image
 
-For the TypeScript examples, install the [build prerequisites](https://github.com/lukelowry/latkit/blob/develop/CONTRIBUTING.md), then run these commands once from the repository root. Each example gives its own render command.
+Install the [build prerequisites](https://github.com/lukelowry/latkit/blob/main/CONTRIBUTING.md) and run these commands once from the repository root. Each TypeScript example includes a render command.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -58,22 +58,24 @@ cargo build --locked -p latkit-cli --profile cli
 
 ## Try the browser examples
 
-From a checkout, run `cargo xtask examples --open` and choose an example.
+From a checkout, run `cargo xtask examples --open`. Press `/` to find a scene or `X` to export it.
 
-| Example               | What to try                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| Hawaiʻi one-line      | Zoom into a circuit, inspect the drafting paths, or toggle device symbols and bus numbers. |
-| One-line editor       | Place busbars, connect circuits, and attach equipment on a 69/138 kV drawing.              |
-| One-line              | Toggle breakers and flow animation on a generated schematic.                               |
-| Power grids           | Explore synthetic cases on a map or globe.                                                 |
-| Bus voltage monitor   | Zoom in on the voltage dip at John Day.                                                    |
-| Setpoint and response | Compare a step command with the output on the same time axis.                              |
-| Soft body             | Inspect the Stanford bunny mesh as it deforms.                                             |
-| Orbits                | Move the pointer through the galaxy to magnify nearby bodies.                              |
+| Scene          | What to try                                                        |
+| -------------- | ------------------------------------------------------------------ |
+| Harmonic field | Change the waveform and channel count.                             |
+| Phase space    | Compare a phase portrait with its time plot.                       |
+| Live telemetry | Stream signals, replay a recording or explore a day in time tiles. |
+| Graph layout   | Switch between layered and stress layouts.                         |
+| Power grids    | Explore synthetic cases on a map or globe.                         |
+| One-line       | Toggle breakers, gauges and flow animation.                        |
+| Network editor | Place busbars, connect circuits and attach equipment.              |
+| Marker lab     | Compare marker shapes, sizes and colors.                           |
+| Soft body      | Fling the Stanford bunny, then replay its history.                 |
+| Orbits         | Move the pointer to magnify nearby bodies.                         |
 
-In **One-line editor**, choose **New drawing** to start a blank sheet. Place a 69 kV bus and a 138 kV bus, then use **Connect buses** to draw between them. The circuit takes a transformer at the voltage change. **Undo** reverses one edit, including a complete drag.
+In **Network editor**, choose **New drawing**. Place a 69 kV bus and a 138 kV bus, then choose **Connect buses**. A transformer appears at the voltage change. **Undo** reverses one edit, including a complete drag.
 
-[Browser example source](https://github.com/lukelowry/latkit/tree/develop/npm/examples).
+Use **Checks** to verify scenes, **Benchmarks** to measure workloads and **CLI** to render the sample recording. [View the lab source](https://github.com/lukelowry/latkit/tree/main/npm/lab).
 
 ```{toctree}
 :hidden:
@@ -92,7 +94,7 @@ helios
 torus
 terrain
 clifford
-bloom
+seeds
 currents
 tides
 ```

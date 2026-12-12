@@ -29,6 +29,13 @@ impl Default for Space {
     }
 }
 
+impl Space {
+    /// Whether it is the earth on the globe.
+    pub(crate) fn globe(&self) -> bool {
+        matches!(self, Space::Earth(earth) if earth.projection == Projection::Globe)
+    }
+}
+
 impl From<Earth> for Space {
     fn from(earth: Earth) -> Space {
         Space::Earth(earth)
@@ -58,6 +65,7 @@ impl From<Plot> for Space {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Earth {
     /// A flat web mercator map (`mercator`) or a globe (`globe`). Defaults to `mercator`.
+    /// Switching it compiles, decodes, and fades nothing.
     pub projection: Projection,
     /// The grid of longitude and latitude on the ground. Defaults to lines.
     pub grid: Grid,
@@ -215,7 +223,7 @@ impl Grid {
     }
 }
 
-/// A plot: x is the data's axis, y the values.
+/// A plot of sampled values over the data's axis or against another sampled value.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plot {
@@ -223,9 +231,8 @@ pub struct Plot {
     pub x: Axis,
     /// The vertical axis.
     pub y: Axis,
-    /// Whether marks draw ahead of the view's axis coordinate, to its right. Defaults to `true`.
-    /// With `false` they draw only up to it, so a playhead that moves across the plot draws them in
-    /// from the left. Lines that trace `[x, y]` draw only their samples up to it.
+    /// Whether to draw samples after the current axis coordinate. Defaults to `true`.
+    /// Set to `false` to reveal the path as playback advances, including on parametric plots.
     pub ahead: bool,
 }
 

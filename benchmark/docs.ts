@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TimeBaseline } from './judge.ts';
-import { scenarios } from './page/scenarios.ts';
+import { scenarios } from '../npm/lab/src/bench/scenarios.ts';
 
 /** One size's phases of a scenario, each with its times. */
 type Phases = TimeBaseline['times'][string][number];

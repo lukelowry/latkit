@@ -106,13 +106,24 @@ test('abort interrupts a pending finish and is idempotent', async () => {
   await assert.rejects(video.frame(), { code: 'cancelled', cause: 'stop' });
 });
 
-test('an abort while a frame draws rejects the frame, even one that finished first', async () => {
-  const { video, stream } = recording({}, { frame: () => Promise.resolve(new Uint8Array()) });
-  const frame = video.frame();
-  const aborted = video.abort('stop');
-  await assert.rejects(frame, { code: 'cancelled', cause: 'stop' });
-  await aborted;
-  assert.equal(stream.locked, false);
+test('abort rejects the frame during drawing or a pending output write', async () => {
+  for (const writing of [false, true]) {
+    const started = Promise.withResolvers();
+    const written = Promise.withResolvers();
+    const { video, stream } = recording({
+      write() {
+        started.resolve();
+        return written.promise;
+      },
+    });
+    const frame = video.frame();
+    if (writing) await started.promise;
+    const aborted = video.abort('stop');
+    written.resolve();
+    await assert.rejects(frame, { code: 'cancelled', cause: 'stop' });
+    await aborted;
+    assert.equal(stream.locked, false);
+  }
 });
 
 test('concurrent frames reject without disrupting the frame already drawing', async () => {
