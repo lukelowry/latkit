@@ -52,8 +52,6 @@ const BY_AREA: CustomColormap = {
 const RATE = 50;
 const WINDOW = 20;
 const EVERY = 20;
-/** The directory of the browser's file system that the growing span records into. */
-const ARCHIVE = 'telemetry-recording';
 
 const settings = {
   monitor: choice(
@@ -238,25 +236,37 @@ const inMemory = (live: Data, keep: number): Recording => ({
 /**
  * Records `live` through a writer, which archives whole spans of frames to the browser's file
  * system. The views hold only the frames they draw, so the recording grows past what memory holds.
- * The page empties its directory as it opens and closes.
+ * Each monitor owns a temporary directory for the lifetime of its recording.
  */
 async function archived(c: Open, live: Data): Promise<Recording> {
-  const clear = () =>
-    navigator.storage
-      .getDirectory()
-      .then((root) => root.removeEntry(ARCHIVE, { recursive: true }))
-      .catch(() => {});
-  await clear();
-  const writer = await TileWriter.create(live, { store: await TileStore.opfs(ARCHIVE) });
-  const close = () => {
-    writer.destroy();
-    void clear();
+  const directory = `telemetry-${crypto.randomUUID()}`;
+  const root = await navigator.storage.getDirectory();
+  const remove = () => root.removeEntry(directory, { recursive: true }).catch(() => {});
+  let writer: TileWriter | undefined;
+  const close = async () => {
+    await writer?.destroy();
+    await remove();
   };
-  // A page closed while the writer opened closes it now.
-  if (c.signal.aborted) close();
-  else c.signal.addEventListener('abort', close);
-  c.signal.throwIfAborted();
-  return { source: await writer.source(), record: (patch) => writer.append(patch) };
+  try {
+    const store = await TileStore.opfs(directory);
+    c.signal.throwIfAborted();
+    const opened = await TileWriter.create(live, { store });
+    writer = opened;
+    const source = await opened.source();
+    c.signal.throwIfAborted();
+    c.signal.addEventListener('abort', () => void close(), { once: true });
+    window.addEventListener(
+      'pagehide',
+      (event) => {
+        if (!event.persisted) void remove();
+      },
+      { signal: c.signal },
+    );
+    return { source, record: (patch) => opened.append(patch) };
+  } catch (cause) {
+    await close();
+    throw cause;
+  }
 }
 
 /** A live monitor: the seconds it keeps, and how it writes each frame. */
@@ -291,17 +301,21 @@ async function monitor(c: Open, marks: Plotted, camera: Camera, options: Monitor
   // The frames that come due go in one patch, one change however many there are. While a patch
   // records, the next gathers every frame due meanwhile.
   let patch = new Patch();
+  let lastSample: number | undefined;
   let recording: Promise<unknown> | void;
   c.frame((dt) => {
     carry += dt;
     while (carry >= 1 / RATE) {
       carry -= 1 / RATE;
       t = ++frame / RATE;
+      const before = patch.byteLength;
       write(patch, t, frame);
+      if (patch.byteLength !== before) lastSample = t;
     }
-    if (recording || !patch.byteLength) return;
+    if (recording || lastSample === undefined) return;
     // The timeline moves to the frames once they are recorded, if the page is still open.
-    const end = t;
+    const end = lastSample;
+    lastSample = undefined;
     const extend = () => c.signal.aborted || timeline.extend(end);
     recording = record(patch, end);
     patch = new Patch();

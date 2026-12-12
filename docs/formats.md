@@ -149,8 +149,9 @@ per field, the end of the entries archived at levels 0 through 6. Level 0 counts
 `k` buckets of `8^k` frames. Until the recording ends, each end is a multiple of the field's
 `chunk`. The top-level `chunk` is the span size the writer gives every field, or 0 for each
 field's [own](time-series.md#record-a-live-feed).
-`maxPendingBytes` is the most bytes of entries not yet archived that the writer holds. A reader
-holds as many bytes of entries, archived or not. `checkpoint.data` holds the entries not yet
+`maxPendingBytes` limits the writer's unarchived entries and the reader's cache. A reader
+keeps entries its views draw even over budget. When a view releases them, the reader can evict
+archived entries immediately, earliest first. `checkpoint.data` holds the entries not yet
 archived at batch `seq` of the checkpoint's `fields`, and `last` the coordinate of each one's last frame. A field that joined after the
 checkpoint is listed in the top-level `fields` before its first span is written. A field given the
 end of its history as frames counts the spans before them as archived: the store held them. Each checkpoint

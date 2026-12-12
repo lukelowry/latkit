@@ -728,6 +728,19 @@ impl View {
         if all.iter().all(|marks| marks.is_empty()) && sorting.is_none() {
             return None;
         }
+        // Dense marks awaiting their pipelines will use the same scratch. Size it once, even if
+        // the narrower mark's pipeline finishes first. Sparse updates grow it to the batch used.
+        if !work.is_empty() {
+            let largest = self
+                .marks
+                .iter()
+                .filter(|m| m.compiled.is_some() && m.drawing().is_none() && m.blocks.listed().is_none())
+                .map(|m| m.live().min(crate::gpu::state::BATCH) * m.width())
+                .max();
+            if let Some(words) = largest {
+                inner.state.reserve(&self.gpu.0.device, words);
+            }
+        }
         self.start_domains(&work);
         inner.arena.written();
         // Comets catch up first, while their rows still hold the flows they traveled at.

@@ -75,6 +75,13 @@ impl Holding {
     }
 }
 
+/// One mark's contribution to a shared domain and the data versions it came from.
+#[derive(Clone, Default)]
+pub(super) struct DomainSpan {
+    pub(super) versions: Vec<Version>,
+    pub(super) ends: Option<[f64; 2]>,
+}
+
 pub(crate) struct Shown {
     pub(crate) mark: Mark,
     pub(crate) key: Key,
@@ -128,13 +135,10 @@ pub(crate) struct Shown {
     pub(crate) freeze_block: u32,
     pub(crate) ease_block: u32,
     /// The program's code and constants, with colormap layers, text codes, and the domains spanning
-    /// sampled fields' values filled in. `histories` holds the versions of the fields each domain
-    /// over a field's history was filled from, and `spans` what each domain over every value spans
-    /// in this mark's rows, which every mark sharing it takes in.
+    /// field values filled in. The spans follow the program's extents in order.
     pub(crate) code: Vec<[u32; 4]>,
     pub(crate) constants: Vec<u32>,
-    pub(crate) histories: Vec<(u32, Vec<Version>)>,
-    pub(crate) spans: Vec<Option<[f64; 2]>>,
+    pub(super) spans: Vec<DomainSpan>,
     /// The end table of each endpoint reference: where the vertex rows it references are held.
     pub(crate) ends: Vec<End>,
     /// The mark's region of the program buffer, `[start, capacity]` in words. `offsets` locates its
@@ -244,7 +248,6 @@ impl Shown {
             ease_block: wgsl::NONE,
             code: Vec::new(),
             constants: Vec::new(),
-            histories: Vec::new(),
             spans: Vec::new(),
             ends: Vec::new(),
             region: None,
@@ -665,8 +668,7 @@ impl Shown {
                 self.fitted.resize(compiled.program.domains.len(), None);
                 self.code.clone_from(&compiled.program.code);
                 self.constants.clone_from(&compiled.program.constants);
-                self.histories.clear();
-                self.spans = vec![None; compiled.program.extents.len()];
+                self.spans = vec![DomainSpan::default(); compiled.program.extents.len()];
                 let failures = std::mem::take(&mut compiled.failures);
                 self.compiled = Some(compiled);
                 self.all_dirty();

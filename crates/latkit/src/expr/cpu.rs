@@ -144,9 +144,8 @@ impl<'a> Rows<'a> {
         Some((table, reference))
     }
 
-    /// Whether `read` reads a field with frames, of the row or joined to it.
-    fn sampled(&self, read: &Read) -> bool {
-        let Read::Field(f) = read else { return false };
+    /// Whether the field holds frames, in this table or the one it joins.
+    pub(crate) fn sampled(&self, f: &FieldRef) -> bool {
         self.source(f).is_some_and(|(table, _)| matches!(table.field_named(&f.name), Some(Field::Sampled(..))))
     }
 
@@ -238,18 +237,18 @@ impl<'a> Rows<'a> {
         }
         let extent = if history
             && let Node::Field(f) = &*input.0
-            && let Some((table, _)) = self.source(f)
-            && let Some(Field::Sampled(samples, _)) = table.field_named(&f.name)
+            && self.sampled(f)
         {
-            table.history_extent(&f.name, samples).unwrap_or([0., 1.]).map(f64::from)
+            self.history(f, false, &Terms::Same([1., 0.]))
         } else if history
-            && let Some((Read::Field(f), terms)) = linear(input, &|read| self.sampled(read))
-            && let Some(extent) = self.history(&f, false, &Terms::of(&terms))
+            && let Some((Read::Field(f), terms)) =
+                linear(input, &|read| matches!(read, Read::Field(f) if self.sampled(f)))
         {
-            extent
+            self.history(&f, false, &Terms::of(&terms))
         } else {
             self.row_extent(input)
-        };
+        }
+        .unwrap_or([0., 1.]);
         self.fitted.borrow_mut().insert(key, extent);
         extent
     }
@@ -262,7 +261,7 @@ impl<'a> Rows<'a> {
         let (table, _) = self.source(f)?;
         let Some(Field::Sampled(samples, _)) = table.field_named(&f.name) else { return None };
         match terms {
-            Terms::Same(terms) => {
+            Terms::Same(terms) if f.is_own() => {
                 let every = if coordinates {
                     samples.span()
                 } else {
@@ -270,10 +269,14 @@ impl<'a> Rows<'a> {
                 };
                 Some(applied(every?, *terms))
             }
-            Terms::Rows(terms) => {
+            _ => {
                 let rows = (0..self.table.len()).filter_map(|row| {
                     let (_, read) = self.joined(f, row)?;
-                    Some((read, [self.number(&terms[0], row)?, self.number(&terms[1], row)?]))
+                    let terms = match terms {
+                        Terms::Same(pair) => *pair,
+                        Terms::Rows(pair) => [self.number(&pair[0], row)?, self.number(&pair[1], row)?],
+                    };
+                    Some((read, terms))
                 });
                 if coordinates {
                     let span = samples.span()?;
@@ -285,8 +288,8 @@ impl<'a> Rows<'a> {
         }
     }
 
-    /// The extent of `input` over every row. `[0, 1]` when no row has a value.
-    fn row_extent(&self, input: &Expr) -> [f64; 2] {
+    /// The extent of the finite values of `input` over every row.
+    pub(crate) fn row_extent(&self, input: &Expr) -> Option<[f64; 2]> {
         let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
         for row in 0..self.table.len() {
             let x = self.eval(input, row);
@@ -294,10 +297,7 @@ impl<'a> Rows<'a> {
                 extent = [extent[0].min(x), extent[1].max(x)];
             }
         }
-        if extent[0] > extent[1] {
-            extent = [0.0, 1.0];
-        }
-        extent
+        (extent[0] <= extent[1]).then_some(extent)
     }
 }
 
@@ -385,6 +385,7 @@ mod tests {
         assert_eq!(rows.number(&scaled, 0), Some(1.0), "row 0 shows 2, so 7, the greatest");
         assert_eq!(rows.history(&v, true, &Terms::of(&[field("k"), 0.0.into()])), Some([-10.0, 1.0]));
         let rows = Rows::new(all[0].table("G").unwrap(), &all);
+        assert_eq!(rows.fit(&field("v").of("bus"), true), [1., 3.], "both references read only row 1");
         let scaled: Expr = (field("v").of("bus") * field("g")).scale(0.0..=1.0).domain_all().into();
         let shown = [0, 1].map(|row| rows.number(&scaled, row));
         assert_eq!(shown, [Some(1.0), Some(0.4)], "6 and 3 over 1 to 6, through the reference");

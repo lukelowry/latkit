@@ -837,6 +837,12 @@ impl<'a> Compiler<'a> {
     }
 
     fn field(&mut self, f: &FieldRef) -> Result<Ty> {
+        let (column, ty) = self.typed_column(f)?;
+        self.op(wgsl::OP_FIELD, column, 0, 0, 0, 1)?;
+        Ok(ty)
+    }
+
+    fn typed_column(&mut self, f: &FieldRef) -> Result<(u32, Ty)> {
         let from = self.read_from(f)?;
         let kind = self.fields.kind(from.as_ref(), &f.name).ok_or_else(|| match &from {
             Some((data, table)) => invalid(format!("no field {} in {data}.{table}", f.name)),
@@ -852,10 +858,7 @@ impl<'a> Compiler<'a> {
             (Kind::Reference, _) => return Err(invalid("a reference field holds rows, not values").at(&f.name)),
             _ => return Err(invalid("not a number, boolean, or text field").at(&f.name)),
         };
-        let column = self.field_column(f, words, sampled);
-        self.deps |= if sampled { Deps::SAMPLES } else { Deps::DATA };
-        self.op(wgsl::OP_FIELD, column, 0, 0, 0, 1)?;
-        Ok(ty)
+        Ok((self.field_column(f, words, sampled), ty))
     }
 
     fn field_column(&mut self, f: &FieldRef, words: Words, sampled: bool) -> u32 {
@@ -963,11 +966,10 @@ impl<'a> Compiler<'a> {
     }
 
     /// Adds `mapping`'s domain record to the constants and returns its index. A fitted domain also
-    /// compiles a reduction of `curved`, the mapping's input on its curve. A domain over a sampled
-    /// field's history, times a value plus a value, leaves its ends to the view, and over any other
-    /// field fits the values shown, which are all of them. Where a line on a plot colors each
-    /// sample by `sampled`, the view fills in a fitted domain too, from what the field's trace
-    /// draws. `colormap` maps the result, unless it is a scale's.
+    /// compiles a reduction of `curved`, the mapping's input on its curve. A domain over all
+    /// values leaves its ends to the view so every mark sharing it contributes. Where a line on a
+    /// plot colors each sample by `sampled`, the view fits it to the values the trace draws.
+    /// `colormap` maps the result, unless it is a scale's.
     fn domain(
         &mut self,
         mapping: &Mapping,
@@ -983,7 +985,7 @@ impl<'a> Compiler<'a> {
                 let field = FieldRef::own(self.program.columns[column as usize].name.clone(), None);
                 Some((field, column, coordinates, terms))
             }
-            (Domain::All, None) => self.history(&mapping.input)?,
+            (Domain::All, None) => Some(self.history(&mapping.input)?),
         };
         if let Some((_, _, _, Terms::Rows(terms))) = &spanned {
             self.row_terms(terms)?;
@@ -1035,11 +1037,10 @@ impl<'a> Compiler<'a> {
         Ok(at)
     }
 
-    /// The sampled field a domain over all values of `input` spans, its column, and the scale and
+    /// The field a domain over all values of `input` spans, its column, and the scale and
     /// offset it reads it at, where `input` reads a field of the row, or of a row joined to it,
-    /// times a value plus a value. `None` for a field of another kind, whose values are all shown,
-    /// so a fit spans them.
-    fn history(&mut self, input: &Expr) -> Result<Option<(FieldRef, u32, bool, Terms)>> {
+    /// times a value plus a value.
+    fn history(&mut self, input: &Expr) -> Result<(FieldRef, u32, bool, Terms)> {
         // The field with frames, where the input reads one, else any field.
         let sampled = |read: &Read| matches!(read, Read::Field(f) if self.kind_of(f) == Some(Kind::Sampled));
         let field = |read: &Read| matches!(read, Read::Field(_));
@@ -1049,11 +1050,8 @@ impl<'a> Compiler<'a> {
             (_, Some((Read::Field(f), terms))) => (f, Terms::of(&terms)),
             _ => return Err(invalid("a domain over all values needs a field, times a value plus a value")),
         };
-        if self.kind_of(&f) != Some(Kind::Sampled) {
-            return Ok(None);
-        }
-        let column = self.field_column(&f, Words::Values, true);
-        Ok(Some((f, column, false, terms)))
+        let (column, _) = self.typed_column(&f)?;
+        Ok((f, column, false, terms))
     }
 
     /// Checks that each row's scale and offset for a domain over all values read only fields that

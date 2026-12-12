@@ -134,6 +134,8 @@ pub struct RecordingHead {
     /// entries stay in memory while all it holds fits `limit`, and those a set draws stay past it
     /// (see `make_room`). `None` for a writer, which keeps none.
     views: Option<FxHashMap<(u64, u32), Vec<Run>>>,
+    /// A reader still over budget retries eviction when its views release entries.
+    over_budget: bool,
     finished: bool,
 }
 
@@ -271,6 +273,7 @@ impl Recording {
             published: 0,
             limit,
             views: None,
+            over_budget: false,
             finished: false,
         }))
     }
@@ -387,6 +390,7 @@ impl RecordingHead {
             published: 0,
             limit: index.max_pending_bytes,
             views: None,
+            over_budget: false,
             finished: false,
         };
         let mut last = index.last;
@@ -437,25 +441,18 @@ impl RecordingHead {
         self
     }
 
-    /// Takes `drawn`, the runs set `set` draws of the field at file `file`: a reader keeps those it
-    /// holds.
+    /// Replaces all the runs a view draws before releasing entries it no longer needs.
     #[cfg(feature = "gpu")]
-    pub(crate) fn pin(&mut self, set: u64, file: usize, drawn: impl IntoIterator<Item = Run>) {
+    pub(crate) fn set_pins(&mut self, set: u64, drawn: impl IntoIterator<Item = (usize, Run)>) {
         let Some(views) = &mut self.views else { return };
-        let runs: Vec<Run> = drawn.into_iter().filter(|run| !run.entries.is_empty()).collect();
-        let key = (set, file as u32);
-        if runs.is_empty() {
-            views.remove(&key);
-        } else {
-            views.insert(key, runs);
+        views.retain(|&(drawing, _), _| drawing != set);
+        for (file, run) in drawn {
+            if !run.entries.is_empty() {
+                views.entry((set, file as u32)).or_default().push(run);
+            }
         }
-    }
-
-    /// Forgets what set `set` draws.
-    #[cfg(feature = "gpu")]
-    pub(crate) fn unpin(&mut self, set: u64) {
-        if let Some(views) = &mut self.views {
-            views.retain(|&(drawing, _), _| drawing != set);
+        if self.over_budget {
+            self.make_room();
         }
     }
 
@@ -1132,8 +1129,12 @@ impl RecordingHead {
         }
         // Each release drops entries the head held, so this ends.
         let mut held = self.held();
+        self.over_budget = false;
         while held > self.limit {
-            let Some((i, run)) = self.releasable() else { return };
+            let Some((i, run)) = self.releasable() else {
+                self.over_budget = true;
+                return;
+            };
             let field = &self.fields[i];
             let bytes = (run.entries.end - run.entries.start).saturating_mul(level_bytes(self.rows(field), run.level));
             held = held.saturating_sub(bytes);
@@ -1595,7 +1596,7 @@ mod tests {
                 .filter(|run| held(&reader, run))
                 .collect();
             let fetched = Run { level: 0, entries: 0..CHUNK };
-            reader.pin(1, 0, drawn.iter().cloned().chain([fetched]));
+            reader.set_pins(1, drawn.iter().cloned().chain([fetched]).map(|run| (0, run)));
             let mut next = |reader: &mut RecordingHead, i: u64| {
                 let at = (i * 100..i * 100 + 100).map(|f| f as f64 / 100.).collect::<Vec<_>>();
                 let batch = rec.append(i + 1, Patch::new().append("Bus", at, [("v", vec![1f32; 300])])).unwrap();
@@ -1611,7 +1612,19 @@ mod tests {
             assert!(!drawn.is_empty() && drawn.iter().all(|run| held(&reader, run)));
             let after = Run { level: 0, entries: drawn[0].entries.end..drawn[0].entries.end + 1 };
             assert!(!held(&reader, &after) && reader.held() <= reader.limit + pinned);
-            reader.pin(1, 0, []);
+            let limit = reader.limit;
+            let archived = reader.fields[0].archived;
+            reader.set_pins(
+                2,
+                archived.into_iter().enumerate().map(|(level, end)| (0, Run { level: level as u32, entries: 0..end })),
+            );
+            reader.limit = reader.held() - 1;
+            reader.make_room();
+            reader.set_pins(1, []);
+            assert!(reader.held() > reader.limit, "the other view still draws every entry");
+            reader.set_pins(2, []);
+            assert!(reader.held() <= reader.limit);
+            reader.limit = limit;
             next(&mut reader, 700);
             assert!(!drawn.iter().any(|run| held(&reader, run)) && reader.held() <= reader.limit);
         }

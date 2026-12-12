@@ -130,6 +130,11 @@ async function recorded(gpu: Gpu): Promise<void> {
     const late = monitor.view.stats.frames - drawn;
     check(batch === 0 || late <= 2, `a batch drew whole ${late} frames after it landed`);
   }
+  // Clearing a waiting playhead's span wakes its attached view.
+  const end = playhead.at;
+  playhead.span = null;
+  await until(() => playhead.at > end);
+  playhead.span = [0, end];
   // One that waited on the end stops there once it no longer waits.
   playhead.atEnd = 'stop';
   await until(() => !playhead.playing);
@@ -177,7 +182,7 @@ async function recorded(gpu: Gpu): Promise<void> {
     canvas.remove();
   }
   playhead.destroy();
-  writer.destroy();
+  await writer.destroy();
 }
 
 async function run(custom: boolean, compiled: boolean) {
@@ -416,7 +421,7 @@ async function run(custom: boolean, compiled: boolean) {
     await writer.append(new Patch().append('Signal', at, { v: at.map((t) => t % 2) }));
     await writer.finish();
   } finally {
-    writer.destroy();
+    await writer.destroy();
   }
   const asked: string[] = [];
   const history = new Tiles('history', 'app:history/frames.json', {

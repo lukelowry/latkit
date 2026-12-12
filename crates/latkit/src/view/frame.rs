@@ -13,7 +13,7 @@ use web_time::Instant;
 use super::drawing::Drawn;
 use super::marks::Holding;
 use super::resources::{MARK_STRIDE, Resources};
-use super::sync::{Frames, Inputs, Rebuilt, Rows, Source, Tables, Window};
+use super::sync::{Frames, Inputs, Rebuilt, Rows, Source, Window};
 use super::transition::{bound, holds_alike, in_place, moved};
 use super::variants::{MarkVariants, Stage};
 use super::words::Kept;
@@ -312,29 +312,27 @@ impl View {
         for shown in &self.marks {
             let Some(compiled) = &shown.compiled else { continue };
             for (extent, span) in compiled.program.extents.iter().zip(&shown.spans) {
-                let (Some(sharing), Some(span)) = (&extent.shared, *span) else { continue };
+                let (Some(sharing), Some(span)) = (&extent.shared, span.ends) else { continue };
                 match shared.iter_mut().find(|(s, _)| s == sharing) {
                     Some((_, all)) => *all = union(*all, span),
                     None => shared.push((sharing.clone(), span)),
                 }
             }
         }
-        if shared.is_empty() {
-            return;
-        }
         for shown in &mut self.marks {
             let Some(compiled) = &shown.compiled else { continue };
             let mut moved = 0;
             for extent in &compiled.program.extents {
                 let Some(sharing) = &extent.shared else { continue };
-                let Some((_, all)) = shared.iter().find(|(s, _)| s == sharing) else { continue };
-                let (at, ends) = (extent.constant as usize, extent.ends(*all).map(f32::to_bits));
+                let all = shared.iter().find(|(s, _)| s == sharing).map_or([0., 1.], |(_, ends)| *ends);
+                let (at, ends) = (extent.constant as usize, extent.ends(all).map(f32::to_bits));
                 if shown.constants[at + 1..at + 3] != ends {
                     shown.constants[at + 1..at + 3].copy_from_slice(&ends);
                     moved |= Reads::column(extent.column as usize);
                 }
             }
             if moved != 0 {
+                shown.packed = false;
                 shown.columns_changed(moved, None);
             }
         }
@@ -1032,13 +1030,16 @@ impl View {
                 });
                 shown.constants[text.constant as usize] = code;
             }
-            for (k, domain) in program.extents.iter().enumerate() {
-                let seen = &mut shown.histories;
-                let Some(extent) = spanned(domain, &shown.tables, table, &self.snapshots, seen) else { continue };
-                // A shared domain's ends take in every mark's (see `share_domains`).
-                if domain.shared.is_some() {
-                    shown.spans[k] = Some(extent);
-                } else {
+            for (domain, span) in program.extents.iter().zip(&mut shown.spans) {
+                if let Some(shared) = &domain.shared {
+                    span.update(domain, &shared.0, table, &self.snapshots);
+                } else if let Terms::Same(terms) = domain.terms {
+                    let drawn = if domain.coordinates {
+                        shown.tables.coordinates(domain.column)
+                    } else {
+                        shown.tables.values(domain.column).filter(|[lo, hi]| lo <= hi).map(|e| e.map(f64::from))
+                    };
+                    let extent = drawn.map_or([0., 1.], |e| applied(e, terms));
                     let at = domain.constant as usize;
                     shown.constants[at + 1..at + 3].copy_from_slice(&domain.ends(extent).map(f32::to_bits));
                 }
@@ -1105,45 +1106,36 @@ fn quiet_runs(
     Some(super::quiet::Plan { runs: quiet.runs(fields, frames, within, floor), floor })
 }
 
-/// The least and greatest of what `domain` spans, at the scale and offset its input reads them: the
-/// values or axis coordinates its traced column draws, from `tables`, or all that its sampled field
-/// holds, read through the rows of the mark's table `table`, when a field it reads changed since
-/// `seen` recorded them. Each row reads its own scale and offset where they are not numbers, and
-/// the field in the row it joins. A history is read from the coarsest levels of detail, so it costs
-/// a few reads per row.
-fn spanned(
-    domain: &Extent,
-    tables: &Tables,
-    table: &crate::data::Table,
-    all: &[crate::data::Snapshot],
-    seen: &mut Vec<(u32, Vec<crate::data::Version>)>,
-) -> Option<[f64; 2]> {
-    if domain.drawn {
-        let Terms::Same(terms) = domain.terms else { return None };
-        let drawn = if domain.coordinates {
-            tables.coordinates(domain.column)
-        } else {
-            tables.values(domain.column).filter(|[least, greatest]| least <= greatest).map(|e| e.map(f64::from))
-        };
-        return drawn.map(|extent| applied(extent, terms));
-    }
-    let rows = crate::expr::cpu::Rows::new(table, all);
-    let (from, _) = rows.source(&domain.field)?;
-    let mut versions = vec![from.field_named(&domain.field.name)?.version()];
-    if let Terms::Rows(terms) = &domain.terms {
-        // Each field read in the table it is read from, and the reference that names its row.
+impl super::marks::DomainSpan {
+    /// Recomputes a mark's extent when its rows, joins, or input values change.
+    fn update(
+        &mut self,
+        domain: &Extent,
+        input: &crate::Expr,
+        table: &crate::data::Table,
+        all: &[crate::data::Snapshot],
+    ) {
+        let rows = crate::expr::cpu::Rows::new(table, all);
+        let mut versions = vec![table.structure];
         let mut read = |f: &crate::expr::FieldRef| {
-            let named = f.of.iter().filter_map(|reference| table.field_named(reference));
-            let read = rows.source(f).and_then(|(from, _)| from.field_named(&f.name));
-            versions.extend(named.chain(read).map(crate::data::Field::version));
+            if let Some((from, reference)) = rows.source(f) {
+                versions.extend(reference.map(|r| r.version));
+                versions.push(from.structure);
+                versions.extend(from.field_named(&f.name).map(crate::data::Field::version));
+            }
         };
         read(&domain.field);
-        terms.iter().for_each(|term| term.for_each_field(&mut read));
+        if let Terms::Rows(terms) = &domain.terms {
+            terms.iter().for_each(|term| term.for_each_field(&mut read));
+        }
+        if self.versions == versions {
+            return;
+        }
+        self.versions = versions;
+        self.ends = if rows.sampled(&domain.field) {
+            rows.history(&domain.field, domain.coordinates, &domain.terms)
+        } else {
+            rows.row_extent(input)
+        };
     }
-    if seen.iter().any(|(c, v)| *c == domain.constant && *v == versions) {
-        return None;
-    }
-    seen.retain(|(c, _)| *c != domain.constant);
-    seen.push((domain.constant, versions));
-    Some(rows.history(&domain.field, domain.coordinates, &domain.terms).unwrap_or([0.0, 1.0]))
 }

@@ -576,7 +576,7 @@ function metadata(index: Index, frontier: Frontier) {
  * view.sources = [await writer.source()];
  * for await (const patch of results) await writer.append(patch);
  * await writer.finish();
- * writer.destroy();
+ * await writer.destroy();
  * ```
  */
 export class TileWriter {
@@ -704,7 +704,7 @@ export class TileWriter {
       await options.store.put(checkpoint.data, bytes);
       await options.store.publish('live.json', format(index));
     } catch (cause) {
-      writer.destroy();
+      await writer.destroy();
       throw cause;
     }
     return writer;
@@ -733,7 +733,7 @@ export class TileWriter {
       if (index.published.final) writer.#owner.close();
       writer.#last = event(index.recording, index.published);
     } catch (error) {
-      writer.destroy();
+      await writer.destroy();
       throw error;
     }
     return writer;
@@ -968,16 +968,18 @@ export class TileWriter {
     });
   }
 
-  /** Stops recording, cancels queued work, and releases resources after active writes settle.
+  /** Stops recording and cancels queued work. Await it before removing the recording's files so
+   * active archive writes have settled.
    * Await {@link TileWriter.finish} first to leave a finalized archive. */
-  destroy() {
+  async destroy(): Promise<void> {
     this.#lifetime.abort(
       thrown({ code: 'destroyed', message: 'this recording has been destroyed' }),
     );
     this.#release();
+    await this.#queue;
   }
   [Symbol.dispose]() {
-    this.destroy();
+    void this.destroy();
   }
 
   #check() {

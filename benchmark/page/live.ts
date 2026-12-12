@@ -138,7 +138,7 @@ export async function recording(
       for (const [after, publication] of publications)
         if (after >= warm) control += controlBytes(publication).length;
       // Only the reader holds the recording while it is measured.
-      writer.destroy();
+      await writer.destroy();
       const updates = await Promise.all(
         Array.from({ length: batches }, (_, i) => fileOf(store, 'feed/' + i)),
       );

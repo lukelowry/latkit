@@ -291,10 +291,12 @@ fn the_legend_uses_the_domain_of_the_chosen_color_mapping() {
     assert_eq!(program.extents.len(), 2);
     let history = program.extents.iter().find(|h| Some(h.constant as usize) == program.color_domain).unwrap();
     assert_eq!(program.columns[history.column as usize].from, Some(("joined".into(), "T".into())));
-    let fitted = draw(field("x").colormap(Colormap::VIRIDIS).domain_all().into());
+    let fitted = draw(field("x").colormap(Colormap::VIRIDIS).into());
     assert_eq!(fitted.color_fit(), Some(0));
     let scaled = draw((field("x") * 2.0).colormap(Colormap::VIRIDIS).domain_all().into());
-    assert_eq!(scaled.color_fit(), Some(0), "a field without frames fits the values shown, which are all of them");
+    assert!(
+        matches!(&scaled.extents[..], [e] if Some(e.constant as usize) == scaled.color_domain && e.shared.is_some())
+    );
     let own = draw((field("v") * field("x") + 1.0).colormap(Colormap::VIRIDIS).domain_all().into());
     let terms = Terms::Rows(std::sync::Arc::new([field("x"), 1.0.into()]));
     assert!(matches!(&own.extents[..], [e] if e.terms == terms), "each row's own scale");

@@ -213,7 +213,7 @@ const writer = await TileWriter.create(grid, { store });
 view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
-writer.destroy();
+await writer.destroy();
 ```
 
 ```{rubric} Properties
@@ -288,8 +288,9 @@ writer.destroy();
   spans are written, so a writer that resumes after a finish that failed ends there too.
 
 {#tilewriter-destroy .member}
-**`destroy`**`(): void` [¶](#tilewriter-destroy){.headerlink}
-: Stops recording, cancels queued work, and releases resources after active writes settle.
+**`destroy`**`(): Promise<void>` [¶](#tilewriter-destroy){.headerlink}
+: Stops recording and cancels queued work. Await it before removing the recording's files so
+  active archive writes have settled.
   Await [`TileWriter.finish()`](#tilewriter-finish) first to leave a finalized archive.
 
 (liveframes)=

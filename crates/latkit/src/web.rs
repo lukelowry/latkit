@@ -630,16 +630,19 @@ impl Playhead {
     /// moves to the new end (see [`AtEnd::Wait`]).
     pub fn set_span(&self, span: Option<[f64; 2]>) {
         let span = span.filter(|s| s.iter().all(|v| v.is_finite())).map(|[a, b]| [a.min(b), a.max(b)]);
-        let at = {
+        let (at, resume) = {
             let mut moving = self.0.borrow_mut();
             let waits = moving.waits();
             moving.span = span;
             match span {
-                Some([_, end]) if waits => end,
-                _ => moving.at,
+                Some([_, end]) if waits => (end, false),
+                _ => (moving.at, waits && span.is_none()),
             }
         };
         self.place(at);
+        if resume {
+            self.wake();
+        }
         self.tell();
     }
 

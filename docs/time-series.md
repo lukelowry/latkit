@@ -205,7 +205,7 @@ const writer = await TileWriter.create(grid, { store });
 view.sources = [await writer.source()];
 for await (const patch of results) await writer.append(patch);
 await writer.finish();
-writer.destroy();
+await writer.destroy();
 ```
 
 Each batch appends every row of the fields it names, at coordinates that do not decrease. Await

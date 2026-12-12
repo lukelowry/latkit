@@ -99,12 +99,14 @@ impl Drawing {
         if updated.changed {
             // The recording keeps what the set draws.
             let mut state = live.lock().unwrap_or_else(PoisonError::into_inner);
-            state.recording.unpin(set);
-            for (file, selection) in self.selected.values() {
-                let runs =
-                    selection.iter().map(|(span, entries)| Run { level: span.level.into(), entries: entries.clone() });
-                state.recording.pin(set, *file, runs);
-            }
+            state.recording.set_pins(
+                set,
+                self.selected.values().flat_map(|(file, selection)| {
+                    selection
+                        .iter()
+                        .map(|(span, entries)| (*file, Run { level: span.level.into(), entries: entries.clone() }))
+                }),
+            );
         }
         if !updated.standing_in && !updated.renewing && updated.failure.is_none() {
             self.settled = Some((head.version(), reading.clone(), shown_bits));

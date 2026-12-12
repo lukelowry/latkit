@@ -134,7 +134,7 @@ impl Cache {
     /// set that draws it again, and a live recording keeps what the set drew no longer.
     pub(crate) fn release(&mut self, tiles: &Tiles, set: u64) {
         if let Some(live) = &tiles.live {
-            live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.unpin(set);
+            live.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recording.set_pins(set, []);
         }
         let Some(fetched) = self.sources.get_mut(&tiles.shared()) else { return };
         fetched.sets.unwatch(set);

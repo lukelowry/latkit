@@ -825,6 +825,43 @@ fn a_domain_over_all_values_spans_every_rows_history_at_its_own_scale() {
 }
 
 #[test]
+fn shared_domains_combine_static_values_and_referenced_history() {
+    let gpu = gpu();
+    let data = Data::new("grid");
+    let buses = Table::new("Bus", Ids::count(2));
+    let group = |target| Table::new("Group", Ids::count(1)).reference("bus", "Bus", vec![target]);
+    let values = Table::new("Static", Ids::count(1)).reference("bus", "Value", vec![0_u64]);
+    let empty = Table::new("Missing", Ids::count(1)).reference("bus", "Empty", vec![0_u64]);
+    data.apply(
+        Patch::new()
+            .set(buses)
+            .set(group(0_u64))
+            .set(values)
+            .set(Table::new("Value", Ids::count(1)).field("v", vec![10.0]))
+            .set(empty)
+            .set(Table::new("Empty", Ids::count(1)))
+            .append("Bus", [0., 1.], [("v", [100., 1000., 200., 2000.])])
+            .append("Empty", [0.], [("v", [f32::NAN])]),
+    )
+    .unwrap();
+    let mut scene = Scene::new(plane());
+    for table in ["Group", "Static", "Missing"] {
+        scene = scene.draw(
+            Vertices::of("grid", table)
+                .position(0., 0.)
+                .color(field("v").of("bus").colormap(Colormap::GRAYS).domain_all()),
+        );
+    }
+    let mut view = View::new(&gpu, scene);
+    view.set_sources([&data]).unwrap();
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([10., 200.]); 3]);
+    data.apply(group(1_u64)).unwrap();
+    frame(&gpu, &mut view);
+    assert_eq!(view.domains(), vec![Some([10., 2000.]); 3], "rewiring changes the included history");
+}
+
+#[test]
 fn opaque_markers_hide_vertices_below_and_show_vertices_above() {
     let gpu = gpu();
     let data = Data::new("mesh");

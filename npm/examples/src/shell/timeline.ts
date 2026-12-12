@@ -120,7 +120,7 @@ export class Timeline implements Shown {
   }
 
   #seek(at: number): void {
-    this.#set('paused');
+    this.#pause();
     this.playhead.at = at;
   }
 
