@@ -630,7 +630,7 @@ fn place(before: Option<&Drawing>, held: &[bool], kept_pages: usize) -> (Vec<u32
 /// at come first in the vertex table's sample, so they lie in its first pages.
 #[derive(Default)]
 pub(crate) struct Ends {
-    stamp: u64,
+    inputs: (u64, u64, Vec<Version>),
     /// Per edge page: its row count when computed, and its endpoint places.
     pages: Vec<Option<(u32, Arc<Places>)>>,
     /// The last [`Ending`] computed, with the stamp of its inputs.
@@ -652,12 +652,12 @@ impl Ends {
     /// that many edge pages share may be made resident as a whole with fewer than `DENSE` distinct
     /// rows in use.
     fn ending(&mut self, drawing: &Drawing, target: &Order, ends: &[&Reference]) -> Arc<Ending> {
-        let stamp = stamp_of((drawing.order.id(), target.id(), ends.iter().map(|r| r.version).collect::<Vec<_>>()));
-        if stamp != self.stamp {
-            self.stamp = stamp;
+        let inputs = (drawing.order.id(), target.id(), ends.iter().map(|r| r.version).collect());
+        if inputs != self.inputs {
+            self.inputs = inputs;
             self.pages.clear();
         }
-        let asked = stamp_of((stamp, drawing.layout(), target.len()));
+        let asked = stamp_of((&self.inputs, drawing.layout(), target.len()));
         if asked == self.asked.0 {
             return self.asked.1.clone();
         }
@@ -800,6 +800,37 @@ impl Drawn {
             })
             .map(|s| s as u32)
             .collect()
+    }
+
+    /// Light only the resident edges that could end at this vertex. A new
+    /// source or order must never read an earlier drawing's endpoint index.
+    pub(super) fn light_edges(
+        &self,
+        drawing: &Drawing,
+        target: &Order,
+        reference: &Reference,
+        index: u32,
+        mut light: impl FnMut(u32),
+    ) -> bool {
+        let (from, to, fields) = &self.ends.inputs;
+        if *from != drawing.order.id()
+            || *to != target.id()
+            || index >= target.len()
+            || !fields.contains(&reference.version)
+        {
+            return false;
+        }
+        for slot in self.naming(drawing, &[target.rank(index)]) {
+            let first = slot * PAGE_ROWS;
+            for h in first..first + drawing.filled(slot as usize) {
+                if let Some(r) = drawing.source(h)
+                    && reference.target_row(r as usize) == index
+                {
+                    light(r);
+                }
+            }
+        }
+        true
     }
 
     /// The merged needs of every edge table ending at this table, merged again only when one

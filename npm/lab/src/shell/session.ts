@@ -93,6 +93,7 @@ export class Session implements Context<State> {
     const { signal, canvas, settings } = this;
     signal.throwIfAborted();
     const view = await View.create(canvas, draw(settings), {
+      interactivePixelRatio: 1.5,
       ...options,
       region: place(region),
       signal,

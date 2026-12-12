@@ -3,11 +3,11 @@ Initialize a point cloud,"10,000 rows",223,,,
 Initialize a globe with bus and line layers,"10,000 buses","1,756",,,
 Initialize labels,"10,000 rows",984,,,
 Initialize all built-in markers,"10,000 rows",563,,,
-Color points by value,"1,000,000 rows",336,0.1,0.4,7.6
-Draw buses and geodesic links,"1,000,000 buses",841,0.4,3.6,39.1
+Color points by value,"1,000,000 rows",336,0.1,0.4,6.4
+Draw buses and geodesic links,"1,000,000 buses",605,0.4,3.6,8.7
 Place labels on visible points,"1,000,000 rows",408,0.3,1.2,
 Sort elevated buses on a tilted globe,"1,000,000 buses",808,0.2,0.8,4.7
-"Compare shapes, gauges, pies, icons and symbols","1,000,000 rows",342,0.4,18.1,16.2
+"Compare shapes, gauges, pies, icons and symbols","1,000,000 rows",248,0.2,10.2,9.7
 Animate flow along grid lines,"1,000,000 buses",840,0.2,0.5,7.9
 Join fields by ID across datasets,"1,000,000 buses",813,0.3,0.7,
 Color edges by the source bus,"1,000,000 buses",837,0.2,0.8,
@@ -17,10 +17,11 @@ Triangulate polygons on a Mercator map,"30,000 polygons",597,0.1,1.2,1.7
 Fetch local vector tiles as the camera moves,"4,096 squares a tile",227,0.1,0.2,
 Arrange trees in ranks,"10,000 nodes",209,0.2,1.0,
 "Stream traces with 1,024 samples each","10,000 traces",341,0.5,1.2,7.6
-"Color 4,000-sample XY traces by time","1,000 lines",175,,,
+"Color 4,000-sample XY traces by time","1,000 lines",175,0.2,8.6,
 Zoom through a long signal history,"1,000,000 frames",103,0.4,0.7,
 Animate bulk and single-row changes,"1,000,000 rows",875,0.2,0.7,
-Share a dataset across views,8 views,307,0.4,6.9,
-Page data under a 16 MiB budget,"2,000,000 buses","1,350",0.2,1.4,
+Share a dataset across views,8 views,203,0.4,6.9,
+Page data under a 16 MiB budget,"2,000,000 buses","1,021",0.2,1.4,
+Export 30 frames in a fresh browser,"518,400 pixels",473,,,
 "Export two views of a 100,000-bus grid","8,294,400 pixels",150,,,
 Recover views after device loss,"1,000,000 buses",873,,,

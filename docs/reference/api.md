@@ -1931,7 +1931,7 @@ const view = await View.create(canvas, {
 ```
 
 {#view-create .member}
-`static` **`create`**`(canvas: HTMLCanvasElement | OffscreenCanvas | null, scene:` [`Scene`](#scene)`, options?: { region?:` [`Rect`](#rect)`; camera?: Partial<`[`Camera`](#camera)`>; sources?: readonly` [`Source`](#source)`[]; playhead?:` [`Playhead`](#playhead)`; gpu?:` [`Gpu`](#gpu)`; pixelRatio?: number } &` [`Wait`](#wait)`): Promise<View>` [¶](#view-create){.headerlink}
+`static` **`create`**`(canvas: HTMLCanvasElement | OffscreenCanvas | null, scene:` [`Scene`](#scene)`, options?: { region?:` [`Rect`](#rect)`; camera?: Partial<`[`Camera`](#camera)`>; sources?: readonly` [`Source`](#source)`[]; playhead?:` [`Playhead`](#playhead)`; gpu?:` [`Gpu`](#gpu)`; pixelRatio?: number; interactivePixelRatio?: number } &` [`Wait`](#wait)`): Promise<View>` [¶](#view-create){.headerlink}
 : Creates a view that draws `scene` on `canvas`, in `options.region`, over any views already
   there. The view loads every dataset its scene uses. Unless given a camera, it frames everything
   when it first draws. Creating the default GPU waits within `options`.
@@ -1965,6 +1965,11 @@ const view = await View.create(canvas, {
   **`pixelRatio`**`?: number` [¶](#view-create-pixelratio){.headerlink}
   : Pixels per CSS pixel of an `OffscreenCanvas`. Defaults to 1. The first view on the canvas
     sets it.
+
+  {#view-create-interactivepixelratio .member}
+  **`interactivePixelRatio`**`?: number` [¶](#view-create-interactivepixelratio){.headerlink}
+  : Maximum pixels per CSS pixel during camera movement on an HTML canvas.
+    The first view sets it. Still frames and exports keep full resolution.
 
 {#view-done .member}
 **`done`**`(wait?:` [`Wait`](#wait)`): Promise<void>` [¶](#view-done){.headerlink}
@@ -2272,6 +2277,11 @@ A video being drawn, encoded, and written. Create one with [`Shot.video()`](#sho
 
 ```{rubric} Methods
 ```
+
+{#video-prepare .member}
+`static` **`prepare`**`(): Promise<void>` [¶](#video-prepare){.headerlink}
+: Starts browser codec initialization while the user configures an export.
+  Optional. Each recording checks its own size, frame rate and bitrate.
 
 {#video-frame .member}
 **`frame`**`(): Promise<void>` [¶](#video-frame){.headerlink}

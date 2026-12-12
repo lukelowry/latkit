@@ -44,6 +44,7 @@ impl Gpu {
         views: Vec<Handle>,
         at: &[f32],
         pixel_ratio: Option<f32>,
+        interactive_pixel_ratio: Option<f32>,
     ) -> Result<Canvas, Error> {
         let layout = layout(views, at)?;
         let canvas = if let Some(element) = target.dyn_ref::<web_sys::HtmlCanvasElement>() {
@@ -53,6 +54,7 @@ impl Gpu {
         } else {
             return Err(latkit::Error::invalid("the target must be a <canvas> or an OffscreenCanvas").into());
         };
+        canvas.set_interactive_pixel_ratio(interactive_pixel_ratio)?;
         Ok(Canvas(canvas))
     }
 

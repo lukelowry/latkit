@@ -70,8 +70,10 @@ fn gauge(p: vec2f, half: vec2f, color: vec4f, shape: u32, fill: f32) -> MarkerCo
     let ring = filled(color, abs(shape_distance(shape, p, half)) - 1.0);
     let f = clamp(fill, 0.0, 1.0);
     let inner = shape_distance(shape, p, half - 2.5);
-    let around = (fract(atan2(p.x, p.y) / TAU + 1.0) - f) * half.x * TAU;
-    let cut = select(p.y - mix(-half.y, half.y, f), around, shape == 0u);
+    var cut = p.y - mix(-half.y, half.y, f);
+    if shape == 0u {
+        cut = (fract(atan2(p.x, p.y) / TAU + 1.0) - f) * half.x * TAU;
+    }
     return over(ring, filled(color, max(inner, cut)));
 }
 
@@ -81,18 +83,16 @@ fn slice_color(i: u32) -> vec4f {
 }
 
 fn pie(p: vec2f, radius: f32, slices: array<f32, 8>, count: u32, hole: f32) -> MarkerColor {
-    var total = 0.0;
+    // The vertex stage supplies cumulative slice weights.
+    let angle = fract(atan2(p.x, p.y) / TAU + 1.0) * slices[max(count, 1u) - 1u];
+    var index = 0u;
     for (var i = 0u; i < count; i++) {
-        total += max(slices[i], 0.0);
+        if angle < slices[i] {
+            index = i;
+            break;
+        }
     }
-    let angle = fract(atan2(p.x, p.y) / TAU + 1.0) * total;
-    var start = 0.0;
-    var color = slice_color(0u);
-    for (var i = 0u; i < count; i++) {
-        let end = start + max(slices[i], 0.0);
-        color = select(color, slice_color(i), angle >= start && angle < end);
-        start = end;
-    }
+    let color = slice_color(index);
     let d = length(p);
     return filled(color, max(d - radius, radius * hole - d));
 }

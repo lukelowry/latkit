@@ -1,7 +1,19 @@
-import { Shot, Tiles, type Data, type Snapshot, type ImageFormat, type ShotOptions } from 'latkit';
+import {
+  Shot,
+  Video,
+  Tiles,
+  type Data,
+  type Snapshot,
+  type ImageFormat,
+  type ShotOptions,
+} from 'latkit';
 import { Session, sources } from './session.ts';
 import { record } from '../tools/report.ts';
 import { $, $$, download, frame, json, fmt, mb, message } from '../ui.ts';
+
+type FilePicker = (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+const pickFile = (window as Window & { showSaveFilePicker?: FilePicker }).showSaveFilePicker;
+if (pickFile) $<HTMLInputElement>('[name=seconds]').removeAttribute('max');
 
 const dialog = $<HTMLDialogElement>('#exporter');
 const form = $<HTMLFormElement>('#exportForm');
@@ -51,15 +63,23 @@ function configure() {
 }
 format.onchange = configure;
 
-async function encodeVideo(c: Session, shot: Shot, o: Options, signal: AbortSignal) {
+async function encodeVideo(
+  c: Session,
+  shot: Shot,
+  o: Options,
+  signal: AbortSignal,
+  handle?: FileSystemFileHandle,
+) {
   const fps = Number(o.fps),
     frames = Math.ceil(Number(o.seconds) * fps);
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  const output = new WritableStream<Uint8Array>({
-    write: (chunk) => {
-      chunks.push(chunk.slice());
-    },
-  });
+  const chunks: Blob[] = [];
+  const output = handle
+    ? await handle.createWritable()
+    : new WritableStream<Uint8Array<ArrayBuffer>>({
+        write(chunk) {
+          chunks.push(new Blob([chunk]));
+        },
+      });
   const head = c.clock?.playhead,
     live = c.clock?.mode === 'live';
   const paused = o.motion !== 'realtime';
@@ -89,7 +109,14 @@ async function encodeVideo(c: Session, shot: Shot, o: Options, signal: AbortSign
       },
       (progress) => (status.textContent = 'Frame ' + progress.frames + ' / ' + frames),
     );
-    return { file: new Blob(chunks, { type: 'video/mp4' }), frames };
+    return {
+      file: handle ? await handle.getFile() : new Blob(chunks, { type: 'video/mp4' }),
+      frames,
+    };
+  } catch (error) {
+    // Construction can fail before Video takes ownership of the stream.
+    if (!output.locked) await output.abort(error).catch(() => {});
+    throw error;
   } finally {
     c.frozen = false;
     if (paused && head && !c.signal.aborted) {
@@ -134,6 +161,12 @@ async function save(c: Session, o: Options, signal: AbortSignal) {
     return mb(bytes.length) + ' saved.';
   }
   const video = kind === 'MP4';
+  // Stream long or large recordings to the selected file, with backpressure.
+  const seconds = Number(o.seconds);
+  const direct = video && (seconds > 30 || (seconds * Number(o.bitrate) * 1e6) / 8 > 32 * 2 ** 20);
+  const handle =
+    direct && pickFile ? await pickFile.call(window, { suggestedName: filename }) : undefined;
+  signal.throwIfAborted();
   const start = performance.now(),
     before = c.gpu.work.readbacks;
   const settings: ShotOptions = {
@@ -148,7 +181,7 @@ async function save(c: Session, o: Options, signal: AbortSignal) {
       ? Shot.of(c.views[0]!, settings)
       : new Shot([width!, height!], { ...settings, views: c.views });
   const { file, frames } = video
-    ? await encodeVideo(c, shot, o, signal)
+    ? await encodeVideo(c, shot, o, signal, handle)
     : await encodeImage(shot, o, signal);
   signal.throwIfAborted();
   const ms = performance.now() - start,
@@ -168,7 +201,7 @@ async function save(c: Session, o: Options, signal: AbortSignal) {
     readbacks,
     ok: true,
   });
-  download(filename, file);
+  if (!handle) download(filename, file);
   return [
     mb(file.size),
     fmt(ms) + ' ms',
@@ -178,6 +211,7 @@ async function save(c: Session, o: Options, signal: AbortSignal) {
 }
 export function exportsFor(c: Session) {
   if (!c.firstCompleteMs || dialog.open) return;
+  void Video.prepare();
   $<HTMLOptionElement>('[value=seek]', motion).disabled = !c.clock;
   motion.value = c.clock ? 'seek' : 'realtime';
   configure();
@@ -201,8 +235,12 @@ export function exportsFor(c: Session) {
     try {
       status.textContent = await save(c, config, signal);
     } catch (err) {
+      if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        status.textContent = 'Cancelled.';
+        return;
+      }
       record({ type: 'export', name: c.id, format: config.format, ok: false, error: message(err) });
-      status.textContent = signal.aborted ? 'Cancelled.' : message(err);
+      status.textContent = message(err);
     } finally {
       running = undefined;
       cancel.disabled = true;

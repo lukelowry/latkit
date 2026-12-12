@@ -575,8 +575,7 @@ impl View {
         let row = hit.as_ref().map(|h| h.row.clone());
         if row != self.focus.hovered {
             self.focus.hovered = row;
-            self.focus.hovering = true;
-            self.wake();
+            self.hover_changed();
         }
         self.events.tell(Event::Hovered { hit, trigger });
     }

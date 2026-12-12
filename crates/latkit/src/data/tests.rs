@@ -497,6 +497,10 @@ fn queries_filter_sort_page_and_select() {
     assert_eq!(names(&read), [text("b"), text("d")], "a selected field comes back as stored");
     let named = data.query(&Query::of("Branch").ids([3_u64, 1, 9])).expect("by ids");
     assert_eq!(names(&named), [text("d"), text("b")], "in the order given, unknown ids skipped");
+    let subset = hot.ids([3_u64, 0, 9, 2, 1]).offset(1).limit(1).select("double", field("loading") * 2.0);
+    let result = data.query(&subset).expect("sorted subset");
+    assert_eq!(result.total, 3);
+    assert_eq!(result.table.get(3_u64, "double"), Some(Value::Number(190.0)), "ties follow the requested ids");
     let lake = data.query(&Query::of("Branch").filter(field("name").contains("C"))).expect("contains");
     assert_eq!(names(&lake), [text("c")], "ignoring case");
     assert!(data.query(&Query::of("Nope")).is_err());

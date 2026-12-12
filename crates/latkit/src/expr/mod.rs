@@ -719,6 +719,13 @@ pub struct Size {
 }
 
 impl Size {
+    /// Conservative upper bound in CSS pixels, infinite for an unbounded expression.
+    pub(crate) fn widest(&self) -> f32 {
+        let most = |expr: &Expr| expr.most().map_or(f32::INFINITY, |px| px as f32);
+        let width = if self.units { f32::INFINITY } else { most(&self.expr) };
+        width.min(most(&self.most)).max(most(&self.least))
+    }
+
     fn of(expr: Expr, units: bool) -> Size {
         Size { expr, units, least: 0.0.into(), most: f64::INFINITY.into() }
     }

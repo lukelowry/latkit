@@ -51,8 +51,7 @@ export type Growth = Partial<Record<'time' | 'gpu' | 'uploaded' | 'resident' | '
 export interface Verdict {
   failures: string[];
   notes: string[];
-  /** Each scenario and size with a time over what its baseline or its order allows. Only another
-   * visit tells a stall from a regression. */
+  /** Sizes to revisit after a slow phase or a spike in bytes retired by the GPU. */
   slow: [scenario: string, size: number][];
   summaries: By<Summary>;
   /** The fitted growth exponent of each measure, by scenario and phase. */
@@ -261,8 +260,12 @@ export function judge(
               : k === 'heap'
                 ? was * SLOWER + MIB
                 : Math.max(was, floor) * STEADY;
-          if (is > most) failures.push(`${where}: ${k} ${is}, was ${was}`);
-          else if (is < was && k !== 'heap')
+          if (is > most) {
+            failures.push(`${where}: ${k} ${is}, was ${was}`);
+            // A job finishing one frame later can retire a whole intermediate texture.
+            // Recheck the same limit on another visit, as for a timing spike.
+            if (k === 'destroyed') slow.push([scenario.name, n]);
+          } else if (is < was && k !== 'heap')
             notes.push(`${where}: ${k} ${is}, was ${was}; --update records it`);
         }
         if (!base.times) continue;

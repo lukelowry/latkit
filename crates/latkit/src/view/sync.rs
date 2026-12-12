@@ -107,7 +107,7 @@ struct TraceWindow {
     lines: u32,
     width: f64,
     steps: u32,
-    quiet: Option<Arc<[Run]>>,
+    quiet: Option<super::quiet::Plan>,
 }
 
 impl TraceWindow {
@@ -144,7 +144,7 @@ impl TraceWindow {
             lines,
             width: width.max(0.),
             steps: window.steps,
-            quiet: quiet.map(|plan| plan.runs.clone()),
+            quiet: quiet.cloned(),
         }
     }
 }
@@ -182,6 +182,8 @@ enum Shape {
     /// buckets wider than a pixel column read as a band and never as steps. A lone bucket joins
     /// its least to its greatest.
     Lines,
+    /// Original frame offsets retained by both axes of a smooth XY trace.
+    Selected(Arc<[u32]>),
     /// Each pixel column's least and greatest, one above the other, for entries narrower than a
     /// column. Lists each column's first entry in the run, with the bits of the coordinate at the
     /// column's middle.
@@ -248,6 +250,7 @@ impl Drawn {
         match &self.shape {
             Shape::Columns(columns) => 2 * columns.len() as u32,
             Shape::Boxes => 2 * n,
+            Shape::Selected(indices) => indices.len() as u32,
             Shape::Lines if self.run.level > 0 && n > 1 => 2 * n + 1,
             Shape::Lines if self.run.level > 0 => 2 * n,
             Shape::Lines if steps == 0 => n,
@@ -324,6 +327,9 @@ impl Plan {
             }
             let kept = match (&new.shape, &old.shape) {
                 (Shape::Lines, Shape::Lines) if new.run.level == 0 => old.points(self.steps),
+                (Shape::Selected(a), Shape::Selected(b)) => {
+                    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count() as u32
+                }
                 (Shape::Columns(a), Shape::Columns(b)) => 2 * b.common(a).saturating_sub(1) as u32,
                 (Shape::Boxes, Shape::Boxes) => 2 * (old.run.len() as u32).saturating_sub(1),
                 _ => 0,
@@ -403,6 +409,7 @@ impl Plan {
                 (At::Coordinate(x), entry(start)..entry(end), (k % 2) as usize)
             }
             Shape::Boxes => one(k / 2, k / 2, (k % 2) as usize),
+            Shape::Selected(indices) => one(indices[k as usize], indices[k as usize], 0),
             Shape::Lines if run.level > 0 && n == 1 => one(0, 0, k as usize),
             // The least values, a break, then the greatest.
             Shape::Lines if run.level > 0 && k == n => return None,
@@ -1307,6 +1314,20 @@ impl Tables {
         self.current.get(column as usize).is_some_and(|t| t.stamp != Stamp::Missing)
     }
 
+    /// Exact versions of direct, static columns in table order.
+    /// Lanes are read directly while drawing and never enter the evaluated words.
+    pub(super) fn static_fields(&self, lane: u32) -> Option<Vec<Version>> {
+        self.current
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i as u32 != lane)
+            .map(|(_, column)| match column.stamp {
+                Stamp::Field(version, 0) => Some(version),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the tables were built at least once.
     pub(crate) fn synced(&self) -> bool {
         self.synced
@@ -1726,7 +1747,7 @@ fn plan(axis: &Samples, window: &Window, blocks: &[(Samples, usize)]) -> Plan {
 fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)], before: Option<&Plan>) -> Plan {
     let width = window.width;
     let (mut runs, mut point, mut last) = (Vec::new(), 0, None);
-    let quiet = window.quiet.as_deref();
+    let quiet = window.quiet.as_ref();
     let extended = before.filter(|_| quiet.is_none()).and_then(|old| {
         let [drawn] = old.runs.as_slice() else {
             return None;
@@ -1744,7 +1765,7 @@ fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)],
     });
     let covered;
     let selected = if let Some(quiet) = quiet {
-        quiet
+        &quiet.runs[..]
     } else {
         covered = extended.unwrap_or_else(|| axis.cover(window.frames.clone(), window.level));
         &covered
@@ -1754,7 +1775,9 @@ fn trace_plan(axis: &Samples, window: &TraceWindow, blocks: &[(Samples, usize)],
         if last.is_some_and(|end| end != spanned.start) {
             point += 1;
         }
-        let shape = if window.lines & (1 << run.level) != 0 {
+        let shape = if let Some(indices) = quiet.and_then(|q| q.selected.as_ref()) {
+            Shape::Selected(indices.clone())
+        } else if window.lines & (1 << run.level) != 0 {
             Shape::Lines
         } else if width <= 0.0 {
             Shape::Boxes

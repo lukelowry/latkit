@@ -151,6 +151,9 @@ export class View extends Handle {
        * sets it.
        */
       pixelRatio?: number;
+      /** Maximum pixels per CSS pixel during camera movement on an HTML canvas.
+       * The first view sets it. Still frames and exports keep full resolution. */
+      interactivePixelRatio?: number;
     } & Wait = {},
   ): Promise<View> {
     const gpu = options.gpu ?? (await Gpu.shared(options));
@@ -161,7 +164,7 @@ export class View extends Handle {
       const { camera } = options;
       if (!camera || !('center' in camera || 'zoom' in camera || 'x' in camera)) void view.fit();
       if (camera) view.camera = camera;
-      view.#canvas = gpu.adopt(view, canvas, options.pixelRatio);
+      view.#canvas = gpu.adopt(view, canvas, options.pixelRatio, options.interactivePixelRatio);
     } catch (error) {
       view.destroy();
       throw error;

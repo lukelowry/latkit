@@ -23,6 +23,7 @@
  */
 import {
   Shot,
+  Video,
   coordinate,
   field,
   type Bitmap,
@@ -580,7 +581,11 @@ function shot(s: Stage) {
 const image = (): Phase => ({
   name: 'image',
   order: { time: 1 },
-  run: (s) => s.once(() => shot(s).image()),
+  run: (s) =>
+    s.once(async () => {
+      const picture = await shot(s).image();
+      picture.destroy();
+    }),
 });
 
 const png = (): Phase => ({
@@ -588,16 +593,21 @@ const png = (): Phase => ({
   order: { time: 1 },
   run: async (s) => {
     const picture = await shot(s).image({ signal: AbortSignal.timeout(60_000) });
-    return s.once(() => picture.encode('png'));
+    try {
+      return await s.once(() => picture.encode('png'));
+    } finally {
+      picture.destroy();
+    }
   },
 });
 
 /** Records 30 frames of video while the camera turns. Unless `moving`, the camera holds still, so
  * frames after the first need no new drawing. */
-const video = (moving: boolean): Phase => ({
-  name: moving ? 'video' : 'held',
+const video = (moving: boolean, cold = false): Phase => ({
+  name: cold ? 'first video' : moving ? 'video' : 'held',
   order: moving ? { time: 1 } : {},
   run: async (s) => {
+    if (!cold) await Video.prepare();
     const start = s.view.camera as MapCamera;
     const cost = await s.once(async () => {
       const video = shot(s).video({ fps: 30, output: new WritableStream<Uint8Array>() });
@@ -676,6 +686,17 @@ export const scenarios: Record<string, Scenario> = {
         sort: [[field('v'), 'descending']],
         limit: 100,
       }),
+      {
+        ...query('d', {
+          of: 'Point',
+          ids: [13, 75, 114, 166],
+          filter: field('v').gt(0.9),
+          sort: [[field('v'), 'descending']],
+          limit: 2,
+        }),
+        name: 'query ids',
+        order: { time: 0, bytes: 0 },
+      },
       append('d', 'Point', (i) => ({
         x: [((i * 37) % 100) / 100],
         y: [((i * 53) % 100) / 100],
@@ -879,9 +900,7 @@ export const scenarios: Record<string, Scenario> = {
     unit: 'views',
     sizes: [1, 8],
     views: (n) => n,
-    // A budget large enough that the views' shares of it fit the per-row data of eight views.
-    // Each view keeps its own per-row data, so resident bytes grow with the views. The pages are
-    // shared, so uploads do not.
+    // Leave room for each view to diverge from the shared rows.
     budget: { bytes: 1024 * 2 ** 20, uploadPerFrame: 32 * 2 ** 20 },
     load: { time: 1, bytes: 0, resident: 1 },
     build: () => ({ scene: grid('plane'), data: { g: make.lattice(1e5) } }),
@@ -895,6 +914,15 @@ export const scenarios: Record<string, Scenario> = {
     load: { time: 1 },
     build: (n) => ({ scene: grid('plane'), data: { g: make.lattice(n) } }),
     phases: [pan(), zoom()],
+  },
+  'start video': {
+    about: 'Export 30 frames in a fresh browser',
+    unit: 'pixels',
+    sizes: [960 * 540],
+    cold: true,
+    views: () => 2,
+    build: () => ({ scene: grid('plane'), data: { g: make.lattice(1e5) } }),
+    phases: [video(true, true)],
   },
   shots: {
     about: 'Export two views of a 100,000-bus grid',

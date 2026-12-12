@@ -58,6 +58,19 @@ function configurations(
     })),
   );
 }
+let preparation: Promise<void> | undefined;
+
+/** Start the browser's codec service without allocating frames or an encoder. */
+export function prepareEncoder(): Promise<void> {
+  if (typeof VideoEncoder !== 'function') return Promise.resolve();
+  return (preparation ??= Promise.resolve()
+    .then(async () => {
+      await VideoEncoder.isConfigSupported(configurations(960, 540, 30, 4_000_000)[0]!);
+    })
+    .catch(() => {
+      preparation = undefined;
+    }));
+}
 
 /**
  * Creates an encoder for `width`×`height` pictures at `fps` frames per second and `bitrate` bits

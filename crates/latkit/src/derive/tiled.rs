@@ -110,6 +110,17 @@ pub(crate) struct Tiled {
 }
 
 impl Tiled {
+    /// Keep completed CPU indices across device loss. Requests, samples and GPU
+    /// residency are rebuilt using the replacement device's plans and budget.
+    pub(crate) fn carry_completed(&mut self, old: &mut Self) {
+        self.sets = old
+            .sets
+            .drain(..)
+            .filter(|s| !s.working.busy() && !s.sampling)
+            .map(|s| Set { stamp: s.stamp, placed: s.placed, read: s.read, ..Set::new(s.name) })
+            .collect();
+    }
+
     /// Updates each dataset's pyramids to `ask`, and chooses what each paged table draws, except
     /// the tables of vector tiles.
     pub(crate) fn update(&mut self, ask: &Ask<'_>, jobs: &mut Jobs<'_>) -> Choices {

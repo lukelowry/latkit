@@ -958,6 +958,8 @@ enum Target {
 
 struct Painted {
     target: Target,
+    interactive_ratio: Option<f32>,
+    cameras: Vec<crate::Camera>,
     surface: Surface,
     frames: Rc<RefCell<Frames>>,
     panels: Panels,
@@ -1048,6 +1050,8 @@ impl Canvas {
         let frames = frames_of(gpu);
         let state = Rc::new(RefCell::new(Painted {
             target,
+            interactive_ratio: None,
+            cameras: Vec::new(),
             surface,
             frames: frames.clone(),
             panels: Panels::default(),
@@ -1089,6 +1093,7 @@ impl Canvas {
         let mut state = self.0.borrow_mut();
         state.panels = panels;
         state.views = layout.into_iter().map(|panel| panel.view).collect();
+        state.cameras.clear();
         state.textures.clear();
         state.captured.clear();
         state.hovered = None;
@@ -1134,6 +1139,20 @@ impl Canvas {
             Target::Element(element) => Some(element.clone()),
             Target::Offscreen { .. } => None,
         }
+    }
+
+    /// Caps the rendering scale during camera motion on an element. The next
+    /// stationary frame and pictures use the native scale.
+    pub fn set_interactive_pixel_ratio(&self, ratio: Option<f32>) -> Result<()> {
+        if ratio.is_some_and(|r| !r.is_finite() || r <= 0.0) {
+            return Err(Error::invalid("must be positive").at("interactivePixelRatio"));
+        }
+        let mut state = self.0.borrow_mut();
+        if ratio.is_some() && !matches!(state.target, Target::Element(_)) {
+            return Err(Error::invalid("requires an HTML canvas").at("interactivePixelRatio"));
+        }
+        state.interactive_ratio = ratio;
+        Ok(())
     }
 
     /// The canvas's size in CSS pixels: its pixels over its pixels per CSS pixel. Zero while it
@@ -1201,7 +1220,24 @@ impl Painted {
     /// nothing.
     fn record(&mut self, encoder: &mut wgpu::CommandEncoder, time: f64) -> Option<wgpu::Texture> {
         self.cover();
-        let (size, ratio) = self.measure()?;
+        let (mut size, mut ratio) = self.measure()?;
+        if self.views.iter().all(PageView::lent) {
+            return None;
+        }
+        // Track gestures, flights and explicit camera updates. A preview requests
+        // one more frame to restore native resolution when movement ends.
+        let mut preview = false;
+        if let Some(limit) = self.interactive_ratio.filter(|&r| r < ratio) {
+            let moving = self.cameras.len() == self.views.len()
+                && self.views.iter().zip(&self.cameras).any(|(v, prior)| v.read(|view| view.camera() != prior));
+            self.cameras.clear();
+            self.cameras.extend(self.views.iter().map(|v| v.read(|view| *view.camera())));
+            if moving {
+                preview = true;
+                size = size.map(|n| ((f64::from(n) * f64::from(limit) / f64::from(ratio)).round() as u32).max(1));
+                ratio = limit;
+            }
+        }
         let resized = size != self.surface.size();
         if self.views.is_empty() || !(resized || self.wants_frame()) {
             return None;
@@ -1229,7 +1265,7 @@ impl Painted {
         if direct {
             let mut held = self.views[0].0.borrow_mut();
             held.view.render(encoder, &Frame { target: &target, format, size, pixel_ratio: ratio, time });
-            (held.due, held.drawn_at) = (false, time);
+            (held.due, held.drawn_at) = (preview, time);
         } else {
             // A panel texture replaced or no longer used is retired, so its memory goes after this
             // frame instead of whenever JavaScript collects it.
@@ -1258,7 +1294,7 @@ impl Painted {
                     let target = panel.create_view(&wgpu::TextureViewDescriptor::default());
                     let frame = Frame { target: &target, format, size: rect.size, pixel_ratio: ratio, time };
                     held.view.render(encoder, &frame);
-                    (held.due, held.drawn_at) = (false, time);
+                    (held.due, held.drawn_at) = (preview, time);
                 } else if fresh {
                     // Until its view draws, a new panel shows the view's background.
                     let target = panel.create_view(&wgpu::TextureViewDescriptor::default());

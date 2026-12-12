@@ -92,6 +92,19 @@ impl<'a> Rows<'a> {
     pub(crate) fn numbers<T>(&self, expr: &Expr, mut make: impl FnMut(f64) -> T) -> Vec<T> {
         let n = self.table.len();
         let mut out = Vec::with_capacity(n);
+        // Resolve the column once for numeric predicates such as load > 0.9.
+        if let Node::Binary(op, left, right) = &*expr.0
+            && let (Node::Field(f), Node::Number(k)) = (&*left.0, &*right.0)
+            && f.is_own()
+            && f.component.is_none()
+            && let Some(Field::Values(column, _)) = self.table.field_named(&f.name)
+            && matches!(column.kind(), Kind::Number | Kind::Bool)
+        {
+            for page in column.pages() {
+                page.values.extend_numbers(&mut out, |x| make(binary(*op, x.unwrap_or(f64::NAN), *k)));
+            }
+            return out;
+        }
         match &*expr.0 {
             Node::Number(v) => {
                 out.resize_with(n, || make(*v));
@@ -183,7 +196,7 @@ impl<'a> Rows<'a> {
     }
 
     /// `expr` computed as the GPU computes it, with NaN for missing.
-    fn eval(&self, expr: &Expr, row: usize) -> f64 {
+    pub(crate) fn eval(&self, expr: &Expr, row: usize) -> f64 {
         match &*expr.0 {
             Node::Number(v) => *v,
             Node::Bool(b) => f64::from(u8::from(*b)),

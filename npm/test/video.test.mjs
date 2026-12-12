@@ -6,6 +6,27 @@ import { test } from 'node:test';
 const directory = process.env.LATKIT_TEST_PACKAGE ?? path.resolve(import.meta.dirname, '..');
 const { Video, Shot } = await import(pathToFileURL(path.join(directory, 'dist/shot.js')).href);
 
+test('encoder preparation coalesces requests and retries a failed probe', async () => {
+  const previous = globalThis.VideoEncoder;
+  let probes = 0;
+  globalThis.VideoEncoder = class {
+    static async isConfigSupported() {
+      if (++probes === 1) throw new Error('unavailable');
+      return { supported: true };
+    }
+  };
+  try {
+    await Promise.all([Video.prepare(), Video.prepare()]);
+    assert.equal(probes, 1);
+    await Video.prepare();
+    await Video.prepare();
+    assert.equal(probes, 2);
+  } finally {
+    if (previous) globalThis.VideoEncoder = previous;
+    else delete globalThis.VideoEncoder;
+  }
+});
+
 /** A bindings task of `promise`. Cancelling it rejects the promise, as the bindings' tasks do. */
 function task(promise) {
   let cancel;

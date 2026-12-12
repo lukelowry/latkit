@@ -130,12 +130,7 @@ impl View {
             self.start_over(&mut inner);
         }
         inner.begin_frame(self.id, device, queue);
-        self.settle_labels(&mut inner);
-        self.derive(&mut inner);
-        self.tell_failures();
-        self.answer_arranging();
-        self.stream(&mut inner);
-        self.show_coordinates();
+        self.update_rows(&mut inner, input);
         let fresh = self.lay_out(encoder, &mut inner);
         // A legend over a field's whole history shows the domain the layout just wrote.
         self.lay_out_guides(&mut inner);
@@ -173,11 +168,12 @@ impl View {
         if let Some(readback) = self.prepare_rows(encoder, &mut inner, work) {
             self.measuring_started(readback, measure.and_then(|m| m.fit));
         }
+        inner.shared_rows.remember(&self.scene, &mut self.marks);
         self.count_found(encoder, &inner);
         let mut drawn = super::passes::Drawn::default();
         let labels = self.label_work(&eye, &uniform);
         let demand = self.stroke_demand(probe.is_some(), labels.is_some_and(|work| work.claim));
-        let depth = self.depth_area(probe.as_ref(), query.is_some_and(|(_, depth)| depth));
+        let depth = self.depth_area(probe.as_ref(), query.and_then(|(words, depth)| depth.then_some(words)));
         let prepared = self.prepare_frame(encoder, &mut inner, frame, depth, &demand);
         prepared.locate_uniforms(&mut marks);
         self.write_uniforms(&uniform, &eye, &sprites, &marks);
@@ -200,6 +196,17 @@ impl View {
         drop(inner);
         self.tell_errors(atlas);
         self.end(started, input);
+    }
+
+    fn update_rows(&mut self, inner: &mut Inner, input: bool) {
+        self.settle_labels(inner);
+        self.derive(inner);
+        self.tell_failures();
+        self.answer_arranging();
+        // Pictures, picks and hover inspect the original trace records.
+        let simplify = input && self.pointer.is_none() && !self.queries.due() && !self.probing.due();
+        self.stream(inner, simplify);
+        self.show_coordinates();
     }
 
     fn settle_row_words(&mut self) {
@@ -396,6 +403,19 @@ impl View {
         inner.arena.clear(device, &gpu.0.queue);
         self.transitions(inner);
         self.attach_ends();
+        // An endpoint may have changed even if the edge table did not.
+        let mut detached = false;
+        for shown in &mut self.marks {
+            if shown.unresolved.listed() != Some(&[]) {
+                detached |= shown.words.detach();
+            }
+        }
+        if detached {
+            self.fit_words(inner);
+        }
+        if inner.shared_rows.reuse(&self.scene, &mut self.marks, &mut inner.arena) {
+            self.attach_ends();
+        }
         let domains = self.place_domains();
         let (marks, markers) = (self.marks.len() as u64, self.stroke_markers() as u64);
         let resources = self.resources.as_mut().expect("created");
@@ -414,6 +434,9 @@ impl View {
         let (mut fresh, mut short, mut changed) = (false, false, false);
         let focus = self.focus.needs_pages();
         for shown in &mut self.marks {
+            if shown.dirty != 0 || shown.begin.is_some() || shown.transition.is_some() || shown.mark.flows() {
+                shown.words.detach();
+            }
             let rows = shown.page_rows();
             for (kept, width) in shown.kept_widths(focus) {
                 let Some(fitted) = shown.words.fit(kept, &rows, width, device, &mut inner.arena) else {
@@ -627,10 +650,10 @@ impl View {
     /// Lays out each paged table's drawing, syncs every mark's columns, uploads the pages they need
     /// within the frame's remaining upload budget, swaps in each dataset whose pages have all
     /// arrived, including those that just did, and shares the domains the marks then map through.
-    fn stream(&mut self, inner: &mut Inner) {
+    fn stream(&mut self, inner: &mut Inner, simplify: bool) {
         let gpu = self.gpu.clone();
         self.lay_out_drawings();
-        self.sync(inner);
+        self.sync(inner, simplify);
         let uploaded = inner.arena.pump(&gpu.0.queue, inner.frame.upload);
         inner.frame.upload = inner.frame.upload.saturating_sub(uploaded);
         if self.publish(inner) {
@@ -789,7 +812,7 @@ impl View {
     /// Syncs every mark's columns to its data and, for a paged table, to its latest drawing. Column
     /// tables whose inputs changed are rebuilt once and staged with their dataset. The dataset
     /// reserves every page they read all at once, or waits for space.
-    fn sync(&mut self, inner: &mut Inner) {
+    fn sync(&mut self, inner: &mut Inner, simplify: bool) {
         let at = self.at;
         let window = self.trace_window();
         let pixel = self.plot_pixel();
@@ -816,7 +839,15 @@ impl View {
                                 c.trace && c.from.as_ref().is_some_and(|(data, _)| self.derived.tiles.owns(data))
                             });
                     let prior = shown.quiet.requests.clone();
-                    let quiet = quiet_runs(&mut shown.quiet, &shown.mark, source.table, *until, pixel, window.most);
+                    let reduce = simplify
+                        && steps == 0
+                        && !shown.mark.dashes()
+                        && !shown.mark.flows()
+                        && shown.mark.stroke_markers().is_empty()
+                        && compiled.drawing.fill == wgsl::NONE
+                        && compiled.drawing.sampled.is_none_or(|color| color.coordinates);
+                    let quiet =
+                        quiet_runs(&mut shown.quiet, &shown.mark, source.table, *until, pixel, window.most, reduce);
                     if !std::sync::Arc::ptr_eq(&prior, &shown.quiet.requests) {
                         self.trace_tiles_changed = true;
                         self.signal.ask();
@@ -925,8 +956,21 @@ impl View {
         let widths = shown.kept_widths(self.focus.needs_pages());
         let gpu = self.gpu.clone();
         let shown = &mut self.marks[i];
+        // New publications mark their changed slots in took(). A view leaving
+        // shared storage needs a complete copy, including its unchanged slots.
+        let detached = shown.words.detach();
+        if detached {
+            shown.all_dirty();
+            shown.packed = false;
+        }
         widths.into_iter().all(|(kept, width)| {
             let fitted = shown.words.fit(kept, &rows, width, (&gpu.0.device, &gpu.0.queue), &mut inner.arena);
+            if detached
+                && kept == Kept::State
+                && let Some(fit) = &fitted
+            {
+                shown.fresh.extend(&fit.new);
+            }
             shown.packed &= fitted.as_ref().is_some_and(|f| !f.changed);
             fitted.is_some()
         })
@@ -1078,6 +1122,7 @@ fn quiet_runs(
     at: f64,
     pixel: [f64; 2],
     most: u64,
+    simplify: bool,
 ) -> Option<super::quiet::Plan> {
     let crate::Mark::Lines(lines) = mark else { return None };
     let trace = lines.trace.as_ref()?;
@@ -1103,7 +1148,16 @@ fn quiet_runs(
     });
     let frames = fields[1].start()..fields[1].through(at);
     let floor = crate::data::detail(frames.end.saturating_sub(frames.start), u32::MAX, most);
-    Some(super::quiet::Plan { runs: quiet.runs(fields, frames, within, floor), floor })
+    let runs = quiet.runs(fields, frames, within, floor);
+    let selected = match (&runs[..], within) {
+        ([run], Some(tolerance))
+            if simplify && !quiet.tiled && quiet.coordinate.is_none() && run.level == 0 && run.len() >= 128 =>
+        {
+            quiet.selected(fields, run, tolerance)
+        }
+        _ => None,
+    };
+    Some(super::quiet::Plan { runs, floor, selected })
 }
 
 impl super::marks::DomainSpan {

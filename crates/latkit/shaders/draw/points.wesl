@@ -46,7 +46,8 @@ struct Varyings {
     // Invariant, so the opaque pass and the other draws compute the same depth.
     @invariant @builtin(position) clip: vec4f,
     @location(0) p: vec2f,
-    @location(1) @interpolate(flat) row: u32,
+    @location(1) @interpolate(flat) input0: vec4f,
+    @location(8) @interpolate(flat) input1: vec4f,
     @location(2) color: vec4f,
     // The marker's half size, then the cosine and sine of its turn on screen, clockwise (see
     // `turn_of`): (1, 0) for a mark that turns none.
@@ -120,7 +121,7 @@ fn on_stroke(corner: u32, instance: u32) -> Varyings {
     let depth = min(mix(s.depth.x, s.depth.y, on.at) * 1.0005, 1.0);
     out.clip = nearer(to_clip(mix(s.a, s.b, on.at) + quad * extent, vec4f(0.0, 0.0, depth, 1.0)));
     out.p = quad * extent * vec2f(1.0, -1.0);
-    out.row = s.row;
+    set_inputs(&out, s.row);
     // A color of its own, whole, which fades as its row does. Without one it takes its stroke's
     // color pixel by pixel along the path, so a change of color runs through it: the stroke's two
     // colors, and where one gives way to the other.
@@ -179,16 +180,26 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     // Every corner shares the marker's depth, so their w is 1.
     out.clip = nearer(to_clip(p.center + quad * extent, vec4f(0.0, 0.0, p.depth, 1.0)));
     out.p = quad * extent * vec2f(1.0, -1.0);
-    out.row = p.row;
+    set_inputs(&out, p.row);
     out.color = p.color;
     out.status = p.status;
     return out;
 }
 
-// The marker's inputs. A plain shape reads none.
-fn inputs(row: u32) -> array<f32, 8> {
-    if MARKER == MARKER_SHAPE { return array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); }
-    return packed_inputs(row, mark.inputs);
+// Row inputs are constant across the quad. Read them at its corners.
+fn set_inputs(out: ptr<function, Varyings>, row: u32) {
+    if MARKER != MARKER_SHAPE {
+        var a = packed_inputs(row, mark.inputs);
+        if MARKER == MARKER_PIE {
+            var total = 0.0;
+            for (var i = 0u; i < (mark.inputs & 0xffu); i++) {
+                total += max(a[i], 0.0);
+                a[i] = total;
+            }
+        }
+        (*out).input0 = vec4f(a[0], a[1], a[2], a[3]);
+        (*out).input1 = vec4f(a[4], a[5], a[6], a[7]);
+    }
 }
 
 // An icon: image `f.input[0]` of the mark's images, fitted to the marker's box and faded with its
@@ -244,7 +255,9 @@ fn colored(v: Varyings) -> MarkerColor {
         // The pixel's place along the path, and the stroke's color there.
         color = mix(v.color, v.blend_to, blend_weight(v.blend.xy, v.blend.z + p.y * v.blend.w));
     }
-    let f = MarkerFragment(p, v.shape.xy, color, inputs(v.row));
+    let a = v.input0;
+    let b = v.input1;
+    let f = MarkerFragment(p, v.shape.xy, color, array<f32, 8>(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w));
     var m = marker(f);
     if ((mark.flags & STATUS) != 0u) & (v.status.a > 0.0) {
         m = status_ring(m, vec4f(v.status.rgb, v.status.a * v.color.a));

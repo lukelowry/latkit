@@ -109,12 +109,11 @@ fn anchored(places: &Places, domain: &Domain) -> (Vec<[u32; 2]>, Vec<u32>) {
 }
 
 /// One table's rows in the square: anchors, extents (half sizes), the coarsest level each may be
-/// assigned (0, or `NEVER` to wait for the finest), and for an edge table each row's endpoint pair.
+/// assigned (0, or `NEVER` to wait for the finest).
 struct Anchored {
     anchors: Vec<[u32; 2]>,
     extents: Vec<u32>,
     floor: Vec<u8>,
-    pairs: Option<Vec<u64>>,
 }
 
 /// Computes the pyramid of each answered table, with the table's index in `leveling`.
@@ -134,11 +133,10 @@ pub(crate) fn answer(leveling: &Leveling) -> Vec<(u32, Pyramid)> {
                     if wired { 0 } else { NEVER }
                 })
                 .collect();
-            let pairs = (ends.len() == 2).then(|| pairs(&ends[0], &ends[1]));
-            Anchored { anchors, extents, floor, pairs }
+            Anchored { anchors, extents, floor }
         } else {
             let (anchors, extents) = anchored(&table.places, &leveling.domain);
-            Anchored { anchors, extents, floor: vec![0; n], pairs: None }
+            Anchored { anchors, extents, floor: vec![0; n] }
         };
         placed.push(anchoring);
     }
@@ -151,7 +149,11 @@ pub(crate) fn answer(leveling: &Leveling) -> Vec<(u32, Pyramid)> {
             return vec![0; tables[i].rows as usize];
         }
         let a = &placed[i];
-        place(&sorted[i], &a.extents, &keyed[i], &a.floor, a.pairs.as_deref(), ceiling)
+        let ends = tables[i].ends.as_ref().and_then(|(_, ends)| match &ends[..] {
+            [from, to] => Some((from.as_slice(), to.as_slice())),
+            _ => None,
+        });
+        place(&sorted[i], &a.extents, &keyed[i], &a.floor, ends, ceiling)
     };
     // Level edges first: a vertex is assigned no finer than the coarsest edge ending at it.
     let mut levels: Vec<Option<Vec<u8>>> = vec![None; tables.len()];
@@ -236,35 +238,34 @@ fn by_ends(ends: &[Vec<u32>], at: &[[u32; 2]], wraps: bool, n: usize) -> (Vec<[u
 /// For each row, the next row joining the same two vertices, so each pair forms one cycle. A row
 /// with no parallel rows maps to itself. Parallel rows share an anchor, so they are adjacent in
 /// curve order.
-fn mates(sorted: &[(u64, u32)], pairs: &[u64]) -> Vec<u32> {
-    let mut mates: Vec<u32> = (0..sorted.len() as u32).collect();
-    let mut i = 0;
-    while i < sorted.len() {
-        let mut j = i + 1;
-        while j < sorted.len() && sorted[j].0 == sorted[i].0 {
-            j += 1;
+fn mates(sorted: &[(u64, u32)], from: &[u32], to: &[u32]) -> Vec<u32> {
+    let pair = |row: u32| {
+        let (a, b) = (from[row as usize], to[row as usize]);
+        crate::order::pair(a.min(b), a.max(b))
+    };
+    // Only coincident anchors need endpoint keys. Allocate the links only once
+    // an actual parallel pair turns up.
+    let mut links = Vec::new();
+    let mut alike = Vec::new();
+    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
+        if group.len() < 2 {
+            continue;
         }
-        if j - i > 1 {
-            let mut alike: Vec<u32> = sorted[i..j].iter().map(|&(_, r)| r).collect();
-            crate::order::by_key(&mut alike, |&r| pairs[r as usize]);
-            let mut k = 0;
-            while k < alike.len() {
-                let pair = pairs[alike[k] as usize];
-                let end = k + alike[k..].partition_point(|&r| pairs[r as usize] == pair);
-                for g in k..end {
-                    mates[alike[g] as usize] = alike[if g + 1 < end { g + 1 } else { k }];
-                }
-                k = end;
+        alike.clear();
+        alike.extend(group.iter().map(|&(_, row)| (pair(row), row)));
+        alike.sort_unstable();
+        for same in alike.chunk_by(|a, b| a.0 == b.0).filter(|rows| rows.len() > 1) {
+            if links.is_empty() {
+                links.extend(0..sorted.len() as u32);
+            }
+            let mut previous = same[same.len() - 1].1;
+            for &(_, row) in same {
+                links[previous as usize] = row;
+                previous = row;
             }
         }
-        i = j;
     }
-    mates
-}
-
-/// Each row's endpoint pair as one key, independent of the edge's direction.
-fn pairs(from: &[u32], to: &[u32]) -> Vec<u64> {
-    from.iter().zip(to).map(|(&a, &b)| u64::from(a.min(b)) << 32 | u64::from(a.max(b))).collect()
+    links
 }
 
 /// A hash of `row`, for breaking ties evenly.
@@ -287,8 +288,49 @@ fn rank(keys: &[u32], row: u32) -> u64 {
 /// The rows sorted along the Morton curve, each with its curve key.
 fn along(anchors: &[[u32; 2]]) -> Vec<(u64, u32)> {
     let mut sorted: Vec<(u64, u32)> = anchors.iter().zip(0..).map(|(&a, r)| (morton(a), r)).collect();
-    sorted.sort_unstable();
+    if sorted.len() < 4096 {
+        sorted.sort_unstable();
+    } else {
+        // Split large Morton runs by their high bits before sorting the small,
+        // contiguous buckets. Reuse the scratch space down the tree.
+        let mut scratch = vec![(0, 0); sorted.len()];
+        sort_curve(&mut sorted, &mut scratch, 56);
+    }
     sorted
+}
+
+fn sort_curve(rows: &mut [(u64, u32)], scratch: &mut [(u64, u32)], shift: u32) {
+    let digit = |key: u64| ((key >> shift) & 255) as usize;
+    let mut offsets = [0_usize; 256];
+    for &(key, _) in rows.iter() {
+        offsets[digit(key)] += 1;
+    }
+    if offsets[digit(rows[0].0)] == rows.len() {
+        if shift > 0 {
+            sort_curve(rows, scratch, shift - 8);
+        }
+        return;
+    }
+    let mut start = 0;
+    for count in &mut offsets {
+        start += std::mem::replace(count, start);
+    }
+    for &row in rows.iter() {
+        let offset = &mut offsets[digit(row.0)];
+        scratch[*offset] = row;
+        *offset += 1;
+    }
+    rows.copy_from_slice(scratch);
+    start = 0;
+    for end in offsets {
+        let group = &mut rows[start..end];
+        if group.len() > 256 && shift > 0 {
+            sort_curve(group, &mut scratch[start..end], shift - 8);
+        } else if group.len() > 1 && shift > 0 {
+            group.sort_unstable();
+        }
+        start = end;
+    }
 }
 
 /// The finest level whose tiles, grown by half a tile on each side, contain a row reaching `extent`
@@ -334,7 +376,7 @@ fn unpack(key: u64) -> TileKey {
 /// highest-ranked row left in it, so a row is assigned at the first level where it outranks every
 /// other row left in its cell. Rows with a nonzero `floor` are never chosen by rank. A row is never
 /// assigned finer than its size or `ceiling` allows. If no cell took it by then, it is forced in at
-/// that level. Rows `pairs` marks as parallel are assigned together. Rows left over go to the
+/// that level. Rows `ends` marks as parallel are assigned together. Rows left over go to the
 /// finest level.
 ///
 /// Rows are processed in runs along the curve. Each run is the rows left in one cell. While a run
@@ -347,12 +389,12 @@ fn place(
     extents: &[u32],
     keys: &[u32],
     floor: &[u8],
-    pairs: Option<&[u64]>,
+    ends: Option<(&[u32], &[u32])>,
     ceiling: &[u8],
 ) -> Vec<u8> {
     let n = sorted.len();
     let forcing = !extents.is_empty() || !ceiling.is_empty();
-    let mates = pairs.map(|pairs| mates(sorted, pairs)).unwrap_or_default();
+    let mates = ends.map(|(from, to)| mates(sorted, from, to)).unwrap_or_default();
     let mut level = vec![NEVER; n];
     let mut work: Vec<Entry> = sorted
         .iter()
@@ -388,8 +430,16 @@ fn place(
                 let mut i = a;
                 while i < b {
                     let cell = work[i].key >> shift;
-                    let j = i + work[i..b].partition_point(|e| e.key >> shift <= cell);
-                    runs.push((i, j, z));
+                    let mut j = i + 1;
+                    while j < b && work[j].key >> shift == cell {
+                        j += 1;
+                    }
+                    if j == i + 1 {
+                        let row = work[i];
+                        level[row.row as usize] = if row.ranked { z } else { row.fits.max(z) };
+                    } else {
+                        runs.push((i, j, z));
+                    }
                     i = j;
                 }
                 b = a;
@@ -771,6 +821,14 @@ pub(crate) fn encode(pyramids: &[(u32, Pyramid)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_buckets_preserve_curve_and_row_order() {
+        let points: Vec<_> = (0..8192_u32).map(|i| [i.wrapping_mul(37) % 11, i % 7]).collect();
+        let mut expected: Vec<_> = points.iter().zip(0..).map(|(&p, i)| (morton(p), i)).collect();
+        expected.sort_unstable();
+        assert_eq!(along(&points), expected);
+    }
 
     /// The anchor `u`, `v` across the square, in fixed point.
     fn at(u: f64, v: f64) -> [u32; 2] {

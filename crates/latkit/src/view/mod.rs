@@ -35,7 +35,7 @@ mod transition;
 mod uniforms;
 mod variants;
 mod wake;
-mod words;
+pub(crate) mod words;
 
 use std::sync::Arc;
 use std::task::Waker;
@@ -1121,8 +1121,7 @@ impl View {
         // spot changes.
         if row != self.focus.hovered {
             self.focus.hovered = row;
-            self.focus.hovering = true;
-            self.wake();
+            self.hover_changed();
         }
     }
 
@@ -1384,6 +1383,7 @@ impl View {
             return compiled();
         }
         self.changed
+            || self.focus.hovering
             || self.fonts != crate::host::fonts()
             || self.guides.retry
             || self.signal.landed()
@@ -1450,6 +1450,15 @@ impl View {
             || self.marks.iter().any(|m| m.begin.is_some())
             || self.guides.retry
             || self.slates_building()
+    }
+
+    // A glow alone does not move the hit under a stationary pointer. Expressions
+    // that read focus may change geometry or visibility, so probe those again.
+    fn hover_changed(&mut self) {
+        self.focus.hovering = true;
+        self.changed |=
+            self.marks.iter().any(|m| m.compiled.as_ref().is_some_and(|c| c.program.reads().intersects(Deps::FOCUS)));
+        self.signal.ask();
     }
 
     fn wake(&mut self) {

@@ -166,22 +166,43 @@ impl Snapshot {
         let table = self.table(&query.of).ok_or_else(|| Error::invalid("no such table").at(query.of.as_str()))?;
         let all = std::slice::from_ref(self);
         let rows = Rows::new(table, all).at(query.at);
-        let named: Vec<usize> = match &query.ids {
-            Some(ids) => (0..ids.len()).filter_map(|k| table.row(ids.key(k)?)).collect(),
-            None => (0..table.len()).collect(),
+        // With explicit ids the sort indices address the requested sequence, including
+        // duplicates. This keeps ties in request order and avoids scanning unrelated rows.
+        let named = query.ids.as_ref().map(|ids| {
+            (0..ids.len())
+                .filter_map(|i| table.row(ids.key(i)?))
+                .filter(|&r| query.filter.as_ref().is_none_or(|keep| rows.eval(keep, r) > 0.5))
+                .collect::<Vec<_>>()
+        });
+        let direct = named.is_none() && query.filter.is_none() && query.sort.is_empty();
+        let mut picked: Vec<usize> = match (&named, &query.filter) {
+            (Some(ids), _) => (0..ids.len()).collect(),
+            (None, Some(keep)) => rows
+                .numbers(keep, |x| x > 0.5)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(r, keep)| keep.then_some(r))
+                .collect(),
+            (None, None) if direct => Vec::new(),
+            (None, None) => (0..table.len()).collect(),
         };
-        let mut picked: Vec<usize> = match &query.filter {
-            Some(keep) => {
-                let kept = rows.numbers(keep, |x| x > 0.5);
-                named.into_iter().filter(|&r| kept[r]).collect()
-            }
-            None => named,
-        };
-        let total = picked.len();
-        let end = query.limit.map_or(picked.len(), |limit| query.offset.saturating_add(limit).min(picked.len()));
-        if !query.sort.is_empty() {
-            let keys: Vec<(Vec<f64>, Order)> =
-                query.sort.iter().map(|(key, order)| (rows.numbers(key, |x| x), *order)).collect();
+        let total = if direct { table.len() } else { picked.len() };
+        let end = query.limit.map_or(total, |limit| query.offset.saturating_add(limit).min(total));
+        let start = query.offset.min(end);
+        if direct {
+            picked.extend(start..end);
+        } else if !query.sort.is_empty() && start < end {
+            let keys: Vec<_> = query
+                .sort
+                .iter()
+                .map(|(key, order)| {
+                    let values = match &named {
+                        Some(ids) => ids.iter().map(|&r| rows.eval(key, r)).collect(),
+                        None => rows.numbers(key, |x| x),
+                    };
+                    (values, *order)
+                })
+                .collect();
             let compare = |a: &usize, b: &usize| {
                 keys.iter()
                     .map(|(values, order)| compare(values[*a], values[*b], *order))
@@ -193,9 +214,17 @@ impl Snapshot {
                 picked.select_nth_unstable_by(end, compare);
                 picked.truncate(end);
             }
-            picked.sort_unstable_by(compare);
+            if start != 0 {
+                picked.select_nth_unstable_by(start, compare);
+            }
+            picked[start..].sort_unstable_by(compare);
         }
-        let page = &picked[query.offset.min(end)..end];
+        let page = if direct { &mut picked[..] } else { &mut picked[start..end] };
+        if let Some(ids) = named {
+            for row in page.iter_mut() {
+                *row = ids[*row];
+            }
+        }
         let version = super::name::Version::next();
         let mut out = Table {
             name: table.name.clone(),
@@ -218,8 +247,7 @@ impl Snapshot {
                 };
                 plain(field, query.at, f.lag, f.step, page)
             } else {
-                let numbers = rows.numbers(value, |x| x.is_finite().then_some(x));
-                let values = Values::from(page.iter().map(|&r| numbers[r]).collect::<Vec<_>>());
+                let values = Values::from(page.iter().map(|&r| rows.number(value, r)).collect::<Vec<_>>());
                 Field::Values(Column::new(&values), super::name::Version::next())
             };
             out.insert(name.clone(), field);

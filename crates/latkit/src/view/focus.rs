@@ -252,6 +252,19 @@ impl View {
                 let Some(drawn) = data.table(&style.table) else { continue };
                 // Rows of the drawn table that reference these rows: a bus's branches and machines.
                 for reference in drawn.references().filter(|r| r.to == *table_name) {
+                    // A single hover on a paged network need not build the full inverse.
+                    if let [index] = indices.as_slice()
+                        && reference.inverse.get().is_none()
+                        && let Some(drawing) = shown.drawing()
+                        && let Some(edges) = self.drawings.get(&(style.data.clone(), style.table.clone()))
+                        && let Some(vertices) = self
+                            .drawings
+                            .get(&(style.data.clone(), reference.to.clone()))
+                            .and_then(|v| v.current.as_ref())
+                        && edges.light_edges(drawing, &vertices.order, reference, *index as u32, |r| light(r, related))
+                    {
+                        continue;
+                    }
                     let inverse = reference.inverse();
                     for &index in &indices {
                         inverse.of(index).iter().for_each(|&r| light(r, related));

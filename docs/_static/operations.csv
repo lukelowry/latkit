@@ -1,0 +1,17 @@
+Scenario,Operation,Time (ms)
+points,first pick,10.6
+points,query,5.3
+points,query ids,0.7
+grid,first pick,15.1
+raised,first pick,23.0
+markers,first pick,32.6
+comets,first pick,19.7
+along,first pick,15.2
+lanes,first pick,17.1
+areas,first pick,4.3
+start video,first video,"1,668"
+shots,image,110
+shots,png,43.3
+shots,video,362
+shots,held,78.6
+recovery,recover,82.3

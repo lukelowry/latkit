@@ -95,9 +95,9 @@ opt-level = 2
 panic = "abort"
 strip = true
 
-# Keep the browser core optimized for rendering and ingestion.
+# Keep the browser module compact. The worker builds the core for speed below.
 [profile.wasm.package.latkit]
-opt-level = "s"
+opt-level = "z"
 
 # The browser and worker entry points marshal data between JavaScript and the shared core.
 [profile.wasm.package.latkit-js]

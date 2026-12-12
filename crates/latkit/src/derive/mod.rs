@@ -395,13 +395,14 @@ impl Derivations {
     /// Takes over `old`'s derivations that depend only on the data and the scene, as when the view
     /// moves to a new device: the places, lanes, and stars layouts gave, the shapes, and the text
     /// matches. Rows keep their laid-out places, and an arrangement or job in progress
-    /// lands here. Tiles and paged tables belong to the old device, so they start again.
+    /// lands here. Completed row orders survive, while device-backed tiles load again.
     pub(crate) fn carry(&mut self, old: &mut Derivations) {
         std::mem::swap(&mut self.lanes, &mut old.lanes);
         std::mem::swap(&mut self.places, &mut old.places);
         std::mem::swap(&mut self.stars, &mut old.stars);
         std::mem::swap(&mut self.shapes, &mut old.shapes);
         std::mem::swap(&mut self.matches, &mut old.matches);
+        self.tiled.carry_completed(&mut old.tiled);
     }
 
     /// Updates every derivation to `input`, spending what remains of `jobs`' frame budget after

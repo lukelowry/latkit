@@ -230,7 +230,9 @@ fn a_view_of_an_earlier_version_keeps_drawing_it() {
     let data = points();
     let earlier = data.snapshot();
     let mut live = shown(&gpu, scene([gray()]), [&data]);
+    let initial = gpu.work();
     let mut kept = shown(&gpu, scene([gray()]), [&earlier]);
+    assert_eq!((gpu.work() - initial).evaluated, 0, "both views share the evaluated rows");
     // The earlier version's view pins the page, so the written page uploads whole beside it.
     let before = gpu.work();
     write(&data, 1.0);

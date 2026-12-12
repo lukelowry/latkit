@@ -5,11 +5,9 @@
  *   cargo xtask bench [--quick] [--only a,b] [--repeats n] [--update] [--software]
  *                     [--firefox | --webkit]
  *
- * A scenario lists few sizes, and each is visited once. Work counts repeat exactly, so one visit
- * judges them. Times do not: a machine stall slows one visit, while a regression slows every one.
- * So a size whose times read slower than this GPU's baseline or its order allows is visited again,
- * up to `--repeats` visits (3 by default), and its fastest visit counts. A machine can stay slow
- * for seconds, so those visits come after the rest of the sweep, not at once.
+ * A sweep revisits a size only after a slow phase or a spike in bytes retired by the GPU.
+ * The fastest times and least work across up to `--repeats` visits (3 by default) count.
+ * Repeats follow the rest of the sweep, giving a stalled machine time to recover.
  *
  * `--quick` visits each scenario once at its smallest size. It checks every phase and the work
  * baseline in half a minute on a GPU. Growth and times are judged only in a sweep. `--update`
@@ -261,7 +259,7 @@ try {
         }
       }
     }
-    // A run that records baselines makes every visit. Any other visits again only what read slow.
+    // Recording baselines visits every size. Otherwise revisit only flagged sizes.
     const slow = flags.update || !runs.length ? [] : judge(runs, list, base(runs[0]!.machine)).slow;
     const again = (scenario: Listed, size: number) =>
       flags.update || slow.some(([name, n]) => name === scenario.name && n === size);
