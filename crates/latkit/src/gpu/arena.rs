@@ -48,7 +48,7 @@ use std::task::{Context, Poll, Waker};
 
 use rustc_hash::{FxBuildHasher, FxHasher};
 
-use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Value, Values};
+use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Values};
 use crate::expr::compile::Words;
 use crate::gpu::work::{Count, Counters, Queue};
 use crate::shader::{MISSING, NONE, POINT_BITS};
@@ -341,44 +341,64 @@ pub(crate) struct PathPage {
 /// row larger than a piece starts one and fills as many as it needs. A missing point separates a
 /// row's parts, or its polygons' rings.
 pub(crate) fn path_pieces(values: &Values) -> PathPage {
+    let geometry = values.geometry();
+    // A row's parts, read where its geometry stores them. A missing row has none.
+    let parts = |row: usize| geometry.filter(|_| values.is_valid(row)).into_iter().flat_map(move |g| g.row_parts(row));
+    // Where each row starts and the points each piece holds, so that each piece is made once at
+    // its size.
     let mut rows = Vec::with_capacity(2 * values.len());
-    let mut pieces: Vec<Vec<u32>> = Vec::new();
-    let bits = |p: &[f64; 2]| p.map(|v| (v as f32).to_bits());
+    let mut sizes: Vec<usize> = Vec::new();
     for row in 0..values.len() {
-        let parts: Vec<Vec<[f64; 2]>> = match values.get(row) {
-            Some(Value::Point(p)) => vec![vec![p]],
-            Some(Value::Path(path)) => vec![path],
-            Some(Value::Parts(parts)) => parts,
-            Some(Value::Polygons(polygons)) => polygons.into_iter().flatten().collect(),
-            _ => Vec::new(),
-        };
-        let count = parts.iter().map(Vec::len).sum::<usize>() + parts.len().saturating_sub(1);
-        let begins = pieces.last().is_none_or(|piece| {
-            let held = piece.len() / 2;
+        let (points, breaks) = parts(row).fold((0, 0_usize), |(points, parts), part| (points + part.len(), parts + 1));
+        let count = points + breaks.saturating_sub(1);
+        let begins = sizes.last().is_none_or(|&held| {
             held == PIECE_POINTS || (held > 0 && (row % GROUP_ROWS == 0 || count > PIECE_POINTS - held))
         });
         if begins {
-            pieces.push(Vec::new());
+            sizes.push(0);
         }
-        let slot = pieces.len() - 1;
-        rows.extend([(slot as u32) << POINT_BITS | (pieces[slot].len() / 2) as u32, count as u32]);
-        let mut push = |point: [u32; 2]| {
-            if pieces.last().is_some_and(|piece| piece.len() == 2 * PIECE_POINTS) {
-                pieces.push(Vec::new());
+        rows.extend([((sizes.len() - 1) as u32) << POINT_BITS | sizes[sizes.len() - 1] as u32, count as u32]);
+        let mut left = count;
+        while left > 0 {
+            if sizes[sizes.len() - 1] == PIECE_POINTS {
+                sizes.push(0);
             }
-            pieces.last_mut().expect("a piece").extend(point);
-        };
-        for (k, part) in parts.iter().enumerate() {
-            if k > 0 {
-                push([MISSING, MISSING]);
-            }
-            for p in part {
-                push(bits(p));
-            }
+            let held = sizes.last_mut().expect("a piece");
+            let fits = left.min(PIECE_POINTS - *held);
+            *held += fits;
+            left -= fits;
         }
     }
-    if pieces.last().is_some_and(Vec::is_empty) {
-        pieces.pop();
+    if sizes.last() == Some(&0) {
+        sizes.pop();
+    }
+    let mut pieces: Vec<Vec<u32>> = sizes.iter().map(|&points| vec![0; 2 * points]).collect();
+    // The points go in order, each piece filled before the next, so every row lands where its
+    // entry says. `at` counts the words written to piece `slot`.
+    let (mut slot, mut at) = (0, 0);
+    for row in 0..values.len() {
+        for (k, mut part) in parts(row).enumerate() {
+            if k > 0 {
+                while at == pieces[slot].len() {
+                    (slot, at) = (slot + 1, 0);
+                }
+                pieces[slot][at..at + 2].fill(MISSING);
+                at += 2;
+            }
+            while !part.is_empty() {
+                while at == pieces[slot].len() {
+                    (slot, at) = (slot + 1, 0);
+                }
+                let piece = &mut pieces[slot][at..];
+                let (fits, rest) = part.split_at(part.len().min(piece.len() / 2));
+                for (i, point) in fits.iter().enumerate() {
+                    piece[2 * i] = (point[0] as f32).to_bits();
+                    piece[2 * i + 1] = (point[1] as f32).to_bits();
+                }
+                at += 2 * fits.len();
+                part = rest;
+            }
+        }
     }
     PathPage { rows, pieces }
 }

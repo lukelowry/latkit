@@ -1026,8 +1026,10 @@ impl View {
         let before = crate::gpu::gl::PlacementCache::begin(encoder);
         let resources = self.resources.as_mut().expect("created before passes");
         let groups = resources.groups(&gpu.0, inner);
-        let Inner { screen, pipelines, arena, listing, .. } = inner;
+        let Inner { screen, pipelines, arena, scratch, .. } = inner;
         let mut raster = crate::gpu::raster::Raster { device, queue: &gpu.0.queue, pipelines, encoder };
+        // Projected points, a page of them at a time.
+        let mut projected = scratch.take(device, u64::from(page_bytes / 4).max(512));
         let paint = [wgsl::PLACE_ROWS, wgsl::PLACE_LIT].into_iter().zip(&placed).flat_map(|(mode, list)| {
             list.iter().enumerate().filter_map(move |(i, p)| {
                 p.map(|(first, count, variant)| Placement { mark: i, range: [0, count, first], mode, variant })
@@ -1047,8 +1049,9 @@ impl View {
                 projection: Projection::of(&self.scene.space),
                 measured: self.marks[i].measures_paths(),
             };
-            screen.place(&mut raster, &input, variant, range, mode, (listing.scratch(), page_bytes));
+            screen.place(&mut raster, &input, variant, range, mode, (&mut projected, page_bytes));
         }
+        scratch.give(projected);
         #[cfg(target_arch = "wasm32")]
         screen.cache.end(encoder, before, key);
         let firsts = placed.map(|list| list.iter().map(|p| p.map(|(first, ..)| first)).collect::<Vec<_>>());
@@ -1129,7 +1132,7 @@ impl View {
             resources.lists().write(&gpu.0.queue, list.header, &list.header_words());
         }
         let groups = resources.groups(&gpu.0, inner);
-        let Inner { screen, pipelines, arena, listing, .. } = &mut *inner;
+        let Inner { screen, pipelines, arena, listing, scratch, .. } = &mut *inner;
         let mut raster = crate::gpu::raster::Raster { device, queue: &gpu.0.queue, pipelines, encoder };
         for &(i, first, _) in &due {
             let shown = &self.marks[i];
@@ -1146,7 +1149,7 @@ impl View {
                 measured: shown.measures_paths(),
             };
             let regions = [list.counts, list.entries];
-            listing.comet_slots(&mut raster, &input, screen, first, [list.items, list.kept], regions);
+            listing.comet_slots(&mut raster, scratch, &input, (screen, first), [list.items, list.kept], regions);
         }
         let read: Vec<usize> = due.iter().filter(|&&(.., read)| read).map(|&(i, ..)| i).collect();
         self.comet_slots_found(encoder, inner, &read);
@@ -1334,7 +1337,7 @@ impl View {
         inner.probing.begin(&mut raster, self.marks.len() as u32);
         for (i, _) in self.marks.iter().enumerate().filter(|(_, m)| m.probed()) {
             let (reach, count) = reached[i];
-            inner.probing.nearest(&mut raster, &input(i), count, i as u32, reach);
+            inner.probing.nearest(&mut raster, &mut inner.scratch, &input(i), count, i as u32, reach);
         }
         if let Some(i) = self.marks.iter().position(super::marks::Shown::drawable) {
             inner.probing.finish(&mut raster, &input(i), self.marks.len() as u32);
@@ -1388,9 +1391,11 @@ impl View {
             };
             let instances = shown.counted_instances(shown.live_instances());
             match kind {
-                super::query::Kind::Hits => inner.probing.hits(&mut raster, &input, reached, room, at, reach),
+                super::query::Kind::Hits => {
+                    inner.probing.hits(&mut raster, &mut inner.scratch, &input, [reached, room, at], reach);
+                }
                 super::query::Kind::Boxed => {
-                    inner.probing.boxed(&mut raster, &input, instances, shown.live(), at);
+                    inner.probing.boxed(&mut raster, &mut inner.scratch, &input, instances, shown.live(), at);
                 }
                 super::query::Kind::Locate => inner.probing.locate(&mut raster, &input),
             }

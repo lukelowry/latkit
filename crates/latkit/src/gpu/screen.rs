@@ -5,6 +5,7 @@ use super::listing::Inputs;
 use super::pipelines::Variant;
 use super::raster::{Draw, Raster, Shared};
 use super::retired::Retired;
+use super::scratch::IDLE;
 use super::words::Words;
 use crate::shader::{self as shaders, WORD_HEIGHT, WORD_WIDTH, WordStep};
 
@@ -41,6 +42,10 @@ pub(crate) struct Screen {
     size: [u32; 2],
     /// Incremented whenever the texture is replaced, so the pass groups binding it are rebuilt.
     pub(crate) generation: u64,
+    /// The most records a fit asked for this frame, and how many frames in a row that asked for
+    /// any asked for at most a quarter of the texture's capacity.
+    peak: u32,
+    spare: u32,
     retired: Retired,
     #[cfg(target_arch = "wasm32")]
     pub(crate) cache: super::gl::PlacementCache,
@@ -55,24 +60,39 @@ impl Screen {
             texture,
             size,
             generation: 0,
+            peak: 0,
+            spare: 0,
             #[cfg(target_arch = "wasm32")]
             cache: super::gl::PlacementCache::default(),
             retired: retired.clone(),
         }
     }
 
-    /// Reserves four texels per paint record, two per query span and one per trace sample.
+    /// Reserves four texels per paint record, two per query span and one per trace sample. A
+    /// texture whose frames used at most a quarter of it for [`IDLE`] frames in a row is made
+    /// again at what this frame asks.
     pub(crate) fn fit(&mut self, device: &wgpu::Device, records: u32, spans: u32) {
         let records = records + (spans * 2).div_ceil(4);
-        if records <= self.capacity() {
+        self.peak = self.peak.max(records);
+        if records <= self.capacity() && self.spare <= IDLE {
             return;
         }
-        let (texture, size) = make(device, &self.retired, records);
+        let (texture, size) = make(device, &self.retired, self.peak);
         self.view = view(&texture);
         self.layers = layers(&texture);
         self.size = size;
         self.retired.retire(std::mem::replace(&mut self.texture, texture));
         self.generation += 1;
+        self.spare = 0;
+    }
+
+    /// Begins a frame, counting the last one if it recorded anything: a view that draws nothing
+    /// for a while keeps the records its next frame reads.
+    pub(crate) fn begin_frame(&mut self) {
+        if self.peak > 0 {
+            self.spare = if u64::from(self.peak) * 4 <= u64::from(self.capacity()) { self.spare + 1 } else { 0 };
+        }
+        self.peak = 0;
     }
 
     fn capacity(&self) -> u32 {

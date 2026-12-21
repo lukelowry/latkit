@@ -345,7 +345,7 @@ impl Shaped {
     /// shapes: they draw nothing until their geometry changes.
     fn settle(&mut self, depth: u8) -> bool {
         let Some((_, asked, answer)) = self.working.landed() else { return false };
-        let shapes = answer.ok().and_then(|bytes| shapes_answer(&bytes)).filter(|shapes| shapes.len() == asked.len());
+        let shapes = answer.ok().and_then(shapes_answer).filter(|shapes| shapes.len() == asked.len());
         let shapes = shapes.unwrap_or_else(|| asked.iter().map(|part| part.empty(depth)).collect());
         self.landed.land(asked, shapes);
         self.landings += 1;

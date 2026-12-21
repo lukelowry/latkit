@@ -62,7 +62,7 @@ pub(crate) use column::Writes;
 #[cfg(feature = "gpu")]
 pub(crate) use {
     buffer::Buffer,
-    bytes::{read_values, values_bytes},
+    bytes::{read_values, values_bytes, write_values},
     column::{Column, PAGE_ROWS, Page, Runs},
     frames::{FieldIndex, FrameSchema, Levels, Listed, Manifest},
     geometry::GeometryBuilder,

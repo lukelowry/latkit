@@ -58,7 +58,7 @@ fn pump(run: &js_sys::Function, workers: usize) {
                 Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise)
                     .await
                     .map_err(|error| failure(&error, "a job failed"))
-                    .and_then(|bytes| Job::answered(js_sys::Uint8Array::new(&bytes).to_vec())),
+                    .and_then(|bytes| Job::answered(crate::web::bytes(bytes))),
                 Err(error) => Err(failure(&error, "a job failed")),
             };
             resolver.resolve(answer);
@@ -124,8 +124,7 @@ fn units(answer: JsValue) -> crate::Result<Vec<Unit>> {
             let unit: js_sys::Array =
                 unit.dyn_into().map_err(|_| Error::Io("an encoder unit is not an array [time, key, bytes]".into()))?;
             let time = unit.get(0).as_f64().ok_or_else(|| Error::Io("an encoder unit has no numeric time".into()))?;
-            let bytes = js_sys::Uint8Array::new(&unit.get(2));
-            Ok(Unit { time: time as u64, key: unit.get(1).is_truthy(), annex_b: bytes.to_vec() })
+            Ok(Unit { time: time as u64, key: unit.get(1).is_truthy(), annex_b: crate::web::bytes(unit.get(2)) })
         })
         .collect()
 }
@@ -402,7 +401,7 @@ async fn file(blob: Result<js_sys::Promise, JsValue>, kind: &str, format: ImageF
         return Err(Error::Unsupported(format!("this browser cannot encode {format} pictures").into()));
     }
     let bytes = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await.map_err(failed)?;
-    Ok(js_sys::Uint8Array::new(&bytes).to_vec())
+    Ok(crate::web::bytes(bytes))
 }
 
 impl Host for Browser {

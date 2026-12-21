@@ -659,7 +659,8 @@ pub(super) mod tests {
         let (device, queue) = (&fixture.device, &fixture.queue);
         let mut input = Words::new(device, queue.retired(), "radix input test");
         let mut output = Words::new(device, queue.retired(), "radix output test");
-        let mut order = crate::gpu::order::Order::new(device, queue.retired());
+        let mut order = crate::gpu::order::Order::default();
+        let mut scratch = crate::gpu::scratch::Scratch::new(queue.retired());
         let sizes = [1_u32, 15, 16, 17, 63, 64, 65, 1_003, 65_539, 600_003];
         // Whole keys, and keys sorted by their low 20 bits only, which then tie more often.
         for (n, bits) in sizes.into_iter().map(|n| (n, 32)).chain([(17, 20), (65_539, 20)]) {
@@ -686,13 +687,14 @@ pub(super) mod tests {
             let sides = (At::new(&input, 4), At::new(&output, 4));
             if (n, bits) == (65_539, 20) {
                 // A pass at a time, a submission each, as a sort spread over frames runs.
-                let mut sorting = order.begin(&mut raster, n, n, bits);
+                let mut sorting = order.begin(&mut raster, &mut scratch, (n, n), bits);
                 while !order.advance(&mut raster, sides, &mut sorting, 1) {
                     let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
                     queue.submit([std::mem::replace(&mut *raster.encoder, next).finish()]);
                 }
+                sorting.end(&mut scratch);
             } else {
-                order.record(&mut raster, sides, n, n, bits);
+                order.record(&mut raster, &mut scratch, sides, (n, n), bits);
             }
             let read =
                 Readback::words(&fixture.readbacks, device, &mut encoder, &output, 0, room, std::task::Waker::noop());

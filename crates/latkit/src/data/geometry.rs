@@ -16,6 +16,9 @@ pub(crate) struct Geometry {
     coords: Buffer<[f64; 2]>,
 }
 
+/// A level's offsets over some rows, with the number to subtract from each so that they start at 0.
+pub(crate) type Rebased<'g> = (&'g [u32], u32);
+
 /// The deepest geometry: polygons of rings of coordinates.
 pub(crate) const MAX_DEPTH: u8 = 3;
 
@@ -91,6 +94,23 @@ impl Geometry {
         &self.coords[span]
     }
 
+    /// The coordinates of each of row `row`'s parts, or of each ring of its polygons, read where
+    /// the geometry stores them. A point is its own one part, and so is a path.
+    pub(crate) fn row_parts(&self, row: usize) -> impl Iterator<Item = &[[f64; 2]]> {
+        let (last, above) = match self.levels.split_last() {
+            Some((last, above)) => (Some(last), above),
+            None => (None, &[][..]),
+        };
+        let mut span = row..row + 1;
+        for offsets in above {
+            span = offsets[span.start] as usize..offsets[span.end] as usize;
+        }
+        span.map(move |item| match last {
+            Some(offsets) => &self.coords[offsets[item] as usize..offsets[item + 1] as usize],
+            None => &self.coords[item..=item],
+        })
+    }
+
     /// A hash of row `row`: its coordinates and how they split into parts.
     pub(crate) fn row_hash(&self, row: usize) -> u64 {
         use std::hash::Hasher;
@@ -139,15 +159,25 @@ impl Geometry {
         }
     }
 
-    /// Each level's offsets rebased to start at 0, and the coordinates the rows cover, for encoding
-    /// a slice.
-    pub(crate) fn compact(&self) -> (Vec<Vec<u32>>, Vec<[f64; 2]>) {
-        let mut builder = GeometryBuilder::new(self.depth);
-        for row in 0..self.len() {
-            builder.push_from(self, row);
+    /// What the rows cover, for encoding, read where the geometry stores it: each level's offsets
+    /// and the coordinates.
+    pub(crate) fn compact(&self) -> (Vec<Rebased<'_>>, &[[f64; 2]]) {
+        let mut levels = Vec::with_capacity(self.levels.len());
+        let mut covered = None;
+        for level in &self.levels {
+            let offsets: &[u32] = match covered {
+                Some((first, last)) => &level[first..=last],
+                None => level,
+            };
+            let (first, last) = (offsets[0], offsets[offsets.len() - 1]);
+            levels.push((offsets, first));
+            covered = Some((first as usize, last as usize));
         }
-        let Geometry { levels, coords, .. } = builder.finish();
-        (levels.iter().map(|l| l.to_vec()).collect(), coords.to_vec())
+        let coords = match covered {
+            Some((first, last)) => &self.coords[first..last],
+            None => &self.coords[..],
+        };
+        (levels, coords)
     }
 
     pub(crate) fn from_parts(depth: u8, levels: Vec<Vec<u32>>, coords: Vec<[f64; 2]>) -> Option<Geometry> {
@@ -307,6 +337,9 @@ mod tests {
         assert_eq!(tail.len(), 2);
         assert_eq!(tail.get(0), Value::Polygons(Vec::new()));
         assert_eq!(tail.get(1), geometry.get(2));
+        // A row's parts are the rings of its polygons, read in place, in a slice as in the whole.
+        let rings = |g: &Geometry, row| g.row_parts(row).map(<[_]>::len).collect::<Vec<_>>();
+        assert_eq!((rings(&geometry, 0), rings(&tail, 0), rings(&tail, 1)), (vec![4, 4, 4], vec![], vec![4]));
     }
 
     #[test]
@@ -333,7 +366,9 @@ mod tests {
     fn compact_parts_validate() {
         let geometry = polygons().slice(1..3);
         let (levels, coords) = geometry.compact();
-        let rebuilt = Geometry::from_parts(3, levels, coords).expect("valid");
-        assert_eq!(rebuilt.get(1), geometry.get(1));
+        assert_eq!(coords.len(), 4, "only the coordinates its rows cover");
+        let levels = levels.into_iter().map(|(offsets, first)| offsets.iter().map(|o| o - first).collect()).collect();
+        let rebuilt = Geometry::from_parts(3, levels, coords.to_vec()).expect("valid");
+        assert_eq!((rebuilt.get(0), rebuilt.get(1)), (geometry.get(0), geometry.get(1)));
     }
 }

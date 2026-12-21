@@ -2,7 +2,10 @@
 //! samples come first, built from the first keyframe's SPS and PPS. Then each run of frames from
 //! one keyframe up to the next becomes a fragment: a `moof` with its samples' durations, sizes, and
 //! flags, and an `mdat` holding them. Only the current run is kept in memory, so a video of any
-//! length streams out using memory for one fragment.
+//! length streams out using memory for one fragment. The file ends with a fragment that holds no
+//! samples, at the time the video ends, and an `mfra`: where each fragment starts and its time. A
+//! player seeks by the `mfra` without reading every fragment first, and Windows takes the video's
+//! length from the time of the last fragment in it.
 //!
 //! A frame lasts until the next one shows, so frames skipped because nothing moved take no space
 //! (variable frame rate). Each fragment's decode time is its first frame's own time, so durations
@@ -43,6 +46,10 @@ pub(crate) struct Muxer {
     data: Vec<u8>,
     /// The time of the last frame taken.
     last: Option<u64>,
+    /// Bytes written so far.
+    written: u64,
+    /// Each fragment written: its time, and where its `moof` starts.
+    fragments: Vec<(u64, u64)>,
 }
 
 /// A frame of the current fragment.
@@ -57,7 +64,17 @@ impl Muxer {
     /// A muxer for one H.264 track of `size` pixels, with frame times in ticks of `timescale` per
     /// second.
     pub(crate) fn new(size: [u32; 2], timescale: u32) -> Muxer {
-        Muxer { size, timescale, headed: false, sequence: 0, run: Vec::new(), data: Vec::new(), last: None }
+        Muxer {
+            size,
+            timescale,
+            headed: false,
+            sequence: 0,
+            run: Vec::new(),
+            data: Vec::new(),
+            last: None,
+            written: 0,
+            fragments: Vec::new(),
+        }
     }
 
     /// Write the header on the first keyframe and close each fragment at the next keyframe.
@@ -77,6 +94,7 @@ impl Muxer {
             let mut header = Vec::with_capacity(768);
             self.header(sps, pps, &mut header);
             out.write_all(&header).map_err(|e| written(&e))?;
+            self.written += header.len() as u64;
             self.headed = true;
         }
         let mut payload = nals(&unit.annex_b).filter(|nal| nal[0] & 0x1f != AUD).peekable();
@@ -97,12 +115,34 @@ impl Muxer {
         Ok(())
     }
 
-    /// Extend the last frame to `end`, with a minimum duration of one tick.
+    /// Extend the last frame to `end`, with a minimum duration of one tick, then end the file: a
+    /// fragment with no samples at that time, and the index of every fragment.
     pub(crate) fn finish(&mut self, end: u64, out: &mut impl Write) -> Result<()> {
-        if let Some(last) = self.run.last() {
-            self.fragment(end.max(last.time + 1), out)?;
-        }
-        Ok(())
+        let Some(last) = self.run.last() else { return Ok(()) };
+        let end = end.max(last.time + 1);
+        self.fragment(end, out)?;
+        self.fragment(end, out)?;
+        let fragments = std::mem::take(&mut self.fragments);
+        let mut index = Vec::with_capacity(48 + 19 * fragments.len());
+        boxed(&mut index, *b"mfra", |o| {
+            full(o, *b"tfra", 1, 0, |o| {
+                o.extend(TRACK.to_be_bytes());
+                // One byte each for the numbers of an entry's track fragment, run, and sample.
+                o.extend(0_u32.to_be_bytes());
+                o.extend((fragments.len() as u32).to_be_bytes());
+                for (time, offset) in &fragments {
+                    o.extend(time.to_be_bytes());
+                    o.extend(offset.to_be_bytes());
+                    o.extend([1, 1, 1]);
+                }
+            });
+            // The index's own size comes last in the file, where a player finds it.
+            full(o, *b"mfro", 0, 0, |o| o.extend([0; 4]));
+        });
+        let size = index.len();
+        index[size - 4..].copy_from_slice(&(size as u32).to_be_bytes());
+        self.written += size as u64;
+        out.write_all(&index).map_err(|e| written(&e))
     }
 
     /// Writes `ftyp` and the `moov` describing the track, built from the first keyframe's `sps` and
@@ -221,20 +261,24 @@ impl Muxer {
     }
 
     /// Writes a fragment of the current run, the last frame lasting until `end`, and clears the
-    /// run.
+    /// run. With no frames in the run, the fragment holds no samples and its time is `end`.
     fn fragment(&mut self, end: u64, out: &mut impl Write) -> Result<()> {
         self.sequence += 1;
+        let time = self.run.first().map_or(end, |first| first.time);
         // Only the box headers and sample table need staging. Stream the payload in place.
         let mut header = Vec::with_capacity(96 + 12 * self.run.len());
-        let mut offset = 0;
+        let mut offset = None;
         boxed(&mut header, *b"moof", |o| {
             full(o, *b"mfhd", 0, 0, |o| o.extend(self.sequence.to_be_bytes()));
             boxed(o, *b"traf", |o| {
                 full(o, *b"tfhd", 0, 0x02_0000, |o| o.extend(TRACK.to_be_bytes()));
-                full(o, *b"tfdt", 1, 0, |o| o.extend(self.run[0].time.to_be_bytes()));
+                full(o, *b"tfdt", 1, 0, |o| o.extend(time.to_be_bytes()));
+                if self.run.is_empty() {
+                    return;
+                }
                 full(o, *b"trun", 0, 0x0701, |o| {
                     o.extend((self.run.len() as u32).to_be_bytes());
-                    offset = o.len();
+                    offset = Some(o.len());
                     o.extend([0; 4]);
                     let nexts = self.run.iter().skip(1).map(|sample| sample.time).chain([end]);
                     for (i, (sample, next)) in self.run.iter().zip(nexts).enumerate() {
@@ -246,11 +290,15 @@ impl Muxer {
                 });
             });
         });
-        let data_offset = (header.len() + 8) as u32;
-        header[offset..offset + 4].copy_from_slice(&data_offset.to_be_bytes());
-        header.extend(((8 + self.data.len()) as u32).to_be_bytes());
-        header.extend(*b"mdat");
+        if let Some(offset) = offset {
+            let data_offset = (header.len() + 8) as u32;
+            header[offset..offset + 4].copy_from_slice(&data_offset.to_be_bytes());
+            header.extend(((8 + self.data.len()) as u32).to_be_bytes());
+            header.extend(*b"mdat");
+        }
         out.write_all(&header).and_then(|()| out.write_all(&self.data)).map_err(|e| written(&e))?;
+        self.fragments.push((time, self.written));
+        self.written += (header.len() + self.data.len()) as u64;
         self.run.clear();
         self.data.clear();
         Ok(())
@@ -379,10 +427,10 @@ mod tests {
         let mut out = Vec::new();
         for pair in all.windows(2) {
             let [(kind, moof), (next, mdat)] = pair else { unreachable!() };
-            if kind != b"moof" {
+            // The fragment that ends the file holds no samples and no data.
+            if kind != b"moof" || next != b"mdat" {
                 continue;
             }
-            assert_eq!(next, b"mdat");
             let traf = child(moof, 0, *b"traf");
             let tfhd = child(traf, 0, *b"tfhd");
             assert_eq!((u32_at(tfhd, 0), u32_at(tfhd, 4)), (0x02_0000, TRACK));
@@ -431,7 +479,23 @@ mod tests {
         mp4.push(&delta(12_000), &mut file).unwrap();
         mp4.finish(15_000, &mut file).unwrap();
         mp4.finish(18_000, &mut file).unwrap();
-        assert_eq!(kinds(&file), ["ftyp", "moov", "moof", "mdat", "moof", "mdat"]);
+        assert_eq!(kinds(&file), ["ftyp", "moov", "moof", "mdat", "moof", "mdat", "moof", "mfra"]);
+        // The file ends with a fragment of no samples at the time the video ends, then the index:
+        // each fragment's time and where its `moof` starts, and last the index's own size.
+        let (end, mfra) = (boxes(&file)[6].1, boxes(&file)[7].1);
+        assert_eq!(kinds(child(end, 0, *b"traf")), ["tfhd", "tfdt"]);
+        assert_eq!(kinds(mfra), ["tfra", "mfro"]);
+        assert_eq!(u32_at(&file, file.len() - 4) as usize, mfra.len() + 8);
+        let tfra = child(mfra, 0, *b"tfra");
+        assert_eq!((tfra[0], u32_at(tfra, 4), u32_at(tfra, 12)), (1, TRACK, 3));
+        for (entry, time) in tfra[16..].chunks(19).zip([0_u64, 9000, 15_000]) {
+            assert_eq!(u64::from_be_bytes(entry[..8].try_into().unwrap()), time);
+            let at = u64::from_be_bytes(entry[8..16].try_into().unwrap()) as usize;
+            assert_eq!(&file[at + 4..at + 8], b"moof");
+            let moof = &file[at + 8..at + u32_at(&file, at) as usize];
+            let tfdt = child(child(moof, 0, *b"traf"), 0, *b"tfdt");
+            assert_eq!(u64::from_be_bytes(tfdt[4..12].try_into().unwrap()), time);
+        }
 
         let ftyp = boxes(&file)[0].1;
         assert_eq!(ftyp, b"isom\0\0\x02\0isomiso6avc1mp41");

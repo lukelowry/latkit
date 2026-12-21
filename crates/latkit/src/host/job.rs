@@ -19,6 +19,7 @@ use std::{ops::Range, sync::Arc};
 
 use crate::data::{
     Buffer, GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
+    write_values,
 };
 use crate::derive::pyramid::{Places, Placing};
 use crate::expr::Expr;
@@ -453,7 +454,7 @@ impl Job {
     /// A job computing `shaping` for every row of each geometry column in `parts`. Its result holds
     /// each part's shapes, read by [`shapes_answer`].
     pub(crate) fn shapes(shaping: Shaping, parts: &[Values]) -> Job {
-        // As `write_columns` writes them, each column's bytes joined without a copy.
+        // A count, then each column as `write_column` writes it, its bytes joined without a copy.
         let mut job = Writing::new(Kind::Shapes, 8 + 4 * parts.len());
         job.out.u32(shaping.code());
         job.out.len(parts.len());
@@ -707,15 +708,36 @@ pub(crate) fn tile_answer(bytes: &[u8]) -> Option<Vec<(Patch, usize)>> {
 }
 
 /// Reads a shapes job's result: a column per part in the job. `None` if `bytes` are malformed.
-pub(crate) fn shapes_answer(bytes: &[u8]) -> Option<Vec<Values>> {
-    read_columns(&mut In::new(bytes))
+/// It reads the last column first and frees each column's bytes once read, so the result and
+/// the columns read from it are never both held whole.
+pub(crate) fn shapes_answer(mut bytes: Vec<u8>) -> Option<Vec<Values>> {
+    let mut input = In::new(&bytes);
+    let mut spans = Vec::new();
+    for _ in 0..input.u32()? {
+        let len = input.u32()? as usize;
+        let start = bytes.len() - input.rest().len();
+        input.bytes(len)?;
+        spans.push(start..start + len);
+    }
+    let mut columns = Vec::with_capacity(spans.len());
+    for span in spans.into_iter().rev() {
+        columns.push(read_values(&bytes[span.clone()]).ok()?);
+        bytes.truncate(span.start);
+        bytes.shrink_to_fit();
+    }
+    columns.reverse();
+    Some(columns)
 }
 
+/// Shapes a part at a time into the result, so the job holds one part's shapes beside it.
 fn run_shapes(input: &mut In<'_>) -> Option<Vec<u8>> {
     let shaping = Shaping::from_code(input.u32()?)?;
     let parts = read_columns(input)?;
     let mut out = Out::default();
-    write_columns(&mut out, &parts.iter().map(|part| shaping.shapes_of(part)).collect::<Vec<_>>());
+    out.len(parts.len());
+    for part in parts {
+        write_column(&mut out, &shaping.shapes_of(&part));
+    }
     Some(out.0)
 }
 
@@ -816,17 +838,16 @@ fn run_lanes(input: &mut In<'_>) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
-/// Writes columns, each as its byte length followed by its values' bytes.
-fn write_columns(out: &mut Out, columns: &[Values]) {
-    out.len(columns.len());
-    for values in columns {
-        let bytes = values_bytes(values);
-        out.len(bytes.len());
-        out.bytes(&bytes);
-    }
+/// Writes a column: its byte length, then its values' bytes, written where they go.
+fn write_column(out: &mut Out, values: &Values) {
+    let at = out.0.len();
+    out.len(0);
+    write_values(out, values);
+    let len = u32::try_from(out.0.len() - at - 4).expect("counts fit in u32");
+    out.0[at..at + 4].copy_from_slice(&len.to_le_bytes());
 }
 
-/// Reads columns written by [`write_columns`].
+/// Reads a count, then that many columns written by [`write_column`].
 fn read_columns(input: &mut In<'_>) -> Option<Vec<Values>> {
     let count = input.u32()?;
     (0..count)

@@ -332,7 +332,7 @@ impl PageFetch {
         });
         let promise = fetch.call2(&JsValue::NULL, &url.into(), &range).map_err(|error| failed(&error))?;
         let bytes = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&promise)).await;
-        bytes.map(|b| js_sys::Uint8Array::new(&b).to_vec()).map_err(|error| failed(&error))
+        bytes.map(latkit::web::bytes).map_err(|error| failed(&error))
     }
 }
 

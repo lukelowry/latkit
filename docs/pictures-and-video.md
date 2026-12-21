@@ -13,8 +13,9 @@ image.destroy();
 
 ## Video
 
-`shot.video({ fps, output })` streams fragmented H.264 MP4 to a `WritableStream`. The browser
-needs a WebCodecs H.264 encoder. Use 1 to 240 fps. Width rounds down to a multiple of four
+`shot.video({ fps, output })` streams fragmented H.264 MP4 to a `WritableStream`. The file ends
+with an index of its fragments (`mfra`), which gives players the video's length and where to seek. The browser needs a WebCodecs
+H.264 encoder. Use 1 to 240 fps. Width rounds down to a multiple of four
 and height to an even number.
 
 `record(step)` calls `step(time)` before each frame and finishes when it returns `false`.

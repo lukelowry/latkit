@@ -22,6 +22,7 @@ pub(crate) mod raster;
 pub(crate) mod readback;
 pub(crate) mod reduce;
 pub(crate) mod retired;
+pub(crate) mod scratch;
 pub(crate) mod screen;
 pub(crate) mod state;
 pub(crate) mod texts;
@@ -168,6 +169,8 @@ pub(crate) struct Inner {
     pub(crate) shared_rows: crate::view::words::SharedRows,
     pub(crate) state: state::State,
     pub(crate) listing: listing::Listing,
+    /// The word stores passes borrow and give back.
+    pub(crate) scratch: scratch::Scratch,
     pub(crate) bounds: bounds::Bounds,
     pub(crate) texts: texts::Texts,
     pub(crate) probing: probing::Probing,
@@ -216,7 +219,8 @@ pub(crate) struct Allowance {
 impl Inner {
     /// Begins view `view`'s part of a frame. If no view has drawn yet, or `view` already drew in
     /// the current frame, starts a new one: resets the allowance, frees the blocks the last frame
-    /// released, grows the pool to cover its shortfall, and trims the tiles kept to their budget. A
+    /// released and the scratch and screen records no frame has used for a while, grows the pool
+    /// to cover its shortfall, and trims the tiles kept to their budget. A
     /// budget the device could not give the pool is lowered to what it gave. Views drawn into one
     /// encoder can start a new frame before it is submitted, so retired memory is never destroyed
     /// here.
@@ -225,6 +229,8 @@ impl Inner {
             self.frame =
                 Allowance { drawn: Vec::new(), upload: self.budget.upload_per_frame, draw: self.budget.draw_per_frame };
             self.arena.begin_frame(device, queue);
+            self.scratch.begin_frame();
+            self.screen.begin_frame();
             // Everything else held on the GPU takes from the pool's room for cached pages.
             let beside = queue.retired().held().saturating_sub(self.arena.allocated());
             self.arena.leave(device, self.budget.bytes.saturating_sub(beside));
@@ -550,6 +556,7 @@ impl Gpu {
                 shared_rows: crate::view::words::SharedRows::default(),
                 state: state::State::new(&device, queue.retired()),
                 listing: listing::Listing::new(&device, queue.retired()),
+                scratch: scratch::Scratch::new(queue.retired()),
                 bounds: bounds::Bounds::new(&device, queue.retired()),
                 texts: texts::Texts::new(&device, queue.retired()),
                 probing: probing::Probing::new(&device, queue.retired()),
@@ -686,8 +693,9 @@ impl Gpu {
 
     /// Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
     /// is the page pool at the size it grew to, each view's tables and render targets, screen
-    /// records, scratch, and the text atlas. [`resident`](Gpu::resident) is the part of the pool
-    /// in use.
+    /// records, scratch, and the text atlas. Scratch and screen records that frames stop using
+    /// are freed after about 120 frames, so it falls as well as rises.
+    /// [`resident`](Gpu::resident) is the part of the pool in use.
     pub fn held(&self) -> u64 {
         self.0.queue.retired().held()
     }

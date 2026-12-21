@@ -38,7 +38,7 @@
    "load": {
     "uploaded": 200000,
     "uploads": 15,
-    "written": 4480,
+    "written": 5672,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -50,7 +50,7 @@
     "late": 0,
     "destroyed": 180368,
     "resident": 860160,
-    "heap": 3342336
+    "heap": 3145728
    }
   }
  },
@@ -93,7 +93,7 @@
    "load": {
     "uploaded": 20000,
     "uploads": 5,
-    "written": 4400,
+    "written": 4600,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -105,12 +105,12 @@
     "late": 0,
     "destroyed": 180352,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -122,12 +122,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -139,12 +139,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1168,
+    "written": 496,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -156,12 +156,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2640,
+    "written": 1976,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -173,12 +173,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 47360,
+    "written": 20488,
     "evaluated": 40000,
     "resolved": 0,
     "cleared": 0,
@@ -190,12 +190,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "every row": {
     "uploaded": 4000,
     "uploads": 1,
-    "written": 1184,
+    "written": 512,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -207,12 +207,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "feed": {
     "uploaded": 156000,
     "uploads": 39,
-    "written": 47344,
+    "written": 20480,
     "evaluated": 39000,
     "resolved": 0,
     "cleared": 0,
@@ -224,12 +224,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2883584
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2624,
+    "written": 1288,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -239,14 +239,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 96,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2949120
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2336,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -258,7 +258,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2949120
    },
    "hover": {
     "uploaded": 0,
@@ -275,12 +275,12 @@
     "late": 0,
     "destroyed": 32,
     "resident": 90112,
-    "heap": 2883584
+    "heap": 2949120
    },
    "select": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3152,
+    "written": 1808,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -292,7 +292,7 @@
     "late": 0,
     "destroyed": 16,
     "resident": 90112,
-    "heap": 2752512
+    "heap": 2949120
    },
    "query": {
     "uploaded": 0,
@@ -309,7 +309,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 90112,
-    "heap": 2752512
+    "heap": 2949120
    },
    "query ids": {
     "uploaded": 0,
@@ -326,12 +326,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 90112,
-    "heap": 2883584
+    "heap": 2949120
    },
    "append": {
     "uploaded": 23680,
     "uploads": 200,
-    "written": 79856,
+    "written": 54128,
     "evaluated": 40820,
     "resolved": 0,
     "cleared": 0,
@@ -343,7 +343,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 114688,
-    "heap": 2818048
+    "heap": 2949120
    }
   },
   "100000": {
@@ -384,7 +384,7 @@
    "load": {
     "uploaded": 2000000,
     "uploads": 125,
-    "written": 5728,
+    "written": 5928,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -396,12 +396,12 @@
     "late": 0,
     "destroyed": 12763296,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -413,12 +413,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45552,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -430,12 +430,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1168,
+    "written": 496,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -447,12 +447,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3312,
+    "written": 2648,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -464,12 +464,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 47664,
+    "written": 20792,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -481,12 +481,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "every row": {
     "uploaded": 400000,
     "uploads": 25,
-    "written": 1280,
+    "written": 608,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -498,12 +498,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "feed": {
     "uploaded": 15600000,
     "uploads": 975,
-    "written": 51088,
+    "written": 24224,
     "evaluated": 3900000,
     "resolved": 0,
     "cleared": 0,
@@ -515,12 +515,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2720,
+    "written": 1384,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -530,14 +530,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 1048704,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2336,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -549,7 +549,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "hover": {
     "uploaded": 0,
@@ -566,12 +566,12 @@
     "late": 0,
     "destroyed": 48,
     "resident": 8830976,
-    "heap": 7208960
+    "heap": 7274496
    },
    "select": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3152,
+    "written": 1808,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -583,7 +583,7 @@
     "late": 0,
     "destroyed": 16,
     "resident": 8830976,
-    "heap": 9043968
+    "heap": 7274496
    },
    "query": {
     "uploaded": 0,
@@ -600,7 +600,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8830976,
-    "heap": 9043968
+    "heap": 7274496
    },
    "query ids": {
     "uploaded": 0,
@@ -617,12 +617,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8830976,
-    "heap": 7208960
+    "heap": 7274496
    },
    "append": {
     "uploaded": 3200,
     "uploads": 200,
-    "written": 79360,
+    "written": 53632,
     "evaluated": 68660,
     "resolved": 0,
     "cleared": 0,
@@ -634,7 +634,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8830976,
-    "heap": 9043968
+    "heap": 7274496
    }
   },
   "1000000": {
@@ -675,7 +675,7 @@
    "load": {
     "uploaded": 1638400,
     "uploads": 100,
-    "written": 6896,
+    "written": 6704,
     "evaluated": 81920,
     "resolved": 0,
     "cleared": 0,
@@ -685,14 +685,14 @@
     "texts": 0,
     "pipelines": 19,
     "late": 0,
-    "destroyed": 4374720,
-    "resident": 5832704,
-    "heap": 49872896
+    "destroyed": 4374704,
+    "resident": 2686976,
+    "heap": 41811968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 45824,
+    "written": 19848,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -704,12 +704,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 2686976,
-    "heap": 49872896
+    "heap": 41811968
    },
    "zoom": {
     "uploaded": 3932160,
     "uploads": 240,
-    "written": 64176,
+    "written": 40480,
     "evaluated": 196608,
     "resolved": 0,
     "cleared": 0,
@@ -719,14 +719,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 25962176,
+    "destroyed": 25700032,
     "resident": 19202048,
-    "heap": 49872896
+    "heap": 41811968
    },
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1392,
+    "written": 776,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -738,12 +738,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 19202048,
-    "heap": 49872896
+    "heap": 41811968
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2688,
+    "written": 2280,
     "evaluated": 16384,
     "resolved": 0,
     "cleared": 0,
@@ -754,13 +754,13 @@
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
-    "resident": 19202048,
-    "heap": 49872896
+    "resident": 6619136,
+    "heap": 41811968
    },
    "one row": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 46720,
+    "written": 19848,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -772,12 +772,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 6619136,
-    "heap": 49872896
+    "heap": 41811968
    },
    "every row": {
     "uploaded": 65536,
     "uploads": 4,
-    "written": 1200,
+    "written": 536,
     "evaluated": 16384,
     "resolved": 0,
     "cleared": 0,
@@ -789,12 +789,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 6684672,
-    "heap": 57933824
+    "heap": 45875200
    },
    "feed": {
     "uploaded": 2555904,
     "uploads": 156,
-    "written": 47968,
+    "written": 21104,
     "evaluated": 638976,
     "resolved": 0,
     "cleared": 0,
@@ -806,12 +806,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 9240576,
-    "heap": 57933824
+    "heap": 45875200
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2720,
+    "written": 1336,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -821,14 +821,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 176,
+    "destroyed": 112,
     "resident": 9240576,
-    "heap": 57933824
+    "heap": 45875200
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2336,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -840,7 +840,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 9240576,
-    "heap": 57933824
+    "heap": 45875200
    },
    "hover": {
     "uploaded": 0,
@@ -857,12 +857,12 @@
     "late": 0,
     "destroyed": 48,
     "resident": 9306112,
-    "heap": 57868288
+    "heap": 45875200
    },
    "select": {
     "uploaded": 81920,
     "uploads": 5,
-    "written": 4320,
+    "written": 3264,
     "evaluated": 98,
     "resolved": 0,
     "cleared": 16384,
@@ -874,7 +874,7 @@
     "late": 0,
     "destroyed": 16,
     "resident": 9666560,
-    "heap": 57933824
+    "heap": 45875200
    },
    "query": {
     "uploaded": 0,
@@ -891,7 +891,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 9666560,
-    "heap": 57933824
+    "heap": 45875200
    },
    "query ids": {
     "uploaded": 0,
@@ -908,12 +908,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 9666560,
-    "heap": 57868288
+    "heap": 45875200
    },
    "append": {
     "uploaded": 3358720,
     "uploads": 205,
-    "written": 84368,
+    "written": 58016,
     "evaluated": 23957,
     "resolved": 0,
     "cleared": 16384,
@@ -925,7 +925,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 13303808,
-    "heap": 57933824
+    "heap": 45875200
    }
   }
  },
@@ -968,7 +968,7 @@
    "load": {
     "uploaded": 36352,
     "uploads": 7,
-    "written": 8288,
+    "written": 8456,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -978,14 +978,14 @@
     "texts": 0,
     "pipelines": 30,
     "late": 0,
-    "destroyed": 180512,
+    "destroyed": 180464,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3407872
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -997,12 +997,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3407872
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1014,12 +1014,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3407872
    },
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1680,
+    "written": 496,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1031,12 +1031,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3407872
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 67888,
+    "written": 20536,
     "evaluated": 40960,
     "resolved": 0,
     "cleared": 0,
@@ -1046,14 +1046,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 172032,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3407872
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 4032,
+    "written": 1672,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1063,14 +1063,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 96,
     "resident": 167936,
-    "heap": 3473408
+    "heap": 3538944
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1144,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1082,7 +1082,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3473408
+    "heap": 3538944
    },
    "hover": {
     "uploaded": 0,
@@ -1099,12 +1099,12 @@
     "late": 0,
     "destroyed": 64,
     "resident": 180224,
-    "heap": 3473408
+    "heap": 3538944
    },
    "append": {
     "uploaded": 23680,
     "uploads": 200,
-    "written": 83968,
+    "written": 37760,
     "evaluated": 41780,
     "resolved": 0,
     "cleared": 0,
@@ -1116,7 +1116,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 204800,
-    "heap": 3473408
+    "heap": 3538944
    }
   },
   "100000": {
@@ -1157,7 +1157,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 11968,
+    "written": 12520,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -1167,14 +1167,14 @@
     "texts": 0,
     "pipelines": 30,
     "late": 0,
-    "destroyed": 31637856,
+    "destroyed": 29540656,
     "resident": 16457728,
     "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1191,7 +1191,7 @@
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1208,7 +1208,7 @@
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1680,
+    "written": 496,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1225,7 +1225,7 @@
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 68144,
+    "written": 20792,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -1235,14 +1235,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 20971520,
     "resident": 16457728,
     "heap": 9043968
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3888,
+    "written": 1528,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1252,14 +1252,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 134217856,
     "resident": 16457728,
     "heap": 9043968
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1144,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1288,12 +1288,12 @@
     "late": 0,
     "destroyed": 80,
     "resident": 17661952,
-    "heap": 12189696
+    "heap": 12320768
    },
    "append": {
     "uploaded": 3200,
     "uploads": 200,
-    "written": 84480,
+    "written": 38272,
     "evaluated": 62900,
     "resolved": 0,
     "cleared": 0,
@@ -1346,7 +1346,7 @@
    "load": {
     "uploaded": 4980736,
     "uploads": 304,
-    "written": 22624,
+    "written": 18680,
     "evaluated": 286741,
     "resolved": 69632,
     "cleared": 0,
@@ -1356,14 +1356,14 @@
     "texts": 0,
     "pipelines": 30,
     "late": 0,
-    "destroyed": 42536000,
+    "destroyed": 40569872,
     "resident": 16646144,
-    "heap": 107020288
+    "heap": 99024896
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 70816,
+    "written": 23904,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1375,29 +1375,29 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16646144,
-    "heap": 107020288
+    "heap": 99024896
    },
    "zoom": {
     "uploaded": 12845056,
     "uploads": 784,
-    "written": 235520,
+    "written": 192016,
     "evaluated": 865176,
     "resolved": 380928,
     "cleared": 0,
     "packed": 3195384,
-    "readbacks": 16,
+    "readbacks": 15,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 211866144,
+    "destroyed": 197448224,
     "resident": 72482816,
-    "heap": 107020288
+    "heap": 99024896
    },
    "revisit": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 5328,
+    "written": 3072,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1409,12 +1409,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 72482816,
-    "heap": 107020288
+    "heap": 99024896
    },
    "one row": {
     "uploaded": 655360,
     "uploads": 40,
-    "written": 69344,
+    "written": 22088,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -1424,14 +1424,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 9488,
+    "destroyed": 0,
     "resident": 73138176,
-    "heap": 107020288
+    "heap": 99024896
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 4080,
+    "written": 1576,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1441,14 +1441,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 1581376,
+    "destroyed": 270592,
     "resident": 73138176,
-    "heap": 107020288
+    "heap": 99024896
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3696,
+    "written": 1480,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1460,7 +1460,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 73138176,
-    "heap": 107020288
+    "heap": 99024896
    },
    "hover": {
     "uploaded": 0,
@@ -1477,12 +1477,12 @@
     "late": 0,
     "destroyed": 16704,
     "resident": 77414400,
-    "heap": 106954752
+    "heap": 99024896
    },
    "append": {
     "uploaded": 3276800,
     "uploads": 200,
-    "written": 169040,
+    "written": 121304,
     "evaluated": 23860,
     "resolved": 0,
     "cleared": 0,
@@ -1492,9 +1492,9 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 8432,
+    "destroyed": 0,
     "resident": 80969728,
-    "heap": 129433600
+    "heap": 99024896
    }
   }
  },
@@ -1537,7 +1537,7 @@
    "load": {
     "uploaded": 240000,
     "uploads": 18,
-    "written": 394208,
+    "written": 389704,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -1549,12 +1549,12 @@
     "late": 0,
     "destroyed": 600980,
     "resident": 901120,
-    "heap": 4980736
+    "heap": 5111808
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 215552,
+    "written": 188672,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1566,12 +1566,12 @@
     "late": 0,
     "destroyed": 168208,
     "resident": 901120,
-    "heap": 4980736
+    "heap": 5111808
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 2730192,
+    "written": 2703312,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1583,7 +1583,7 @@
     "late": 0,
     "destroyed": 4770688,
     "resident": 901120,
-    "heap": 5373952
+    "heap": 5308416
    }
   },
   "1000000": {
@@ -1624,7 +1624,7 @@
    "load": {
     "uploaded": 1966080,
     "uploads": 120,
-    "written": 526576,
+    "written": 520672,
     "evaluated": 81920,
     "resolved": 0,
     "cleared": 0,
@@ -1634,14 +1634,14 @@
     "texts": 85,
     "pipelines": 29,
     "late": 0,
-    "destroyed": 10234868,
+    "destroyed": 10234852,
     "resident": 3014656,
     "heap": 79495168
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 53120,
+    "written": 26464,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1658,7 +1658,7 @@
    "zoom": {
     "uploaded": 4718592,
     "uploads": 288,
-    "written": 384784,
+    "written": 360720,
     "evaluated": 196608,
     "resolved": 0,
     "cleared": 0,
@@ -1668,7 +1668,7 @@
     "texts": 54,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 60050304,
+    "destroyed": 59788160,
     "resident": 20316160,
     "heap": 79495168
    }
@@ -1713,7 +1713,7 @@
    "load": {
     "uploaded": 1456,
     "uploads": 7,
-    "written": 5152,
+    "written": 6504,
     "evaluated": 116,
     "resolved": 100,
     "cleared": 0,
@@ -1721,7 +1721,7 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
     "destroyed": 180384,
     "resident": 7680,
@@ -1730,7 +1730,7 @@
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19840,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1747,7 +1747,7 @@
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3792,
+    "written": 1480,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1757,14 +1757,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 128,
+    "destroyed": 64,
     "resident": 7680,
     "heap": 3276800
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1136,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1817,7 +1817,7 @@
    "load": {
     "uploaded": 1200256,
     "uploads": 79,
-    "written": 6480,
+    "written": 8560,
     "evaluated": 100016,
     "resolved": 100000,
     "cleared": 0,
@@ -1825,7 +1825,7 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
     "destroyed": 4374704,
     "resident": 4417536,
@@ -1834,7 +1834,7 @@
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19840,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1851,7 +1851,7 @@
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3888,
+    "written": 1528,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1861,14 +1861,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 1048704,
     "resident": 4417536,
     "heap": 5636096
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1232,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -1901,7 +1901,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -1918,12 +1918,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1638400
    },
    "load": {
     "uploaded": 1341776,
     "uploads": 53,
-    "written": 6536,
+    "written": 6040,
     "evaluated": 100,
     "resolved": 0,
     "cleared": 0,
@@ -1933,7 +1933,7 @@
     "texts": 0,
     "pipelines": 22,
     "late": 0,
-    "destroyed": 182416,
+    "destroyed": 181856,
     "resident": 1643008,
     "heap": 8192000
    },
@@ -2001,7 +2001,7 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 512,
     "resident": 1643008,
     "heap": 8192000
    },
@@ -2018,7 +2018,7 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 2560,
     "resident": 1643008,
     "heap": 8192000
    }
@@ -2039,7 +2039,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -2056,12 +2056,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 33882112
+    "heap": 33947648
    },
    "load": {
     "uploaded": 40419760,
     "uploads": 1561,
-    "written": 13488,
+    "written": 13040,
     "evaluated": 30000,
     "resolved": 0,
     "cleared": 0,
@@ -2071,9 +2071,9 @@
     "texts": 0,
     "pipelines": 22,
     "late": 0,
-    "destroyed": 4644576,
+    "destroyed": 5037744,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    },
    "pan": {
     "uploaded": 0,
@@ -2090,7 +2090,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    },
    "zoom": {
     "uploaded": 0,
@@ -2107,7 +2107,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    },
    "one row": {
     "uploaded": 624,
@@ -2122,9 +2122,9 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 131072,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    },
    "first pick": {
     "uploaded": 0,
@@ -2141,7 +2141,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    },
    "pick": {
     "uploaded": 0,
@@ -2156,9 +2156,9 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 16908288,
     "resident": 43941888,
-    "heap": 186318848
+    "heap": 167772160
    }
   }
  },
@@ -2179,7 +2179,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -2196,7 +2196,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "load": {
     "uploaded": 272352,
@@ -2211,14 +2211,14 @@
     "texts": 0,
     "pipelines": 20,
     "late": 0,
-    "destroyed": 180992,
+    "destroyed": 180944,
     "resident": 360960,
-    "heap": 5373952
+    "heap": 5701632
    },
    "pan": {
     "uploaded": 287552,
     "uploads": 12,
-    "written": 22152,
+    "written": 21960,
     "evaluated": 224,
     "resolved": 0,
     "cleared": 0,
@@ -2228,26 +2228,26 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 264192,
+    "destroyed": 263168,
     "resident": 674304,
-    "heap": 11075584
+    "heap": 10616832
    },
    "zoom": {
-    "uploaded": 345568,
-    "uploads": 20,
-    "written": 24744,
-    "evaluated": 1552,
+    "uploaded": 356752,
+    "uploads": 21,
+    "written": 25576,
+    "evaluated": 1856,
     "resolved": 0,
     "cleared": 0,
-    "packed": 1552,
+    "packed": 1856,
     "readbacks": 0,
     "jobs": 17,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 4727296,
-    "resident": 1069568,
-    "heap": 19070976
+    "destroyed": 4463104,
+    "resident": 1090048,
+    "heap": 21364736
    }
   },
   "4096": {
@@ -2266,7 +2266,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -2283,12 +2283,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "load": {
     "uploaded": 2638176,
     "uploads": 258,
-    "written": 6984,
+    "written": 5496,
     "evaluated": 16384,
     "resolved": 0,
     "cleared": 0,
@@ -2298,31 +2298,31 @@
     "texts": 0,
     "pipelines": 20,
     "late": 0,
-    "destroyed": 4441664,
+    "destroyed": 4441616,
     "resident": 3260416,
-    "heap": 20578304
+    "heap": 19595264
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 20904,
+    "written": 20456,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
     "readbacks": 0,
-    "jobs": 2,
+    "jobs": 4,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 3260416,
-    "heap": 23199744
+    "heap": 25165824
    },
    "zoom": {
     "uploaded": 4885184,
     "uploads": 778,
-    "written": 46016,
+    "written": 45920,
     "evaluated": 94208,
     "resolved": 0,
     "cleared": 0,
@@ -2332,9 +2332,9 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 11412336,
+    "destroyed": 10953872,
     "resident": 10911744,
-    "heap": 82444288
+    "heap": 79757312
    }
   }
  },
@@ -2377,7 +2377,7 @@
    "load": {
     "uploaded": 4400,
     "uploads": 11,
-    "written": 224464,
+    "written": 218120,
     "evaluated": 298,
     "resolved": 98,
     "cleared": 0,
@@ -2385,16 +2385,16 @@
     "readbacks": 4,
     "jobs": 1,
     "texts": 36,
-    "pipelines": 39,
+    "pipelines": 36,
     "late": 0,
-    "destroyed": 433636,
+    "destroyed": 429540,
     "resident": 15872,
-    "heap": 4915200
+    "heap": 4587520
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 443552,
+    "written": 395008,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2406,12 +2406,12 @@
     "late": 0,
     "destroyed": 373664,
     "resident": 15872,
-    "heap": 4915200
+    "heap": 4587520
    },
    "edit": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 165200,
+    "written": 116696,
     "evaluated": 4000,
     "resolved": 0,
     "cleared": 0,
@@ -2423,12 +2423,12 @@
     "late": 0,
     "destroyed": 103920,
     "resident": 15872,
-    "heap": 4915200
+    "heap": 4587520
    },
    "arrange": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1000,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2440,7 +2440,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 15872,
-    "heap": 4915200
+    "heap": 4587520
    }
   },
   "10000": {
@@ -2481,7 +2481,7 @@
    "load": {
     "uploaded": 438752,
     "uploads": 33,
-    "written": 88928,
+    "written": 85944,
     "evaluated": 29843,
     "resolved": 9843,
     "cleared": 0,
@@ -2489,16 +2489,16 @@
     "readbacks": 4,
     "jobs": 1,
     "texts": 10,
-    "pipelines": 39,
+    "pipelines": 36,
     "late": 0,
-    "destroyed": 854644,
+    "destroyed": 330356,
     "resident": 1269760,
-    "heap": 8650752
+    "heap": 8716288
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 356624,
+    "written": 309264,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2510,12 +2510,12 @@
     "late": 0,
     "destroyed": 944160,
     "resident": 1269760,
-    "heap": 8650752
+    "heap": 8716288
    },
    "edit": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 69824,
+    "written": 21296,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -2527,12 +2527,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 1269760,
-    "heap": 8650752
+    "heap": 8716288
    },
    "arrange": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1000,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2544,7 +2544,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 1269760,
-    "heap": 9109504
+    "heap": 9175040
    }
   }
  },
@@ -2565,7 +2565,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -2582,12 +2582,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1703936
+    "heap": 1769472
    },
    "load": {
     "uploaded": 40960,
     "uploads": 1,
-    "written": 48944,
+    "written": 49328,
     "evaluated": 10,
     "resolved": 0,
     "cleared": 0,
@@ -2599,12 +2599,12 @@
     "late": 0,
     "destroyed": 201588,
     "resident": 262656,
-    "heap": 3080192
+    "heap": 3145728
    },
    "stream": {
     "uploaded": 288,
     "uploads": 6,
-    "written": 183512,
+    "written": 191192,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2616,12 +2616,12 @@
     "late": 0,
     "destroyed": 49456,
     "resident": 262656,
-    "heap": 3604480
+    "heap": 3538944
    },
    "scrub": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 142656,
+    "written": 150336,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2633,7 +2633,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 262656,
-    "heap": 3604480
+    "heap": 3538944
    },
    "narrow": {
     "uploaded": 1360,
@@ -2650,24 +2650,24 @@
     "late": 0,
     "destroyed": 19568,
     "resident": 262656,
-    "heap": 3604480
+    "heap": 3538944
    },
    "hover": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 10248,
+    "written": 7064,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
-    "readbacks": 2,
+    "readbacks": 1,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
     "destroyed": 16,
     "resident": 262912,
-    "heap": 3604480
+    "heap": 3538944
    }
   },
   "10000": {
@@ -2686,7 +2686,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -2703,12 +2703,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 145293312
+    "heap": 145358848
    },
    "load": {
     "uploaded": 40960000,
     "uploads": 157,
-    "written": 220544,
+    "written": 226880,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -2718,14 +2718,14 @@
     "texts": 24,
     "pipelines": 21,
     "late": 0,
-    "destroyed": 71563988,
+    "destroyed": 46398164,
     "resident": 41484288,
-    "heap": 145293312
+    "heap": 145358848
    },
    "stream": {
     "uploaded": 240000,
     "uploads": 18,
-    "written": 249208,
+    "written": 256888,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2737,12 +2737,12 @@
     "late": 0,
     "destroyed": 148016,
     "resident": 40697856,
-    "heap": 145293312
+    "heap": 145358848
    },
    "scrub": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 142656,
+    "written": 150336,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2754,7 +2754,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 40697856,
-    "heap": 145293312
+    "heap": 145358848
    },
    "narrow": {
     "uploaded": 1360000,
@@ -2771,24 +2771,24 @@
     "late": 0,
     "destroyed": 19568,
     "resident": 42008576,
-    "heap": 145293312
+    "heap": 145358848
    },
    "hover": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 10312,
+    "written": 7128,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
-    "readbacks": 2,
+    "readbacks": 1,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
     "destroyed": 48,
     "resident": 42049536,
-    "heap": 145293312
+    "heap": 145358848
    }
   }
  },
@@ -2831,7 +2831,7 @@
    "load": {
     "uploaded": 4000,
     "uploads": 1,
-    "written": 52656,
+    "written": 55920,
     "evaluated": 1,
     "resolved": 0,
     "cleared": 0,
@@ -2843,12 +2843,12 @@
     "late": 0,
     "destroyed": 208180,
     "resident": 262400,
-    "heap": 3145728
+    "heap": 3080192
    },
    "scrub": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 177280,
+    "written": 150412,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2860,12 +2860,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 262400,
-    "heap": 3145728
+    "heap": 3080192
    },
    "narrow": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 187488,
+    "written": 221856,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2877,7 +2877,7 @@
     "late": 0,
     "destroyed": 20736,
     "resident": 262400,
-    "heap": 3276800
+    "heap": 3211264
    }
   },
   "1000000": {
@@ -2913,12 +2913,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 41943040
+    "heap": 49676288
    },
    "load": {
     "uploaded": 140672,
     "uploads": 4,
-    "written": 109040,
+    "written": 108576,
     "evaluated": 1,
     "resolved": 0,
     "cleared": 0,
@@ -2930,12 +2930,12 @@
     "late": 0,
     "destroyed": 215412,
     "resident": 1048832,
-    "heap": 41943040
+    "heap": 49676288
    },
    "scrub": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 177280,
+    "written": 150412,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2947,12 +2947,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 1048832,
-    "heap": 41943040
+    "heap": 49676288
    },
    "narrow": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 1960624,
+    "written": 1995900,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -2964,7 +2964,7 @@
     "late": 0,
     "destroyed": 33296,
     "resident": 1048832,
-    "heap": 41943040
+    "heap": 49676288
    }
   }
  },
@@ -3007,7 +3007,7 @@
    "load": {
     "uploaded": 20000,
     "uploads": 5,
-    "written": 4400,
+    "written": 4600,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -3019,12 +3019,12 @@
     "late": 0,
     "destroyed": 180352,
     "resident": 86016,
-    "heap": 2752512
+    "heap": 2949120
    },
    "move": {
     "uploaded": 20000,
     "uploads": 5,
-    "written": 72928,
+    "written": 33104,
     "evaluated": 2000,
     "resolved": 0,
     "cleared": 0,
@@ -3036,12 +3036,12 @@
     "late": 0,
     "destroyed": 16,
     "resident": 217088,
-    "heap": 2752512
+    "heap": 2949120
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 120912,
+    "written": 54216,
     "evaluated": 41000,
     "resolved": 0,
     "cleared": 0,
@@ -3053,7 +3053,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 217088,
-    "heap": 2752512
+    "heap": 2949120
    }
   },
   "100000": {
@@ -3094,7 +3094,7 @@
    "load": {
     "uploaded": 2000000,
     "uploads": 125,
-    "written": 5728,
+    "written": 5928,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -3106,12 +3106,12 @@
     "late": 0,
     "destroyed": 12763296,
     "resident": 8429568,
-    "heap": 9043968
+    "heap": 7274496
    },
    "move": {
     "uploaded": 2000000,
     "uploads": 125,
-    "written": 80384,
+    "written": 40560,
     "evaluated": 200000,
     "resolved": 0,
     "cleared": 0,
@@ -3123,12 +3123,12 @@
     "late": 0,
     "destroyed": 16777360,
     "resident": 21274624,
-    "heap": 10747904
+    "heap": 9306112
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 125664,
+    "written": 58968,
     "evaluated": 167936,
     "resolved": 0,
     "cleared": 0,
@@ -3140,7 +3140,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 21274624,
-    "heap": 10747904
+    "heap": 9306112
    }
   },
   "1000000": {
@@ -3181,7 +3181,7 @@
    "load": {
     "uploaded": 1638400,
     "uploads": 100,
-    "written": 653056,
+    "written": 613568,
     "evaluated": 98304,
     "resolved": 0,
     "cleared": 0,
@@ -3191,15 +3191,15 @@
     "texts": 0,
     "pipelines": 21,
     "late": 0,
-    "destroyed": 29802704,
+    "destroyed": 29540544,
     "resident": 16592896,
-    "heap": 49872896
+    "heap": 41811968
    },
    "move": {
     "uploaded": 655360,
     "uploads": 40,
-    "written": 309280,
-    "evaluated": 65536,
+    "written": 225320,
+    "evaluated": 49152,
     "resolved": 0,
     "cleared": 524288,
     "packed": 163840,
@@ -3210,12 +3210,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 7012352,
-    "heap": 92340224
+    "heap": 83296256
    },
    "one row": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 118128,
+    "written": 51976,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -3227,7 +3227,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 5439488,
-    "heap": 92340224
+    "heap": 83296256
    }
   }
  },
@@ -3270,7 +3270,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 9728,
+    "written": 11128,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -3278,16 +3278,16 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 31637728,
+    "destroyed": 29540576,
     "resident": 16457728,
     "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -3352,7 +3352,7 @@
     "late": 0,
     "destroyed": 131466000,
     "resident": 16457728,
-    "heap": 15532032
+    "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
@@ -3369,7 +3369,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16457728,
-    "heap": 15532032
+    "heap": 9043968
    }
   }
  },
@@ -3412,7 +3412,7 @@
    "load": {
     "uploaded": 2686976,
     "uploads": 164,
-    "written": 31760,
+    "written": 31800,
     "evaluated": 161126,
     "resolved": 49152,
     "cleared": 0,
@@ -3420,16 +3420,16 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 16783184,
+    "destroyed": 16717632,
     "resident": 8585216,
-    "heap": 15335424
+    "heap": 13303808
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 69392,
+    "written": 24464,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -3441,24 +3441,24 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8585216,
-    "heap": 15335424
+    "heap": 13303808
    },
    "zoom": {
     "uploaded": 1703936,
     "uploads": 104,
-    "written": 515360,
-    "evaluated": 137727,
-    "resolved": 163840,
+    "written": 453296,
+    "evaluated": 127294,
+    "resolved": 143360,
     "cleared": 0,
-    "packed": 390909,
+    "packed": 386614,
     "readbacks": 0,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 337344,
-    "resident": 10289152,
-    "heap": 15335424
+    "destroyed": 321136,
+    "resident": 11599872,
+    "heap": 13303808
    }
   },
   "2000000": {
@@ -3499,7 +3499,7 @@
    "load": {
     "uploaded": 3588096,
     "uploads": 219,
-    "written": 39424,
+    "written": 41160,
     "evaluated": 206604,
     "resolved": 49152,
     "cleared": 0,
@@ -3507,16 +3507,16 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 14432016,
+    "destroyed": 14379312,
     "resident": 11845632,
-    "heap": 212336640
+    "heap": 180355072
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 69408,
+    "written": 24480,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -3528,12 +3528,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11845632,
-    "heap": 212336640
+    "heap": 180355072
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 72672,
+    "written": 28400,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -3545,7 +3545,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11845632,
-    "heap": 212336640
+    "heap": 180355072
    }
   }
  },
@@ -3600,7 +3600,7 @@
     "late": 0,
     "destroyed": 29720880,
     "resident": 16457728,
-    "heap": 8978432
+    "heap": 9043968
    },
    "image": {
     "uploaded": 0,
@@ -3617,7 +3617,7 @@
     "late": 0,
     "destroyed": 10547264,
     "resident": 16457728,
-    "heap": 13172736
+    "heap": 13238272
    },
    "png": {
     "uploaded": 0,
@@ -3634,7 +3634,7 @@
     "late": 0,
     "destroyed": 10547264,
     "resident": 16457728,
-    "heap": 13172736
+    "heap": 13238272
    },
    "video": {
     "uploaded": 0,
@@ -3651,7 +3651,7 @@
     "late": 0,
     "destroyed": 10547264,
     "resident": 16457728,
-    "heap": 13172736
+    "heap": 13238272
    },
    "held": {
     "uploaded": 0,
@@ -3668,7 +3668,7 @@
     "late": 0,
     "destroyed": 10547264,
     "resident": 16457728,
-    "heap": 13172736
+    "heap": 13238272
    }
   },
   "8294400": {
@@ -3709,7 +3709,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 19248,
+    "written": 18752,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -3721,7 +3721,7 @@
     "late": 0,
     "destroyed": 29720880,
     "resident": 16457728,
-    "heap": 8978432
+    "heap": 9043968
    },
    "image": {
     "uploaded": 0,
@@ -3738,7 +3738,7 @@
     "late": 0,
     "destroyed": 72755264,
     "resident": 16457728,
-    "heap": 75431936
+    "heap": 75497472
    },
    "png": {
     "uploaded": 0,
@@ -3755,7 +3755,7 @@
     "late": 0,
     "destroyed": 72755264,
     "resident": 16457728,
-    "heap": 75431936
+    "heap": 75497472
    },
    "video": {
     "uploaded": 0,
@@ -3772,7 +3772,7 @@
     "late": 0,
     "destroyed": 72755264,
     "resident": 16457728,
-    "heap": 75431936
+    "heap": 75497472
    },
    "held": {
     "uploaded": 0,
@@ -3789,7 +3789,7 @@
     "late": 0,
     "destroyed": 72755264,
     "resident": 16457728,
-    "heap": 75431936
+    "heap": 75497472
    }
   }
  },
@@ -3827,12 +3827,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 2293760
+    "heap": 2359296
    },
    "load": {
     "uploaded": 358400,
     "uploads": 25,
-    "written": 8576,
+    "written": 10552,
     "evaluated": 29800,
     "resolved": 19800,
     "cleared": 0,
@@ -3842,9 +3842,9 @@
     "texts": 0,
     "pipelines": 30,
     "late": 0,
-    "destroyed": 180576,
+    "destroyed": 180528,
     "resident": 1679360,
-    "heap": 3997696
+    "heap": 4128768
    }
   }
  },
@@ -3887,7 +3887,7 @@
    "load": {
     "uploaded": 240000,
     "uploads": 18,
-    "written": 395728,
+    "written": 389888,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -3897,9 +3897,9 @@
     "texts": 87,
     "pipelines": 29,
     "late": 0,
-    "destroyed": 1190804,
+    "destroyed": 600980,
     "resident": 901120,
-    "heap": 5242880
+    "heap": 5111808
    }
   }
  },
@@ -3920,7 +3920,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -3937,12 +3937,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1966080
+    "heap": 2031616
    },
    "load": {
     "uploaded": 208000,
     "uploads": 26,
-    "written": 71152,
+    "written": 67432,
     "evaluated": 10000,
     "resolved": 0,
     "cleared": 0,
@@ -3952,9 +3952,9 @@
     "texts": 0,
     "pipelines": 35,
     "late": 0,
-    "destroyed": 213136,
+    "destroyed": 213120,
     "resident": 868352,
-    "heap": 3538944
+    "heap": 3604480
    }
   }
  },
@@ -3997,7 +3997,7 @@
    "load": {
     "uploaded": 36352,
     "uploads": 7,
-    "written": 15632,
+    "written": 12080,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -4005,16 +4005,16 @@
     "readbacks": 3,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 36,
+    "pipelines": 34,
     "late": 0,
-    "destroyed": 352624,
+    "destroyed": 475392,
     "resident": 167936,
-    "heap": 3538944
+    "heap": 3604480
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4026,12 +4026,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3538944
+    "heap": 3604480
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 71024,
+    "written": 22544,
     "evaluated": 40960,
     "resolved": 0,
     "cleared": 0,
@@ -4041,14 +4041,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 131072,
     "resident": 167936,
     "heap": 3604480
    },
    "every row": {
     "uploaded": 4096,
     "uploads": 1,
-    "written": 3472,
+    "written": 1120,
     "evaluated": 1024,
     "resolved": 0,
     "cleared": 0,
@@ -4065,7 +4065,7 @@
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3984,
+    "written": 1424,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4075,14 +4075,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 96,
     "resident": 167936,
-    "heap": 3735552
+    "heap": 3866624
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1144,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4094,7 +4094,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 167936,
-    "heap": 3735552
+    "heap": 3866624
    }
   },
   "100000": {
@@ -4135,7 +4135,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 15712,
+    "written": 15248,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -4143,16 +4143,16 @@
     "readbacks": 3,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 36,
+    "pipelines": 34,
     "late": 0,
-    "destroyed": 53658064,
+    "destroyed": 68338016,
     "resident": 16457728,
     "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4169,7 +4169,7 @@
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 76272,
+    "written": 24240,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4179,14 +4179,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 208,
+    "destroyed": 17301504,
     "resident": 16457728,
     "heap": 9043968
    },
    "every row": {
     "uploaded": 399424,
     "uploads": 25,
-    "written": 3680,
+    "written": 1568,
     "evaluated": 99856,
     "resolved": 0,
     "cleared": 0,
@@ -4198,12 +4198,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16457728,
-    "heap": 9895936
+    "heap": 9043968
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3888,
+    "written": 1432,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4213,14 +4213,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 128,
     "resident": 16457728,
-    "heap": 9895936
+    "heap": 9043968
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3360,
+    "written": 1136,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4232,7 +4232,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16457728,
-    "heap": 9895936
+    "heap": 9043968
    }
   },
   "1000000": {
@@ -4273,7 +4273,7 @@
    "load": {
     "uploaded": 4980736,
     "uploads": 304,
-    "written": 31856,
+    "written": 23920,
     "evaluated": 286741,
     "resolved": 69632,
     "cleared": 0,
@@ -4281,33 +4281,33 @@
     "readbacks": 5,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 36,
+    "pipelines": 34,
     "late": 0,
-    "destroyed": 54078480,
+    "destroyed": 52374272,
     "resident": 16646144,
-    "heap": 107020288
+    "heap": 99024896
    },
    "pan": {
-    "uploaded": 8339456,
-    "uploads": 509,
-    "written": 122800,
+    "uploaded": 8388608,
+    "uploads": 512,
+    "written": 90120,
     "evaluated": 506621,
     "resolved": 155648,
     "cleared": 0,
-    "packed": 2078449,
-    "readbacks": 5,
+    "packed": 2078491,
+    "readbacks": 6,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 142808912,
-    "resident": 52379648,
-    "heap": 107020288
+    "destroyed": 201522624,
+    "resident": 52428800,
+    "heap": 99024896
    },
    "one row": {
     "uploaded": 655360,
     "uploads": 40,
-    "written": 77520,
+    "written": 25440,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4317,14 +4317,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 16,
-    "resident": 53035008,
-    "heap": 107020288
+    "destroyed": 25165824,
+    "resident": 53084160,
+    "heap": 99024896
    },
    "every row": {
     "uploaded": 2031616,
     "uploads": 124,
-    "written": 6736,
+    "written": 5760,
     "evaluated": 506621,
     "resolved": 0,
     "cleared": 0,
@@ -4334,14 +4334,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 4368,
-    "resident": 55066624,
-    "heap": 107020288
+    "destroyed": 0,
+    "resident": 55115776,
+    "heap": 99024896
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 4128,
+    "written": 1624,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4351,14 +4351,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 1581376,
-    "resident": 55066624,
-    "heap": 107020288
+    "destroyed": 8448,
+    "resident": 55115776,
+    "heap": 99024896
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 3504,
+    "written": 1136,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4369,8 +4369,8 @@
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
-    "resident": 55066624,
-    "heap": 107020288
+    "resident": 55115776,
+    "heap": 99024896
    }
   }
  },
@@ -4391,7 +4391,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -4408,12 +4408,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1638400
    },
    "load": {
     "uploaded": 20800,
     "uploads": 26,
-    "written": 71152,
+    "written": 64008,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -4425,12 +4425,12 @@
     "late": 0,
     "destroyed": 213136,
     "resident": 108544,
-    "heap": 3342336
+    "heap": 3407872
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 318864,
+    "written": 19840,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4442,12 +4442,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3342336
+    "heap": 3407872
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 327728,
+    "written": 20536,
     "evaluated": 8000,
     "resolved": 0,
     "cleared": 0,
@@ -4459,12 +4459,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3342336
+    "heap": 3407872
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 10592,
+    "written": 2920,
     "evaluated": 200,
     "resolved": 0,
     "cleared": 0,
@@ -4476,12 +4476,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3342336
+    "heap": 3407872
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16640,
+    "written": 1288,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4491,14 +4491,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 144,
+    "destroyed": 80,
     "resident": 108544,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16352,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4510,12 +4510,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 108544,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4527,12 +4527,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4544,12 +4544,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4559,14 +4559,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 22528,
     "resident": 43008,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4578,12 +4578,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 43008,
-    "heap": 3407872
+    "heap": 3473408
    },
    "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4595,7 +4595,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 43008,
-    "heap": 3407872
+    "heap": 3473408
    }
   },
   "100000": {
@@ -4614,7 +4614,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -4631,12 +4631,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 6291456
+    "heap": 6356992
    },
    "load": {
     "uploaded": 2080000,
     "uploads": 130,
-    "written": 72080,
+    "written": 64936,
     "evaluated": 100000,
     "resolved": 0,
     "cleared": 0,
@@ -4646,14 +4646,14 @@
     "texts": 0,
     "pipelines": 35,
     "late": 0,
-    "destroyed": 13844640,
+    "destroyed": 12796064,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6356992
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 318864,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4665,12 +4665,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6356992
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 327984,
+    "written": 20792,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4682,12 +4682,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6356992
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 11152,
+    "written": 3480,
     "evaluated": 20000,
     "resolved": 0,
     "cleared": 0,
@@ -4699,12 +4699,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6356992
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16736,
+    "written": 1384,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4714,14 +4714,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 128,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16352,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4733,12 +4733,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 8683520,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4750,12 +4750,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4767,12 +4767,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4782,14 +4782,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 327680,
     "resident": 3440640,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4801,12 +4801,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 3440640,
-    "heap": 6291456
+    "heap": 6619136
    },
    "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4818,7 +4818,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 3440640,
-    "heap": 6291456
+    "heap": 6619136
    }
   },
   "1000000": {
@@ -4837,7 +4837,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -4854,12 +4854,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 49610752
+    "heap": 49676288
    },
    "load": {
     "uploaded": 20800000,
     "uploads": 1274,
-    "written": 84592,
+    "written": 77448,
     "evaluated": 1000000,
     "resolved": 0,
     "cleared": 0,
@@ -4869,14 +4869,14 @@
     "texts": 0,
     "pipelines": 35,
     "late": 0,
-    "destroyed": 239288480,
+    "destroyed": 155402400,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 318864,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4888,12 +4888,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 327984,
+    "written": 20792,
     "evaluated": 163840,
     "resolved": 0,
     "cleared": 0,
@@ -4905,12 +4905,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16928,
+    "written": 9256,
     "evaluated": 200000,
     "resolved": 0,
     "cleared": 0,
@@ -4922,12 +4922,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16736,
+    "written": 1384,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4937,14 +4937,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 128,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 16352,
+    "written": 992,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4956,12 +4956,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 85098496,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan shape alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4973,12 +4973,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan gauge alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -4990,12 +4990,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan pie alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5005,14 +5005,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 0,
+    "destroyed": 4259840,
     "resident": 33718272,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan icon alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5024,12 +5024,12 @@
     "late": 0,
     "destroyed": 6400000,
     "resident": 33718272,
-    "heap": 49610752
+    "heap": 49676288
    },
    "pan symbol alone": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 79248,
+    "written": 19352,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5041,7 +5041,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 33718272,
-    "heap": 49610752
+    "heap": 49676288
    }
   }
  },
@@ -5084,7 +5084,7 @@
    "load": {
     "uploaded": 40192,
     "uploads": 7,
-    "written": 6464,
+    "written": 9092,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -5092,16 +5092,16 @@
     "readbacks": 2,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 39,
+    "pipelines": 33,
     "late": 0,
-    "destroyed": 180496,
+    "destroyed": 180464,
     "resident": 172032,
-    "heap": 3342336
+    "heap": 3407872
    },
    "still": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 87680,
+    "written": 20296,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5113,29 +5113,29 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3342336
+    "heap": 3407872
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 87792,
+    "written": 20020,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
-    "readbacks": 7,
+    "readbacks": 6,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3342336
+    "heap": 3407872
    },
    "one row": {
     "uploaded": 480,
     "uploads": 30,
-    "written": 88560,
+    "written": 22880,
     "evaluated": 59520,
     "resolved": 0,
     "cleared": 0,
@@ -5147,12 +5147,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3342336
+    "heap": 3407872
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 9152,
+    "written": 3088,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5162,14 +5162,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 96,
     "resident": 172032,
-    "heap": 3473408
+    "heap": 3538944
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 8768,
+    "written": 2032,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5181,7 +5181,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3473408
+    "heap": 3538944
    }
   },
   "100000": {
@@ -5222,7 +5222,7 @@
    "load": {
     "uploaded": 3986656,
     "uploads": 247,
-    "written": 10352,
+    "written": 13220,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -5230,16 +5230,16 @@
     "readbacks": 2,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 39,
+    "pipelines": 33,
     "late": 0,
-    "destroyed": 31637840,
+    "destroyed": 29540656,
     "resident": 16859136,
     "heap": 10682368
    },
    "still": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 87680,
+    "written": 20296,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5256,12 +5256,12 @@
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 87792,
+    "written": 20020,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
-    "readbacks": 7,
+    "readbacks": 6,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
@@ -5273,7 +5273,7 @@
    "one row": {
     "uploaded": 480,
     "uploads": 30,
-    "written": 89008,
+    "written": 23184,
     "evaluated": 122880,
     "resolved": 0,
     "cleared": 0,
@@ -5290,7 +5290,7 @@
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 9296,
+    "written": 3232,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5300,14 +5300,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 128,
     "resident": 16859136,
     "heap": 10682368
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 8768,
+    "written": 2032,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5360,7 +5360,7 @@
    "load": {
     "uploaded": 3457024,
     "uploads": 211,
-    "written": 875904,
+    "written": 335512,
     "evaluated": 226324,
     "resolved": 53248,
     "cleared": 0,
@@ -5368,16 +5368,16 @@
     "readbacks": 3,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 39,
+    "pipelines": 33,
     "late": 0,
-    "destroyed": 16325712,
+    "destroyed": 16260128,
     "resident": 15646720,
-    "heap": 125108224
+    "heap": 101122048
    },
    "still": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 88416,
+    "written": 22700,
     "evaluated": 36864,
     "resolved": 36864,
     "cleared": 0,
@@ -5389,29 +5389,29 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11714560,
-    "heap": 125108224
+    "heap": 101122048
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 98352,
+    "written": 37636,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
     "packed": 0,
-    "readbacks": 7,
+    "readbacks": 6,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
     "resident": 11714560,
-    "heap": 125108224
+    "heap": 101122048
    },
    "one row": {
     "uploaded": 16384,
     "uploads": 1,
-    "written": 88368,
+    "written": 22256,
     "evaluated": 4096,
     "resolved": 0,
     "cleared": 0,
@@ -5423,12 +5423,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11730944,
-    "heap": 125108224
+    "heap": 101122048
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 9248,
+    "written": 2560,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5438,14 +5438,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 1581376,
+    "destroyed": 1614080,
     "resident": 11730944,
-    "heap": 125108224
+    "heap": 101122048
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 9056,
+    "written": 2368,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5457,7 +5457,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11730944,
-    "heap": 125108224
+    "heap": 101122048
    }
   }
  },
@@ -5500,7 +5500,7 @@
    "load": {
     "uploaded": 40448,
     "uploads": 8,
-    "written": 53360,
+    "written": 54184,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -5508,16 +5508,16 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 9,
-    "pipelines": 32,
+    "pipelines": 29,
     "late": 0,
     "destroyed": 211748,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 262704,
+    "written": 216528,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5529,12 +5529,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    },
    "one row": {
     "uploaded": 624,
     "uploads": 39,
-    "written": 270112,
+    "written": 222760,
     "evaluated": 39936,
     "resolved": 0,
     "cleared": 0,
@@ -5546,12 +5546,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    },
    "every row": {
     "uploaded": 4096,
     "uploads": 1,
-    "written": 6752,
+    "written": 5568,
     "evaluated": 1024,
     "resolved": 0,
     "cleared": 0,
@@ -5563,12 +5563,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    },
    "feed": {
     "uploaded": 159744,
     "uploads": 39,
-    "written": 270064,
+    "written": 222720,
     "evaluated": 39936,
     "resolved": 0,
     "cleared": 0,
@@ -5580,12 +5580,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 8704,
+    "written": 7528,
     "evaluated": 1024,
     "resolved": 0,
     "cleared": 0,
@@ -5597,7 +5597,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 172032,
-    "heap": 3407872
+    "heap": 3276800
    }
   },
   "100000": {
@@ -5638,7 +5638,7 @@
    "load": {
     "uploaded": 3989184,
     "uploads": 248,
-    "written": 57200,
+    "written": 58072,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -5646,16 +5646,16 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 9,
-    "pipelines": 32,
+    "pipelines": 29,
     "late": 0,
-    "destroyed": 31669060,
+    "destroyed": 29571908,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 262704,
+    "written": 216528,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5667,12 +5667,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    },
    "one row": {
     "uploaded": 624,
     "uploads": 39,
-    "written": 270368,
+    "written": 223016,
     "evaluated": 159744,
     "resolved": 0,
     "cleared": 0,
@@ -5684,12 +5684,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    },
    "every row": {
     "uploaded": 399424,
     "uploads": 25,
-    "written": 6944,
+    "written": 5760,
     "evaluated": 99856,
     "resolved": 0,
     "cleared": 0,
@@ -5701,12 +5701,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    },
    "feed": {
     "uploaded": 15577536,
     "uploads": 975,
-    "written": 273808,
+    "written": 226464,
     "evaluated": 3894384,
     "resolved": 0,
     "cleared": 0,
@@ -5718,12 +5718,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 10144,
+    "written": 8968,
     "evaluated": 99856,
     "resolved": 0,
     "cleared": 0,
@@ -5735,7 +5735,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16859136,
-    "heap": 12845056
+    "heap": 10944512
    }
   },
   "1000000": {
@@ -5776,7 +5776,7 @@
    "load": {
     "uploaded": 11948544,
     "uploads": 731,
-    "written": 89440,
+    "written": 88456,
     "evaluated": 226324,
     "resolved": 53248,
     "cleared": 0,
@@ -5784,16 +5784,16 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 9,
-    "pipelines": 32,
+    "pipelines": 29,
     "late": 0,
-    "destroyed": 57188820,
+    "destroyed": 48472516,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 270832,
+    "written": 226528,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -5805,12 +5805,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    },
    "one row": {
     "uploaded": 624,
     "uploads": 39,
-    "written": 269840,
+    "written": 222536,
     "evaluated": 24576,
     "resolved": 0,
     "cleared": 0,
@@ -5822,12 +5822,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    },
    "every row": {
     "uploaded": 4000000,
     "uploads": 245,
-    "written": 6944,
+    "written": 5760,
     "evaluated": 107540,
     "resolved": 0,
     "cleared": 0,
@@ -5839,12 +5839,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    },
    "feed": {
     "uploaded": 156000000,
     "uploads": 9555,
-    "written": 273808,
+    "written": 226464,
     "evaluated": 4194060,
     "resolved": 0,
     "cleared": 0,
@@ -5856,12 +5856,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    },
    "restyle": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 26544,
+    "written": 25872,
     "evaluated": 107540,
     "resolved": 0,
     "cleared": 0,
@@ -5873,7 +5873,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 20209664,
-    "heap": 115015680
+    "heap": 107151360
    }
   }
  },
@@ -5916,7 +5916,7 @@
    "load": {
     "uploaded": 36352,
     "uploads": 7,
-    "written": 6240,
+    "written": 7592,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -5924,7 +5924,7 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
     "destroyed": 180416,
     "resident": 167936,
@@ -5933,7 +5933,7 @@
    "recover": {
     "uploaded": 36352,
     "uploads": 7,
-    "written": 6704,
+    "written": 6208,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -5945,7 +5945,7 @@
     "late": 0,
     "destroyed": 384,
     "resident": 167936,
-    "heap": 3342336
+    "heap": 3276800
    }
   },
   "100000": {
@@ -5986,7 +5986,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 9728,
+    "written": 11128,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -5994,16 +5994,16 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 31637728,
+    "destroyed": 29540576,
     "resident": 16457728,
     "heap": 9043968
    },
    "recover": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 10192,
+    "written": 9696,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -6015,7 +6015,7 @@
     "late": 0,
     "destroyed": 29360528,
     "resident": 16457728,
-    "heap": 8978432
+    "heap": 9043968
    }
   },
   "1000000": {
@@ -6056,7 +6056,7 @@
    "load": {
     "uploaded": 3948544,
     "uploads": 241,
-    "written": 28192,
+    "written": 27736,
     "evaluated": 226324,
     "resolved": 53248,
     "cleared": 0,
@@ -6064,11 +6064,11 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 15208304,
+    "destroyed": 14880608,
     "resident": 12206080,
-    "heap": 107020288
+    "heap": 99024896
    },
    "recover": {
     "uploaded": 2506752,
@@ -6083,9 +6083,9 @@
     "texts": 0,
     "pipelines": 24,
     "late": 0,
-    "destroyed": 14942640,
+    "destroyed": 15466912,
     "resident": 10764288,
-    "heap": 106954752
+    "heap": 99024896
    }
   }
  },
@@ -6128,7 +6128,7 @@
    "load": {
     "uploaded": 36352,
     "uploads": 7,
-    "written": 6368,
+    "written": 7720,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -6136,7 +6136,7 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
     "destroyed": 180416,
     "resident": 167936,
@@ -6145,7 +6145,7 @@
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6162,7 +6162,7 @@
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 67888,
+    "written": 20544,
     "evaluated": 120320,
     "resolved": 0,
     "cleared": 0,
@@ -6179,7 +6179,7 @@
    "feed": {
     "uploaded": 163840,
     "uploads": 40,
-    "written": 67840,
+    "written": 20480,
     "evaluated": 120320,
     "resolved": 0,
     "cleared": 0,
@@ -6232,7 +6232,7 @@
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 10144,
+    "written": 11544,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -6240,16 +6240,16 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 31637728,
+    "destroyed": 29540576,
     "resident": 16457728,
     "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 65520,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6266,7 +6266,7 @@
    "one row": {
     "uploaded": 640,
     "uploads": 40,
-    "written": 68448,
+    "written": 21104,
     "evaluated": 327680,
     "resolved": 0,
     "cleared": 0,
@@ -6283,7 +6283,7 @@
    "feed": {
     "uploaded": 15976960,
     "uploads": 1000,
-    "written": 79456,
+    "written": 32096,
     "evaluated": 11957440,
     "resolved": 0,
     "cleared": 0,
@@ -6295,7 +6295,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16457728,
-    "heap": 10747904
+    "heap": 9895936
    }
   },
   "1000000": {
@@ -6336,7 +6336,7 @@
    "load": {
     "uploaded": 8161536,
     "uploads": 499,
-    "written": 31024,
+    "written": 30568,
     "evaluated": 226324,
     "resolved": 53248,
     "cleared": 0,
@@ -6344,16 +6344,16 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 29,
+    "pipelines": 26,
     "late": 0,
-    "destroyed": 31990800,
+    "destroyed": 31663104,
     "resident": 16420864,
-    "heap": 107020288
+    "heap": 99024896
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 73264,
+    "written": 29072,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6365,12 +6365,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16420864,
-    "heap": 107020288
+    "heap": 99024896
    },
    "one row": {
     "uploaded": 98944,
     "uploads": 46,
-    "written": 68048,
+    "written": 20808,
     "evaluated": 40960,
     "resolved": 0,
     "cleared": 0,
@@ -6382,12 +6382,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16519168,
-    "heap": 107020288
+    "heap": 99024896
    },
    "feed": {
     "uploaded": 177694720,
     "uploads": 10880,
-    "written": 77536,
+    "written": 30184,
     "evaluated": 5776160,
     "resolved": 0,
     "cleared": 0,
@@ -6399,7 +6399,7 @@
     "late": 0,
     "destroyed": 33554432,
     "resident": 34213888,
-    "heap": 107020288
+    "heap": 99024896
    }
   }
  },
@@ -6420,7 +6420,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6437,12 +6437,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1572864
+    "heap": 1638400
    },
    "load": {
     "uploaded": 32256,
     "uploads": 6,
-    "written": 8208,
+    "written": 7328,
     "evaluated": 3008,
     "resolved": 1984,
     "cleared": 0,
@@ -6450,16 +6450,16 @@
     "readbacks": 1,
     "jobs": 0,
     "texts": 0,
-    "pipelines": 31,
+    "pipelines": 28,
     "late": 0,
     "destroyed": 180416,
     "resident": 163840,
-    "heap": 3473408
+    "heap": 3342336
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6471,12 +6471,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 163840,
-    "heap": 3473408
+    "heap": 3342336
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6488,12 +6488,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 163840,
-    "heap": 3473408
+    "heap": 3342336
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6960,
+    "written": 1532,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6503,14 +6503,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 160,
+    "destroyed": 96,
     "resident": 163840,
     "heap": 3604480
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6432,
+    "written": 1136,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6541,7 +6541,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6558,12 +6558,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 8978432
+    "heap": 9043968
    },
    "load": {
     "uploaded": 3190336,
     "uploads": 198,
-    "written": 11600,
+    "written": 10768,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -6571,16 +6571,16 @@
     "readbacks": 1,
     "jobs": 1,
     "texts": 0,
-    "pipelines": 31,
+    "pipelines": 28,
     "late": 0,
-    "destroyed": 31637728,
+    "destroyed": 29540576,
     "resident": 16056320,
-    "heap": 11141120
+    "heap": 9043968
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6592,12 +6592,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16056320,
-    "heap": 11141120
+    "heap": 9043968
    },
    "zoom": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 125424,
+    "written": 19344,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6609,12 +6609,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16056320,
-    "heap": 11141120
+    "heap": 9043968
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 7200,
+    "written": 1772,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6624,14 +6624,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 192,
+    "destroyed": 128,
     "resident": 16056320,
-    "heap": 11141120
+    "heap": 9043968
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6432,
+    "written": 1136,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6643,7 +6643,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 16056320,
-    "heap": 11141120
+    "heap": 9043968
    }
   },
   "1000000": {
@@ -6662,7 +6662,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6679,12 +6679,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 82968576
+    "heap": 83034112
    },
    "load": {
     "uploaded": 3244032,
     "uploads": 198,
-    "written": 33024,
+    "written": 27404,
     "evaluated": 226324,
     "resolved": 53248,
     "cleared": 0,
@@ -6692,16 +6692,16 @@
     "readbacks": 1,
     "jobs": 2,
     "texts": 0,
-    "pipelines": 31,
+    "pipelines": 28,
     "late": 0,
-    "destroyed": 15208128,
+    "destroyed": 14880432,
     "resident": 11501568,
-    "heap": 106954752
+    "heap": 91029504
    },
    "pan": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 133104,
+    "written": 29516,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6713,29 +6713,29 @@
     "late": 0,
     "destroyed": 0,
     "resident": 11501568,
-    "heap": 106954752
+    "heap": 91029504
    },
    "zoom": {
-    "uploaded": 9109504,
-    "uploads": 556,
-    "written": 249568,
-    "evaluated": 680308,
-    "resolved": 241664,
+    "uploaded": 9175040,
+    "uploads": 560,
+    "written": 186636,
+    "evaluated": 682811,
+    "resolved": 270336,
     "cleared": 0,
-    "packed": 2246096,
+    "packed": 2256108,
     "readbacks": 0,
     "jobs": 0,
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 56202112,
-    "resident": 56524800,
-    "heap": 106954752
+    "destroyed": 55852496,
+    "resident": 56590336,
+    "heap": 91029504
    },
    "first pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 7104,
+    "written": 1724,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6745,14 +6745,14 @@
     "texts": 0,
     "pipelines": 0,
     "late": 0,
-    "destroyed": 1581376,
-    "resident": 56524800,
-    "heap": 106954752
+    "destroyed": 1581312,
+    "resident": 56590336,
+    "heap": 91029504
    },
    "pick": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 6720,
+    "written": 1424,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6763,8 +6763,8 @@
     "pipelines": 0,
     "late": 0,
     "destroyed": 0,
-    "resident": 56524800,
-    "heap": 106954752
+    "resident": 56590336,
+    "heap": 91029504
    }
   }
  },
@@ -6785,7 +6785,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6807,7 +6807,7 @@
    "load": {
     "uploaded": 320000,
     "uploads": 2,
-    "written": 180336,
+    "written": 114440,
     "evaluated": 10,
     "resolved": 0,
     "cleared": 0,
@@ -6817,14 +6817,14 @@
     "texts": 24,
     "pipelines": 21,
     "late": 0,
-    "destroyed": 214548,
+    "destroyed": 230948,
     "resident": 524800,
-    "heap": 4456448
+    "heap": 3997696
    },
    "sweep": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 187920,
+    "written": 131328,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6836,7 +6836,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 524800,
-    "heap": 4456448
+    "heap": 3997696
    }
   },
   "1000": {
@@ -6855,7 +6855,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6872,12 +6872,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 146604032
+    "heap": 146669568
    },
    "load": {
     "uploaded": 32000000,
     "uploads": 124,
-    "written": 180384,
+    "written": 222872,
     "evaluated": 1000,
     "resolved": 0,
     "cleared": 0,
@@ -6887,14 +6887,14 @@
     "texts": 24,
     "pipelines": 21,
     "late": 0,
-    "destroyed": 37963300,
+    "destroyed": 37979700,
     "resident": 32538624,
-    "heap": 146604032
+    "heap": 146669568
    },
    "sweep": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 187920,
+    "written": 128016,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6906,7 +6906,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 32538624,
-    "heap": 146604032
+    "heap": 146669568
    }
   }
  },
@@ -6927,7 +6927,7 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 1507328
+    "heap": 1572864
    },
    "data": {
     "uploaded": 0,
@@ -6944,12 +6944,12 @@
     "late": 0,
     "destroyed": 0,
     "resident": 0,
-    "heap": 8978432
+    "heap": 9043968
    },
    "load": {
     "uploaded": 3589760,
     "uploads": 223,
-    "written": 26192,
+    "written": 23080,
     "evaluated": 298936,
     "resolved": 199080,
     "cleared": 0,
@@ -6961,12 +6961,12 @@
     "late": 0,
     "destroyed": 29721008,
     "resident": 16457728,
-    "heap": 8978432
+    "heap": 9043968
    },
    "first video": {
     "uploaded": 0,
     "uploads": 0,
-    "written": 30816,
+    "written": 30824,
     "evaluated": 0,
     "resolved": 0,
     "cleared": 0,
@@ -6978,7 +6978,7 @@
     "late": 0,
     "destroyed": 10547264,
     "resident": 16457728,
-    "heap": 8978432
+    "heap": 9043968
    }
   }
  }

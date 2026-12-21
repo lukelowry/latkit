@@ -1622,7 +1622,9 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 `readonly` **`held`**`: number` [¶](#gpu-held){.headerlink}
 : Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
   is the page pool at the size it grew to, each view's tables and render targets, screen
-  records, scratch, and the text atlas. [`Gpu.resident`](#gpu-resident) is the part of the pool in use.
+  records, scratch, and the text atlas. Scratch and screen records that frames stop using are
+  freed after about 120 frames, so it falls as well as rises. [`Gpu.resident`](#gpu-resident) is the part
+  of the pool in use.
 
 {#gpu-uploading .member}
 `readonly` **`uploading`**`: number` [¶](#gpu-uploading){.headerlink}
@@ -1840,6 +1842,9 @@ const view = await View.create(canvas, {
   A new scene draws once the pipelines its frames draw with have compiled. Until then the view
   goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
   plot, a trace that replaces another shows the traces before it until its own draw whole.
+
+  Assigning the scene the view already has changes nothing and costs one comparison of its
+  text, so a scene built again from the same options can be assigned as often as it is built.
 
 {#view-sources .member}
 **`sources`**`: readonly` [`Source`](#source)`[]` [¶](#view-sources){.headerlink}

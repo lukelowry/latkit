@@ -24,6 +24,12 @@ use web_sys::{
 pub use crate::data::read_table;
 pub use crate::room::keep_room;
 
+/// The bytes of `value`, copied once: a `Uint8Array` as it is, an `ArrayBuffer` through a view of
+/// it.
+pub fn bytes(value: JsValue) -> Vec<u8> {
+    value.dyn_into::<js_sys::Uint8Array>().unwrap_or_else(|other| js_sys::Uint8Array::new(&other)).to_vec()
+}
+
 /// Attaches the browser's columns after validating all tables together.
 pub fn with_tables(scene: crate::Scene, tables: Vec<crate::Table>) -> Result<crate::Scene> {
     scene.with_columns(tables).map_err(|e| e.at("scene"))

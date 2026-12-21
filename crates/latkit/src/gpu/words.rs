@@ -29,7 +29,12 @@ fn capacity(texture: &wgpu::Texture) -> u64 {
 }
 
 fn extent(words: u64, layers: u32) -> wgpu::Extent3d {
-    let rows = words.max(1).div_ceil(u64::from(ROW_WORDS)).next_power_of_two();
+    // Up to a layer, a power of two of rows, so a small store that grows is made again a few
+    // times. Past it, whole layers: a store that grows that far asks with room to spare of its
+    // own, and rounding that up to a power of two again held up to twice what it asked for.
+    let rows = words.max(1).div_ceil(u64::from(ROW_WORDS));
+    let rows =
+        if rows <= u64::from(HEIGHT) { rows.next_power_of_two() } else { rows.next_multiple_of(u64::from(HEIGHT)) };
     let depth = rows.div_ceil(u64::from(HEIGHT));
     assert!(depth <= u64::from(layers), "word store exceeds the texture layer limit");
     // Native GLES infers the texture target from its allocation; two layers keep its array
