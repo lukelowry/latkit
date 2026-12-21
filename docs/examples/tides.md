@@ -8,9 +8,9 @@
 Each closed contour has a different color. The ripples shift phase from one contour to the next.
 
 ```sh
-node docs/gallery/render.ts tides
+node lab/gallery/render.ts tides
 ```
 
-```{literalinclude} ../../npm/lab/src/gallery/tides.ts
+```{literalinclude} ../../lab/src/gallery/tides.ts
 :language: typescript
 ```

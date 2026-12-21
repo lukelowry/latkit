@@ -211,17 +211,21 @@ impl Source {
         latkit::resource::resolve(index, file)
     }
 
-    /// The tiles of a live recording, drawn as dataset `name`, opened from checkpoint `base` with
-    /// `metadata` (see `Recording::open`). Archived spans are at `template`, resolved against `url`.
+    /// The tiles of the live recording `index` describes, the JSON of its `live.json` at `url`,
+    /// drawn as dataset `name`. They open from the dataset in `base`: the index's checkpoint, or
+    /// the one `at` describes, the JSON of a head captured since (see `RecordingHead::open`).
     pub fn live(
         name: &str,
         url: &str,
-        template: String,
         base: &[u8],
-        metadata: &str,
+        index: &str,
+        at: Option<String>,
         fetch: Option<js_sys::Function>,
     ) -> Result<Source, Error> {
-        let tiles = latkit::Tiles::live(name, url, latkit::RecordingHead::open(base, metadata)?, template);
+        let index = latkit::LiveIndex::read(index.as_bytes())?;
+        let at = at.map(|at| latkit::LiveCheckpoint::from_json(&at)).transpose()?;
+        let head = latkit::RecordingHead::open(base, &index, at.as_ref())?;
+        let tiles = latkit::Tiles::live(name, url, head, index.url);
         Ok(Source(
             match fetch {
                 Some(f) => tiles.fetch(fetcher(f)),

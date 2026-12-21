@@ -55,7 +55,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['npm/lab/gate/**/*.ts', 'benchmark/**/*.ts'],
+    files: ['lab/gate/**/*.ts', 'lab/bench/**/*.ts'],
     rules: {
       '@typescript-eslint/no-empty-function': 'off',
       '@typescript-eslint/no-explicit-any': 'off',

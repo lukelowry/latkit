@@ -69,7 +69,7 @@ jobs:
             rust:
               - *shared
               - 'crates/**'
-              - 'npm/lab/gate/driver/**'
+              - 'lab/gate/driver/**'
               - 'docs/reference/**'
               - 'docs/_static/theme.json'
               - 'npm/colormaps.json'
@@ -84,11 +84,10 @@ jobs:
               - 'crates/latkit-{js,jobs}/**'
               - 'crates/latkit-cli/examples/wecc240-fault/recording/**'
               - 'crates/latkit-cli/examples/branch-opening/states.geojson'
-              - 'docs/gallery/**'
               - 'docs/_static/**/*.{js,mjs,ts}'
               - 'docs/reference/**'
               - 'npm/**'
-              - 'benchmark/**'
+              - 'lab/**'
               - 'package.json'
               - 'pnpm-*.yaml'
               - '*.config.*'
@@ -96,7 +95,7 @@ jobs:
             docs:
               - 'docs/**'
               - '.readthedocs.yaml'
-              - 'npm/lab/src/gallery/**'
+              - 'lab/src/gallery/**'
               - '.github/workflows/ci.yml'
             native:
               - 'crates/latkit/src/host/**'

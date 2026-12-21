@@ -12,18 +12,18 @@
 //!   - `npm`: lints the browser crates, builds the npm package as a release does and holds its WebAssembly to its size
 //!     budget, then lints, documents, type-checks, and tests it. Local `check` also runs the
 //!     browser gate over that build.
-//! - `browser`: the browser gate (`npm/lab/gate/gate.ts`) over a fresh `wasm --dev`. Checks
+//! - `browser`: the browser gate (`lab/gate/gate.ts`) over a fresh `wasm --dev`. Checks
 //!   that every shader variant's pipelines compile in Chrome within budget, and that every example
 //!   page draws and responds to the pointer without errors or missed frames. On `SwiftShader`,
 //!   which Linux always uses, checks only that every pipeline compiles, since pages and times need
 //!   a GPU. Then checks WebGL2 itself (`gate/webgl2*.ts`): integer scans and sorts against a CPU
 //!   reference, the package's views, exports, and recovery, and the device through the Rust API.
 //! - `bench [--quick] [--only a,b] [--repeats n] [--update] [--software]`: the benchmark
-//!   (`benchmark/`) over a release `wasm`. Visits every scenario in Chrome at the few sizes that
+//!   (`lab/bench/`) over a release `wasm`. Visits every scenario in Chrome at the few sizes that
 //!   draw differently, once each, and again where a time reads slow. Measures each phase's time,
 //!   CPU and GPU time per frame, and exact work, and judges them against their allowed growth with
 //!   size, the committed work, and this machine's times. A lost device stops the sweep. `--quick`
-//!   visits each scenario once at its smallest size. See `benchmark/run.ts`.
+//!   visits each scenario once at its smallest size. See `lab/bench/run.ts`.
 //! - `wasm [--dev]`: builds `latkit-js` and the on-demand worker module `latkit-jobs`,
 //!   binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
 //!   the npm wrapper. `--dev` builds faster, without link-time optimization.
@@ -54,7 +54,7 @@ fn main() -> ExitCode {
         "browser" => browser(),
         "bench" => build_wasm(false, "npm", ShaderGate::Skip).and_then(|_| {
             let flags: Vec<String> = std::env::args().skip(2).collect();
-            let mut args = vec!["benchmark/run.ts"];
+            let mut args = vec!["lab/bench/run.ts"];
             args.extend(flags.iter().map(String::as_str));
             run("node", &args)
         }),
@@ -64,10 +64,10 @@ fn main() -> ExitCode {
         "version" => version(),
         "package" => in_scratch(package),
         "package-test" => in_scratch(package_test),
-        "package-browser" => run("node", &["npm/lab/gate/package.ts"]),
+        "package-browser" => run("node", &["lab/gate/package.ts"]),
         "release" => run("node", &["npm/release.mjs"]),
         "examples" => build_wasm(true, "npm", ShaderGate::Skip).and_then(|_| {
-            let mut vite = vec!["--dir", "npm/lab", "exec", "vite"];
+            let mut vite = vec!["--dir", "lab", "exec", "vite"];
             if std::env::args().any(|a| a == "--open") {
                 vite.push("--open");
             }
@@ -207,10 +207,10 @@ fn browser() -> Result {
 /// itself: the integer scans and sorts against a CPU reference, the package's views, exports, and
 /// recovery, and the WebGL2 device through the Rust API.
 fn browser_gate(shaders: &str) -> Result {
-    run("node", &["npm/lab/gate/gate.ts", shaders])?;
-    run("node", &["npm/lab/gate/webgl2.ts", shaders, "--integer"])?;
-    run("node", &["npm/lab/gate/webgl2-runtime.ts"])?;
-    run("node", &["npm/lab/gate/webgl2-driver.ts"])
+    run("node", &["lab/gate/gate.ts", shaders])?;
+    run("node", &["lab/gate/webgl2.ts", shaders, "--integer"])?;
+    run("node", &["lab/gate/webgl2-runtime.ts"])?;
+    run("node", &["lab/gate/webgl2-driver.ts"])
 }
 
 /// Builds the npm modules and wrapper. Returns Cargo's output directory; local gate builds
@@ -321,7 +321,7 @@ fn package_test(consumer: &str) -> Result {
             tarball,
         ],
     )?;
-    run("node", &["npm/lab/gate/verify-package.ts", consumer])?;
+    run("node", &["lab/gate/verify-package.ts", consumer])?;
     run("node", &["npm/build.mjs", "verified", sha256])
 }
 

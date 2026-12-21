@@ -17,7 +17,7 @@ From the latkit checkout, run `cargo xtask examples --open`, open **Scenes** and
 
 ## Render the diagram
 
-Download the {download}`scene <../../npm/lab/src/gallery/hawaii/scene.json>`, {download}`drawing data <../../npm/lab/src/gallery/hawaii/data.json>` and {download}`camera <../../npm/lab/src/gallery/hawaii/camera.json>` to one directory. With the [CLI installed](../installation.md), run these commands there.
+Download the {download}`scene <../../lab/src/gallery/hawaii/scene.json>`, {download}`drawing data <../../lab/src/gallery/hawaii/data.json>` and {download}`camera <../../lab/src/gallery/hawaii/camera.json>` to one directory. With the [CLI installed](../installation.md), run these commands there.
 
 ```sh
 latkit validate scene.json -d data.json

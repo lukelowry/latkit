@@ -4,8 +4,8 @@ From the repository root, render the [Hawaiʻi one-line](examples/hawaii.md) fro
 
 ```sh
 cargo install latkit-cli
-latkit validate npm/lab/src/gallery/hawaii/scene.json -d npm/lab/src/gallery/hawaii/data.json
-latkit render npm/lab/src/gallery/hawaii/scene.json -d npm/lab/src/gallery/hawaii/data.json --camera npm/lab/src/gallery/hawaii/camera.json --size 3804x1842 --scale 2 -o hawaii.png
+latkit validate lab/src/gallery/hawaii/scene.json -d lab/src/gallery/hawaii/data.json
+latkit render lab/src/gallery/hawaii/scene.json -d lab/src/gallery/hawaii/data.json --camera lab/src/gallery/hawaii/camera.json --size 3804x1842 --scale 2 -o hawaii.png
 ```
 
 ## Render a recording

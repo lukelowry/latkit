@@ -75,7 +75,7 @@ From a checkout, run `cargo xtask examples --open`. Press `/` to find a scene or
 
 In **Network editor**, choose **New drawing**. Place a 69 kV bus and a 138 kV bus, then choose **Connect buses**. A transformer appears at the voltage change. **Undo** reverses one edit, including a complete drag.
 
-Use **Checks** to verify scenes, **Benchmarks** to measure workloads and **CLI** to render the sample recording. [View the lab source](https://github.com/lukelowry/latkit/tree/main/npm/lab).
+Use **Checks** to verify scenes, **Benchmarks** to measure workloads and **CLI** to render the sample recording. [View the lab source](https://github.com/lukelowry/latkit/tree/main/lab).
 
 ```{toctree}
 :hidden:

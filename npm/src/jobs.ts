@@ -44,7 +44,7 @@ export function compiled(source: string | WebAssembly.Module): () => Promise<Web
 
 /** One jobs worker's handshake, active request and deadline. Pooling policy belongs to
  * the caller: a stateless job borrows the worker, a recording session stays on it. */
-export class JobWorker<T extends { error?: string }> {
+export class JobWorker<T extends { error?: unknown }> {
   lost = false;
   #ready = false;
   #timer?: ReturnType<typeof setTimeout>;

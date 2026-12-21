@@ -4794,6 +4794,193 @@
         }
       ],
       "description": "When a picture is taken."
+    },
+    "RecordingCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "append"
+            },
+            "seq": {
+              "type": "string",
+              "description": "The batch's number, in decimal."
+            },
+            "takers": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/LiveTaker"
+              },
+              "description": "Who takes the batches from this one on, when that changed."
+            }
+          },
+          "required": [
+            "kind",
+            "seq"
+          ],
+          "description": "Appends batch `seq` from the bytes beside the command, and answers each taker's packet."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "capture"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Answers the head as it stands: its dataset, and the checkpoint that opens it again."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "archive"
+            },
+            "final": {
+              "type": "boolean",
+              "description": "Whether the recording ends with this archive."
+            }
+          },
+          "required": [
+            "kind",
+            "final"
+          ],
+          "description": "Pins the spans completed since the last publication, or with `final`, every entry."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "next"
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "description": "The room the host reserved for them."
+            }
+          },
+          "required": [
+            "kind",
+            "bytes"
+          ],
+          "description": "Answers the next pinned spans that fit `bytes` together, at most eight."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "publish"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Answers what publishes the pinned spans, once the store holds them."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unpin"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Drops the pinned spans."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkpoint"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Answers a checkpoint of the head and the index that names it. Answers nothing when the\nstore's checkpoint already holds the last batch and all that is archived."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "end"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Answers the index that ends the recording at the last batch."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "adopt"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The store holds the index last answered."
+        }
+      ],
+      "description": "One step of a recording's writer."
+    },
+    "LiveTaker": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "The fields it takes, each a table and a field. Every field without them."
+        },
+        "held": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": "The files its reader holds of those it takes, in ascending order. Without them and with\n`names`, its reader follows the fields from a checkpoint of the batches before. With\nneither, its reader holds every field."
+        }
+      },
+      "description": "What one listener takes of a recording's batches, and what its reader holds of them."
     }
   },
   "outputs": {
@@ -6210,6 +6397,265 @@
           }
         }
       ]
+    },
+    "RecordingReply": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether an append completed a span the archive can store."
+        },
+        "fields": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/outputs/LiveField"
+          },
+          "description": "The recording's fields in file order, after an append some joined with."
+        },
+        "takers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/outputs/LiveTaker"
+          },
+          "description": "The takers as they stand, after an append that changed what their readers hold."
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The checkpoint that opens a captured head, as JSON."
+        },
+        "nextBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "An upper bound on the bytes of the next pinned span, or 0 after the last. Absent from an\narchive that pinned nothing."
+        }
+      },
+      "description": "What the host reads of a command's answer."
+    },
+    "LiveField": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string",
+          "description": "Its table."
+        },
+        "field": {
+          "type": "string",
+          "description": "Its name."
+        },
+        "chunk": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The entries a span holds: a multiple of 8 from 8 to 2^20."
+        }
+      },
+      "required": [
+        "table",
+        "field",
+        "chunk"
+      ],
+      "description": "A recorded field as `live.json` lists it. Its files hold spans of `chunk` entries."
+    },
+    "LiveTaker": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "The fields it takes, each a table and a field. Every field without them."
+        },
+        "held": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": "The files its reader holds of those it takes, in ascending order. Without them and with\n`names`, its reader follows the fields from a checkpoint of the batches before. With\nneither, its reader holds every field."
+        }
+      },
+      "description": "What one listener takes of a recording's batches, and what its reader holds of them."
+    },
+    "LiveIndex": {
+      "type": "object",
+      "properties": {
+        "recording": {
+          "type": "string",
+          "description": "The recording's name: 1 to 128 ASCII letters, digits, underscores, or hyphens."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/outputs/LiveField"
+          },
+          "description": "Every field that has joined, in file order: at least the checkpoint's."
+        },
+        "chunk": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The entries per span every field takes, or 0 for each field's own."
+        },
+        "maxPendingBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most bytes of entries not yet archived."
+        },
+        "url": {
+          "type": "string",
+          "description": "The path of a span, with `{field}`, `{level}` and `{index}` in place of its numbers."
+        },
+        "checkpoint": {
+          "$ref": "#/outputs/LiveCheckpoint",
+          "description": "Where readers and a resumed writer start."
+        },
+        "published": {
+          "$ref": "#/outputs/LiveCoverage",
+          "description": "What the store holds."
+        },
+        "ending": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The last batch of a recording whose finish began, which takes none after it."
+        }
+      },
+      "required": [
+        "recording",
+        "fields",
+        "chunk",
+        "maxPendingBytes",
+        "url",
+        "checkpoint",
+        "published",
+        "ending"
+      ],
+      "description": "`live.json`: where a recording stands in its store. See `docs/formats.md`."
+    },
+    "LiveCheckpoint": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "string",
+          "description": "The last batch the head took."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/outputs/LiveField"
+          },
+          "description": "The fields the rows of `archived`, `last` and `indexes` are for, in file order."
+        },
+        "archived": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "Per field and level, the end of the entries archived."
+        },
+        "last": {
+          "type": "array",
+          "items": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "description": "Each field's last coordinate."
+        },
+        "indexes": {
+          "type": "array",
+          "items": true,
+          "description": "Each field's index of its coordinates, which only the recording reads."
+        },
+        "final": {
+          "type": "boolean",
+          "description": "Whether the recording ended at this batch."
+        },
+        "data": {
+          "type": "string",
+          "description": "The file of the head's dataset. Empty for a head captured in memory."
+        }
+      },
+      "required": [
+        "seq",
+        "fields",
+        "archived",
+        "last",
+        "indexes",
+        "final",
+        "data"
+      ],
+      "description": "A recording's head at one batch: what opens it again with the dataset in `data`. Counts are\nwritten in decimal, so JavaScript reads them without rounding."
+    },
+    "LiveCoverage": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "string",
+          "description": "The batch the archive was written after."
+        },
+        "archived": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "description": "Per field, in file order, and level, the end of the entries archived."
+        },
+        "final": {
+          "type": "boolean",
+          "description": "Whether every entry is archived and the recording has ended."
+        }
+      },
+      "required": [
+        "seq",
+        "archived",
+        "final"
+      ],
+      "description": "What a recording's store holds of it after one batch."
     }
   }
 }

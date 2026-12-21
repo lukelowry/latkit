@@ -62,10 +62,9 @@ test(
             }
             assert.deepEqual(
               transfer,
-              [value.command.bytes.buffer],
+              [value.input.buffer],
               'the worker takes ownership of the batch',
             );
-            if (value.command.frames) encoded++;
           }
           if (failNext && value.command?.kind === 'append') {
             failNext = false;
@@ -78,10 +77,12 @@ test(
         },
       };
       thread.on('message', (data) => {
-        if (data.error?.startsWith('limit|')) {
+        if (data.error?.code === 'limit') {
           refused++;
           release();
         }
+        // A batch encoded for the writer's source or its listeners.
+        if (data.packets?.length) encoded++;
         handle.onmessage?.({ data });
       });
       thread.on('error', (error) => handle.onerror?.(error));

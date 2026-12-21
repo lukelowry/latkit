@@ -33,7 +33,10 @@ pub(crate) use forms::LocalTable;
 pub(crate) use frames::Anchor;
 pub use ids::Ids;
 pub use json::{Patches, Reading};
-pub use live::{Appended, Archive, Recording, RecordingHead};
+pub use live::{
+    Appended, Archive, LiveCheckpoint, LiveCoverage, LiveField, LiveIndex, LiveTaker, Recording, RecordingAnswer,
+    RecordingCommand, RecordingHead, RecordingReply, RecordingSession,
+};
 pub use name::{Id, Name, Row, Rows};
 #[cfg(feature = "gpu")]
 pub(crate) use name::{Keyed, Named};

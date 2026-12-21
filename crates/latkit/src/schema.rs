@@ -29,10 +29,10 @@ pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
 ///
 /// Inputs, and the types they are built from, are under `$defs` by name: `Scene`, `Data` (a
 /// dataset's document), `Patch`, `Query`, `EnvelopeRequest`, `Camera`, `Fit`, `Arrange`, `Budget`,
-/// and `Shot`.
+/// `Shot`, and `RecordingCommand` (a step of a recording's writer).
 /// Outputs, in their serialized form, are under `outputs`: `ViewEvent`, `Stats`, `Work`,
-/// `Description`, `TilesDescription`, `Rows`, `Camera`, `Budget`, `Value`, and `Failure` (an
-/// error).
+/// `Description`, `TilesDescription`, `Rows`, `Camera`, `Budget`, `Value`, `Failure` (an
+/// error), `RecordingReply`, and `LiveIndex` (a recording's `live.json`).
 ///
 /// ```
 /// let schemas = latkit::schemas();
@@ -52,6 +52,7 @@ pub fn schemas() -> serde_json::Value {
     inputs.subschema_for::<crate::Arrange>();
     inputs.subschema_for::<crate::Budget>();
     inputs.subschema_for::<crate::Shot>();
+    inputs.subschema_for::<crate::RecordingCommand>();
     let mut settings = settings().for_serialize();
     settings.definitions_path = "/outputs".into();
     let mut outputs = settings.into_generator();
@@ -65,6 +66,8 @@ pub fn schemas() -> serde_json::Value {
     outputs.subschema_for::<crate::Budget>();
     outputs.subschema_for::<crate::Value>();
     outputs.subschema_for::<crate::Error>();
+    outputs.subschema_for::<crate::RecordingReply>();
+    outputs.subschema_for::<crate::LiveIndex>();
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$defs": inputs.take_definitions(true),

@@ -8,7 +8,7 @@
 Comets follow great-circle routes between forty cities. GeoJSON supplies the coastlines and borders.
 
 ```sh
-node docs/gallery/render.ts globe
+node lab/gallery/render.ts globe
 ```
 
 ```{literalinclude} ../gallery/globe.ts
