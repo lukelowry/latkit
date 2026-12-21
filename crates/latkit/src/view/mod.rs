@@ -1447,10 +1447,12 @@ impl View {
     /// Whether this frame left work for the next one (taking `input` or not): pages over the
     /// frame's upload budget, pages that did not fit in the arena, a due fit, probe, or query, tile
     /// pieces to take, a transition to begin, a title or legend to measure again, or a slate with
-    /// columns still to draw. Nothing else would wake the view for these. Jobs, texts, fetches, and
-    /// readbacks wake it themselves when they arrive.
+    /// columns still to draw, or edge pages whose endpoints are still to place. Nothing else would
+    /// wake the view for these. Jobs, texts, fetches, and readbacks wake it themselves when they
+    /// arrive.
     fn due(&self, input: bool) -> bool {
         self.gpu.0.lock().arena.uploading()
+            || self.drawings.values().any(drawing::Drawn::placing)
             || self.room != frame::Room::Found
             || self.measure_due()
             || (input && self.can_use(Stage::Input) && (self.probing.due() || self.queries.due()))
@@ -1489,7 +1491,8 @@ impl View {
             compiling: self.asked.is_empty() || self.awaits_pipelines(),
             data: !self.marks.iter().all(given)
                 || marks().any(|m| !m.tables.synced())
-                || self.staged.values().any(|s| !s.is_empty()),
+                || self.staged.values().any(|s| !s.is_empty())
+                || self.drawings.values().any(drawing::Drawn::placing),
             derived: self.trace_tiles_changed || !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),

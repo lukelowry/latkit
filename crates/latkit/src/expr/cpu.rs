@@ -86,6 +86,19 @@ impl<'a> Rows<'a> {
         v.is_finite().then_some(v)
     }
 
+    /// The column `expr` reads as the data stores it, when it is a plain numeric field of the
+    /// table: its pages hold what [`numbers`](Rows::numbers) would compute from it.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn stored(&self, expr: &Expr) -> Option<&'a crate::data::Column> {
+        let Node::Field(f) = &*expr.0 else { return None };
+        match self.table.field_named(&f.name)? {
+            Field::Values(column, _) if f.is_own() && f.component.is_none() && column.kind() == Kind::Number => {
+                Some(column)
+            }
+            _ => None,
+        }
+    }
+
     /// `expr` evaluated for every row and converted by `make`, with NaN for missing values. A
     /// constant fills every row, and a plain field of the table is read page by page. Anything else
     /// is evaluated row by row.

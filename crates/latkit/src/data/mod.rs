@@ -56,9 +56,12 @@ pub(crate) use {
     table::{Field, Reference},
 };
 
+#[cfg(all(test, feature = "gpu"))]
+pub(crate) use column::Writes;
 // Data internals the GPU side uses.
 #[cfg(feature = "gpu")]
 pub(crate) use {
+    buffer::Buffer,
     bytes::{read_values, values_bytes},
     column::{Column, PAGE_ROWS, Page, Runs},
     frames::{FieldIndex, FrameSchema, Levels, Listed, Manifest},
@@ -72,6 +75,7 @@ pub(crate) use {
         join, sides, widen,
     },
     table::{Inverse, UNWIRED},
+    values::Array,
 };
 
 #[cfg(test)]

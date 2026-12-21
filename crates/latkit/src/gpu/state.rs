@@ -303,6 +303,7 @@ mod tests {
         let mark_buffer = queue.uniform(device, bytemuck::bytes_of(&mark));
         let frame = queue.uniform(device, bytemuck::bytes_of(&w::Frame::zeroed()));
         let eye = queue.uniform(device, bytemuck::bytes_of(&w::Eye::zeroed()));
+        #[expect(clippy::disallowed_methods, reason = "a test texture")]
         let colors = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test colormap"),
             size: wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 2 },

@@ -13,7 +13,8 @@
  * times the baseline, plus a mebibyte, or `FETCHED` times where fetches land at different times.
  *
  * On the GPU the times baseline was taken on, no phase's fastest visit may be much slower than its
- * baseline: its time, its GPU time per frame, and its slowest frames. A machine stall slows one
+ * baseline: its time, its GPU time per frame, its slowest frames, its slowest frame, and the time
+ * its action takes before each frame. A machine stall slows one
  * visit, but a regression slows every one. So the verdict lists each size whose times read slow
  * (`slow`), and the runner visits those again before the last verdict. The allowances are those
  * two sweeps of the same code measured apart, with room to spare.
@@ -34,6 +35,10 @@ export interface Summary {
   gpu: number;
   /** A steady phase's 95th percentile of CPU time per frame: its slowest frames. */
   tail: number;
+  /** CPU milliseconds of the slowest frame measured. */
+  worst: number;
+  /** Milliseconds a steady phase's action takes before each frame. */
+  act: number;
   steady: boolean;
   /** Median frames drawn. */
   frames: number;
@@ -45,7 +50,8 @@ export type WorkBaseline = By<Summary['work']>;
 export interface TimeBaseline {
   /** The GPU and browser the times were taken on. */
   machine: string;
-  times: By<{ time: number; gpu: number; tail: number }>;
+  /** A baseline recorded before `worst` and `act` were measured lacks them, and they go unjudged. */
+  times: By<{ time: number; gpu: number; tail: number; worst?: number; act?: number }>;
 }
 export type Growth = Partial<Record<'time' | 'gpu' | 'uploaded' | 'resident' | 'heap', number>>;
 export interface Verdict {
@@ -132,6 +138,9 @@ function summarize(runs: Run[]): By<Summary> {
         time: Math.min(...costs.map((c) => (steady ? c.cpu : c.ms))),
         gpu: Math.min(...costs.map((c) => c.gpu)),
         tail: steady ? Math.min(...costs.map((c) => c.cpu95)) : 0,
+        // A sweep saved before these were measured has neither.
+        worst: Math.min(...costs.map((c) => c.worst ?? 0)),
+        act: Math.min(...costs.map((c) => c.act ?? 0)),
         frames: quantile(frames, 0.5),
         work: Object.fromEntries(
           Object.keys(work[0]!).map((k) => [
@@ -290,10 +299,18 @@ export function judge(
             notes.push(`${where}: ${what} ${show(is)}, was ${show(was)}; --update records it`);
         };
         compare(now.steady ? 'CPU per frame' : 'time', now.time, then.time, SLOWER, floor);
+        const tail = scenario.fetches ? FETCHED : TAIL;
+        compare(
+          'slowest frame',
+          now.worst,
+          then.worst ?? 0,
+          tail,
+          now.steady ? 2 * FLOOR.frame : TICK,
+        );
         if (now.steady) {
           compare('GPU per frame', now.gpu, then.gpu, GPU.slower, GPU.floor);
-          const tail = scenario.fetches ? FETCHED : TAIL;
           compare('slowest frames', now.tail, then.tail, tail, 2 * FLOOR.frame);
+          compare('action per frame', now.act, then.act ?? 0, SLOWER, 2 * FLOOR.frame);
         }
       }
     }
@@ -342,6 +359,12 @@ export function times(
   list: Listed[],
   base?: TimeBaseline,
 ): TimeBaseline {
-  const measured = map(v, (s) => ({ time: s.time, gpu: s.gpu, tail: s.tail }));
+  const measured = map(v, (s) => ({
+    time: s.time,
+    gpu: s.gpu,
+    tail: s.tail,
+    worst: s.worst,
+    act: s.act,
+  }));
   return { machine, times: over(measured, list, base?.times) };
 }

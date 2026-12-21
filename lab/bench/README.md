@@ -32,7 +32,8 @@ runs against the package already built.
 A run fails on:
 
 - An error, a frame drawn when nothing changed, a pipeline compiled when first used (`late`), or
-  resident data over its budget.
+  resident data over its budget. Everything latkit holds on the GPU (`held`) is saved with each
+  phase and not judged: when a texture grows depends on the frames drawn.
 - A phase whose time or uploaded bytes grow with size faster than its declared order. For loading,
   resident bytes and WebAssembly memory count too. Each upload (`uploads`) counts as at least one
   page of bytes. A steady phase's GPU time per frame may grow at most linearly, unless it declares
@@ -50,7 +51,9 @@ A run fails on:
   baseline, `baselines/<renderer>.json`, plus one timer tick (16 ms) for a phase that acts
   once, and five (80 ms) for loading, which finishes up to 70 ms either side between sweeps. A
   steady phase's slowest frames (the 95th percentile) may take 1.5×, or 3× where tiles land in
-  them. Its GPU time per frame may
+  them, and so may any phase's slowest frame. A steady phase's action, such as a write to the
+  data before each frame, may take 1.25× plus 1 ms. A baseline recorded before the slowest frame
+  and the action were measured leaves them unjudged. Its GPU time per frame may
   take 3× plus 1 ms: the GPU lowers its clocks between stepped frames, so that varies severalfold
   between sweeps, and only a blowup is a regression. Locking the clocks first (as administrator,
   `nvidia-smi --lock-gpu-clocks=<MHz>` on NVIDIA) makes GPU times compare closely. Only the fastest

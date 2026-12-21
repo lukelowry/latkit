@@ -3,13 +3,14 @@
 use super::layers::Layers;
 use crate::Result;
 use crate::expr::{Colormap, ColormapKey};
+use crate::gpu::retired::Retired;
 use crate::gpu::work::Queue;
 
 pub(crate) type Colormaps = Layers<ColormapKey>;
 
 impl Colormaps {
-    pub(crate) fn colormaps(device: &wgpu::Device) -> Colormaps {
-        Layers::new(device, "colormaps", [256, 1], 16)
+    pub(crate) fn colormaps(device: &wgpu::Device, retired: &Retired) -> Colormaps {
+        Layers::new(device, retired, "colormaps", [256, 1], 16)
     }
 
     /// The layer holding `colormap`, uploading it the first time.

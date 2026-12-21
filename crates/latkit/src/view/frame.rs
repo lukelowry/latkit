@@ -665,7 +665,7 @@ impl View {
     /// arrived, including those that just did, and shares the domains the marks then map through.
     fn stream(&mut self, inner: &mut Inner, simplify: bool) {
         let gpu = self.gpu.clone();
-        self.lay_out_drawings();
+        self.lay_out_drawings(&mut inner.frame.upload);
         self.sync(inner, simplify);
         let uploaded = inner.arena.pump(&gpu.0.queue, inner.frame.upload);
         inner.frame.upload = inner.frame.upload.saturating_sub(uploaded);
@@ -919,7 +919,8 @@ impl View {
             if short {
                 self.found_no_room(inner);
             }
-            if !ready {
+            // Edges whose endpoints are still being placed would end at vertices not resident yet.
+            if !ready || self.drawings.iter().any(|(key, drawn)| key.0 == name && drawn.placing()) {
                 continue;
             }
             if !marks.iter().all(|&i| self.room_for(i, inner)) {

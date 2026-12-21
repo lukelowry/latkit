@@ -225,6 +225,9 @@ impl Inner {
             self.frame =
                 Allowance { drawn: Vec::new(), upload: self.budget.upload_per_frame, draw: self.budget.draw_per_frame };
             self.arena.begin_frame(device, queue);
+            // Everything else held on the GPU takes from the pool's room for cached pages.
+            let beside = queue.retired().held().saturating_sub(self.arena.allocated());
+            self.arena.leave(device, self.budget.bytes.saturating_sub(beside));
             self.tiles.trim(self.budget.tiles);
             if let Some(granted) = self.arena.refused() {
                 self.lower(granted);
@@ -314,8 +317,11 @@ pub struct Budget {
     /// GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's
     /// per-row state. A table too large for a view's share draws as a paged table, with only the
     /// pages the camera needs, so it always fits. Pages no view draws stay cached in the rest of
-    /// the budget, and the least recently drawn are evicted first. Frames a dataset forgot are
-    /// freed instead, so a recording that forgets its oldest frames keeps only what it holds.
+    /// the budget, and the least recently drawn are evicted first. Everything else held on the
+    /// GPU ([`held`](Gpu::held) counts it all) takes from that rest: the more tables, screen
+    /// records, scratch, and render targets there are, the fewer pages stay cached. Frames a
+    /// dataset forgot are freed instead, so a recording that forgets its oldest frames keeps only
+    /// what it holds.
     /// Defaults to half the device's addressable word-texture capacity, at most 1 GiB. The page
     /// pool grows as data needs it and never shrinks, so set the budget before drawing data. A
     /// device without the memory to grow the pool further uses no more than it gave, and so does
@@ -550,12 +556,12 @@ impl Gpu {
                 screen: screen::Screen::new(&device, queue.retired()),
                 pieces: arena::Pieces::default(),
                 pipelines: Pipelines::new(&device, counters.clone(), gpu.clone()),
-                colormaps: Colormaps::colormaps(&device),
+                colormaps: Colormaps::colormaps(&device, queue.retired()),
                 dictionaries: Dictionaries::default(),
                 packed: Packed::new(counters.clone()),
                 tiles: crate::tiles::Cache::default(),
                 atlas: Atlas::new(&device, counters.clone(), queue.retired()),
-                icons: Icons::icons(&device),
+                icons: Icons::icons(&device, queue.retired()),
                 readbacks: Readbacks::counted(counters.clone(), queue.retired()),
                 host: None,
                 asked: Budget::default(),
@@ -676,6 +682,14 @@ impl Gpu {
     /// Bytes resident on the GPU for all its views: data pages and each view's per-row state.
     pub fn resident(&self) -> u64 {
         self.0.lock().arena.resident()
+    }
+
+    /// Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
+    /// is the page pool at the size it grew to, each view's tables and render targets, screen
+    /// records, scratch, and the text atlas. [`resident`](Gpu::resident) is the part of the pool
+    /// in use.
+    pub fn held(&self) -> u64 {
+        self.0.queue.retired().held()
     }
 
     /// Bytes waiting to upload, across all its views.

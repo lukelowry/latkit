@@ -1618,6 +1618,12 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 `readonly` **`resident`**`: number` [¶](#gpu-resident){.headerlink}
 : Bytes of GPU memory the views draw from: data pages and each view's per-row data.
 
+{#gpu-held .member}
+`readonly` **`held`**`: number` [¶](#gpu-held){.headerlink}
+: Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
+  is the page pool at the size it grew to, each view's tables and render targets, screen
+  records, scratch, and the text atlas. [`Gpu.resident`](#gpu-resident) is the part of the pool in use.
+
 {#gpu-uploading .member}
 `readonly` **`uploading`**`: number` [¶](#gpu-uploading){.headerlink}
 : Bytes waiting to upload to the GPU, across all its views.

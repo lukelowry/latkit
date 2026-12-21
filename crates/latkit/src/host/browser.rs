@@ -43,7 +43,14 @@ fn pump(run: &js_sys::Function, workers: usize) {
     loop {
         let next = QUEUE.with(|queue| queue.borrow_mut().next(workers));
         let Some((job, resolver)) = next else { return };
-        let bytes = js_sys::Uint8Array::from(&job.into_bytes()[..]);
+        // Each piece is copied once, from where the data stores it to the worker's bytes.
+        let bytes = js_sys::Uint8Array::new_with_length(job.pieces().map(<[u8]>::len).sum::<usize>() as u32);
+        let mut at = 0;
+        for piece in job.pieces().filter(|piece| !piece.is_empty()) {
+            let end = at + piece.len() as u32;
+            bytes.subarray(at, end).copy_from(piece);
+            at = end;
+        }
         let promise = run.call1(&JsValue::NULL, &bytes).map(js_sys::Promise::from);
         let run = run.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -62,7 +69,8 @@ fn pump(run: &js_sys::Function, workers: usize) {
 }
 
 impl Browser {
-    /// Runs views' jobs with `run`, which takes a job's bytes as a `Uint8Array` and returns a
+    /// Runs views' jobs with `run`, which takes a job's bytes as a `Uint8Array` of its own, free
+    /// to transfer, and returns a
     /// promise of its answer's bytes: those of [`Job::answer`] on the job rebuilt from them, which
     /// carry the job's result or its failure. `run` should pass jobs to workers that each hold a
     /// module built to run them, as the npm package's do. Jobs queue here, and `run` gets one only

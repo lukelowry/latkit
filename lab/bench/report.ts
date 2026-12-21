@@ -32,9 +32,11 @@ export function report(list: Listed[], { summaries, exponents }: Verdict): strin
         [steady ? 'cpu ms/frame' : 'ms', (s) => s.time, ms, e?.time],
         // A view reports the median GPU time of its last frames measured, which only a steady
         // phase draws enough frames of its own to set.
+        ...(steady ? [['cpu95 ms/frame', (s: Summary) => s.tail, ms, undefined] as Row] : []),
+        ['worst ms/frame', (s) => s.worst, ms, undefined],
         ...(steady
           ? [
-              ['cpu95 ms/frame', (s: Summary) => s.tail, ms, undefined] as Row,
+              ['act ms/frame', (s: Summary) => s.act, ms, undefined] as Row,
               ['gpu ms/frame', (s: Summary) => s.gpu, ms, e?.gpu] as Row,
             ]
           : []),

@@ -4,7 +4,10 @@
 //! exactly itself.
 //!
 //! A job is bytes in and bytes out, so a thread, or a worker with a module of its own, can run it
-//! with nothing shared. Only [`Job::run`] reaches the code that does a job's work, so a module
+//! with nothing shared. It holds its bytes in pieces: what it wrote itself, and the arrays it
+//! reads, shared as the data stores them. A large column is copied once, to where the job runs,
+//! and what a job needs of each row, as a pyramid needs its place, is computed there, not on the
+//! frame that asks. Only [`Job::run`] reaches the code that does a job's work, so a module
 //! that never calls it, as the browser's drawing module does not, carries none of that code. A job
 //! that fails says why: [`Job::run`] returns the error, and where the result crosses back as bytes,
 //! [`Job::answer`] carries it and [`Job::answered`] reads it.
@@ -15,10 +18,11 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::data::{
-    GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
+    Buffer, GeometryBuilder, Id, Name, Patch, Reference, Table, UNWIRED, Value, Values, read_values, values_bytes,
 };
-use crate::derive::pyramid::{Leveling, Places, Placing};
-use crate::derive::sight::Domain;
+use crate::derive::pyramid::{Places, Placing};
+use crate::expr::Expr;
+use crate::expr::cpu::Rows;
 use crate::geo::mvt::Kind as Geometry;
 use crate::geo::shapes::{earth_path, triangles};
 use crate::geo::tiles::{Decoded, decode};
@@ -29,11 +33,177 @@ use crate::{Direction, Error, Layered, Layout, Result};
 
 /// Work latkit hands its [`Host`](super::Host) to run in the background: bytes in, bytes out.
 ///
-/// A host that runs jobs elsewhere sends the job's [`into_bytes`](Job::into_bytes) there, rebuilds
-/// it with [`from_bytes`](Job::from_bytes), runs it with [`answer`](Job::answer), sends those bytes
-/// back, and resolves the job with what [`answered`](Job::answered) reads from them.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Job(Vec<u8>);
+/// A host that runs jobs elsewhere writes the job's [`pieces`](Job::pieces) there, one after
+/// another, rebuilds it from those bytes with [`from_bytes`](Job::from_bytes), runs it with
+/// [`answer`](Job::answer), sends those bytes back, and resolves the job with what
+/// [`answered`](Job::answered) reads from them.
+#[derive(Clone)]
+pub struct Job(Vec<Piece>);
+
+/// A run of a job's bytes: bytes written for it, bytes it shares with what fetched them, or a
+/// page of numbers shared as the data stores it.
+#[derive(Clone)]
+enum Piece {
+    Bytes(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+    Stored(Stored),
+}
+
+/// A page of numbers as the data stores it.
+#[derive(Clone)]
+enum Stored {
+    F64(Buffer<f64>),
+    F32(Buffer<f32>),
+    I32(Buffer<i32>),
+    U32(Buffer<u32>),
+    U64(Buffer<u64>),
+}
+
+impl Stored {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Stored::F64(values) => bytemuck::cast_slice(values),
+            Stored::F32(values) => bytemuck::cast_slice(values),
+            Stored::I32(values) => bytemuck::cast_slice(values),
+            Stored::U32(values) => bytemuck::cast_slice(values),
+            Stored::U64(values) => bytemuck::cast_slice(values),
+        }
+    }
+
+    /// The code its storage is written as, and its value count.
+    fn head(&self) -> (u32, usize) {
+        match self {
+            Stored::F64(values) => (0, values.len()),
+            Stored::F32(values) => (1, values.len()),
+            Stored::I32(values) => (2, values.len()),
+            Stored::U32(values) => (3, values.len()),
+            Stored::U64(values) => (4, values.len()),
+        }
+    }
+}
+
+/// A number per row for a job to read: each page's values as the data stores them.
+pub(crate) struct Numbers(Vec<Stored>);
+
+impl Numbers {
+    /// `expr` for every row of `rows`. A plain numeric field shares its pages as stored, so
+    /// nothing is computed here. Anything else is evaluated here, as `f32`.
+    pub(crate) fn of(rows: &Rows<'_>, expr: &Expr) -> Numbers {
+        let Some(column) = rows.stored(expr) else {
+            return Numbers(vec![Stored::F32(rows.numbers(expr, |v| v as f32).into())]);
+        };
+        let stored = |values: &Values| {
+            use crate::data::Array;
+            match (&values.array, &values.valid) {
+                (Array::F64(v), None) => Stored::F64(v.clone()),
+                (Array::F32(v), None) => Stored::F32(v.clone()),
+                (Array::I32(v), None) => Stored::I32(v.clone()),
+                (Array::U32(v), None) => Stored::U32(v.clone()),
+                (Array::U64(v), None) => Stored::U64(v.clone()),
+                _ => {
+                    let mut numbers = Vec::with_capacity(values.len());
+                    values.extend_numbers(&mut numbers, |x| x.unwrap_or(f64::NAN) as f32);
+                    Stored::F32(numbers.into())
+                }
+            }
+        };
+        Numbers(column.pages().iter().map(|page| stored(&page.values)).collect())
+    }
+}
+
+/// Where a table's rows lie, for a pyramid job to read: nowhere, each row's x and y, or per row
+/// the box its geometry spans (west, south, east, north as `f32`, NaN-free and inverted when the
+/// row has no point).
+pub(crate) enum Located {
+    Nowhere,
+    Points([Numbers; 2]),
+    Boxes(Buffer<f32>),
+}
+
+/// One table for a pyramid job to place, with what places its rows as the data stores it. The
+/// job reads it into a [`Placing`], so the frame that asks computes nothing per row.
+pub(crate) struct PyramidTable<'a> {
+    pub(crate) rows: u32,
+    /// See [`Placing::leveled`].
+    pub(crate) leveled: bool,
+    /// See [`Placing::answered`].
+    pub(crate) answered: bool,
+    pub(crate) located: Located,
+    /// Each row's priority, higher first. `None` when all rows are equal.
+    pub(crate) priority: Option<Numbers>,
+    /// For an edge table placed by its endpoints: the index of the table they reference, and each
+    /// endpoint's reference.
+    pub(crate) ends: Option<(u32, Vec<&'a Reference>)>,
+}
+
+/// A job being written: its bytes so far, and the arrays joined into them as the data stores them.
+struct Writing {
+    pieces: Vec<Piece>,
+    out: Out,
+}
+
+impl Writing {
+    /// A job of `kind`, with room for `rest` bytes of its own after it.
+    fn new(kind: Kind, rest: usize) -> Writing {
+        Writing { pieces: Vec::new(), out: job(kind, rest) }
+    }
+
+    /// Joins `piece` after everything written so far.
+    fn join(&mut self, piece: Piece) {
+        if !self.out.0.is_empty() {
+            self.pieces.push(Piece::Bytes(std::mem::take(&mut self.out.0)));
+        }
+        self.pieces.push(piece);
+    }
+
+    /// Joins a number per row: each page's storage and length, then the pages. [`read_numbers`]
+    /// reads them.
+    fn numbers(&mut self, numbers: &Numbers) {
+        self.out.len(numbers.0.len());
+        for page in &numbers.0 {
+            let (storage, len) = page.head();
+            self.out.u32(storage);
+            self.out.len(len);
+        }
+        numbers.0.iter().for_each(|page| self.join(Piece::Stored(page.clone())));
+    }
+
+    /// Joins exactly `rows` target rows of `reference`, unwired past a shorter reference's end.
+    fn targets(&mut self, reference: &Reference, rows: usize) {
+        let mut left = rows;
+        for targets in reference.target_pages() {
+            let n = targets.len().min(left);
+            if n > 0 {
+                self.join(Piece::Stored(Stored::U32(if n < targets.len() { targets.slice(0..n) } else { targets })));
+            }
+            left -= n;
+        }
+        if left > 0 {
+            self.out.pod(&vec![UNWIRED; left]);
+        }
+    }
+
+    fn finish(mut self) -> Job {
+        if !self.out.0.is_empty() || self.pieces.is_empty() {
+            self.pieces.push(Piece::Bytes(self.out.0));
+        }
+        Job(self.pieces)
+    }
+}
+
+impl From<Out> for Job {
+    fn from(out: Out) -> Job {
+        Job(vec![Piece::Bytes(out.0)])
+    }
+}
+
+impl PartialEq for Job {
+    fn eq(&self, other: &Job) -> bool {
+        self.pieces().flatten().eq(other.pieces().flatten())
+    }
+}
+
+impl Eq for Job {}
 
 /// A job's type, stored as its first word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,19 +320,35 @@ pub(crate) struct Placement<'a> {
 impl Job {
     /// Rebuilds a job from its bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> Job {
-        Job(bytes)
+        Job(vec![Piece::Bytes(bytes)])
     }
 
-    /// The job as bytes.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
+    /// The job's bytes, in order, in the pieces it holds them in. A host that runs jobs elsewhere
+    /// writes each piece straight to where the job goes, so no piece is copied twice.
+    pub fn pieces(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().map(|piece| match piece {
+            Piece::Bytes(bytes) => &bytes[..],
+            Piece::Shared(bytes) => &bytes[..],
+            Piece::Stored(stored) => stored.bytes(),
+        })
+    }
+
+    /// The job as bytes: its [`pieces`](Job::pieces), one after another.
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        if let [Piece::Bytes(bytes)] = &mut self.0[..] {
+            return std::mem::take(bytes);
+        }
+        let mut bytes = Vec::with_capacity(self.pieces().map(<[u8]>::len).sum());
+        self.pieces().for_each(|piece| bytes.extend_from_slice(piece));
+        bytes
     }
 
     /// Runs the job and returns its result: a patch of rows by id, lane words, shape columns, a
     /// pyramid's order and tiles, or an image file. Errors if the job's input cannot be read, as
     /// GeoJSON or a tile that is not one, with where and why, or if its bytes are not a job.
     pub fn run(self) -> Result<Vec<u8>> {
-        let mut input = In::new(&self.0);
+        let bytes = self.into_bytes();
+        let mut input = In::new(&bytes);
         let kind = input.u32().and_then(Kind::from_code).ok_or_else(unread)?;
         match kind {
             Kind::Image => run_image(&mut input),
@@ -186,7 +372,7 @@ impl Job {
                 let payload = input.rest();
                 crate::data::Samples::check_span(table, field, level, expected, rows, payload)?;
                 let len = payload.len();
-                let mut bytes = self.0;
+                let mut bytes = bytes;
                 let start = bytes.len() - len;
                 bytes.copy_within(start.., 0);
                 bytes.truncate(len);
@@ -261,16 +447,22 @@ impl Job {
         }
         out.len(placement.links.len());
         out.pod(placement.links);
-        Job(out.0)
+        out.into()
     }
 
     /// A job computing `shaping` for every row of each geometry column in `parts`. Its result holds
     /// each part's shapes, read by [`shapes_answer`].
     pub(crate) fn shapes(shaping: Shaping, parts: &[Values]) -> Job {
-        let mut out = job(Kind::Shapes, 0);
-        out.u32(shaping.code());
-        write_columns(&mut out, parts);
-        Job(out.0)
+        // As `write_columns` writes them, each column's bytes joined without a copy.
+        let mut job = Writing::new(Kind::Shapes, 8 + 4 * parts.len());
+        job.out.u32(shaping.code());
+        job.out.len(parts.len());
+        for values in parts {
+            let bytes = values_bytes(values);
+            job.out.len(bytes.len());
+            job.join(Piece::Bytes(bytes));
+        }
+        job.finish()
     }
 
     /// Checks that an archived field span contains exactly its manifest's occupied ranges.
@@ -280,26 +472,27 @@ impl Job {
         level: u32,
         expected: impl ExactSizeIterator<Item = Range<u64>>,
         rows: usize,
-        bytes: &[u8],
+        bytes: &Arc<Vec<u8>>,
     ) -> Job {
-        let mut out = job(Kind::TimeSpan, 64 + bytes.len() + expected.len() * 16);
-        out.str(table);
-        out.str(field);
-        out.u32(level);
-        out.len(rows);
-        out.len(expected.len());
+        let mut job = Writing::new(Kind::TimeSpan, 64 + expected.len() * 16);
+        job.out.str(table);
+        job.out.str(field);
+        job.out.u32(level);
+        job.out.len(rows);
+        job.out.len(expected.len());
         for range in expected {
-            out.u64(range.start);
-            out.u64(range.end);
+            job.out.u64(range.start);
+            job.out.u64(range.end);
         }
-        out.bytes(bytes);
-        Job(out.0)
+        job.join(Piece::Shared(bytes.clone()));
+        job.finish()
     }
 
     /// A job decoding tile `key` from `bytes`, optionally gzip-compressed, into rows of `tables`
     /// with their derived shapes. Its result is a patch per table, which [`tile_answer`] reads.
-    pub(crate) fn tile(key: TileKey, tables: &[Decoded], bytes: &[u8]) -> Job {
-        let mut out = job(Kind::Tile, 64 + bytes.len());
+    pub(crate) fn tile(key: TileKey, tables: &[Decoded], bytes: &Arc<Vec<u8>>) -> Job {
+        let mut job = Writing::new(Kind::Tile, 64);
+        let out = &mut job.out;
         out.u32(u32::from(key.z));
         out.u32(key.x);
         out.u32(key.y);
@@ -313,8 +506,8 @@ impl Job {
                 out.u32(shaping.code());
             }
         }
-        out.bytes(bytes);
-        Job(out.0)
+        job.join(Piece::Shared(bytes.clone()));
+        job.finish()
     }
 
     /// A job encoding `image` as a PNG or lossless WebP file, for a host that cannot write that
@@ -327,7 +520,7 @@ impl Job {
         out.u32(image.size[0]);
         out.u32(image.size[1]);
         out.bytes(&image.rgba);
-        Job(out.0)
+        out.into()
     }
 
     /// A job that reads GeoJSON `bytes`, since GeoJSON can be large. Its result is the patch that
@@ -335,7 +528,7 @@ impl Job {
     pub(crate) fn geojson(bytes: &[u8]) -> Job {
         let mut out = job(Kind::GeoJson, bytes.len());
         out.bytes(bytes);
-        Job(out.0)
+        out.into()
     }
 
     /// A job assigning each edge row a lane among the rows joining the same two vertices, from the
@@ -343,65 +536,55 @@ impl Job {
     /// result is every row's lane word as a little-endian `u32`, or no bytes when no two rows share
     /// endpoints.
     pub(crate) fn lanes(rows: usize, from: &Reference, to: &Reference) -> Job {
-        let mut out = job(Kind::Lanes, 4 + 8 * rows);
-        out.len(rows);
-        // Exactly `rows` targets of each end, unwired past a shorter reference's end.
-        for end in [from, to] {
-            let mut left = rows;
-            end.each_targets(|targets| {
-                let n = targets.len().min(left);
-                out.pod(&targets[..n]);
-                left -= n;
-            });
-            out.pod(&vec![UNWIRED; left]);
-        }
-        Job(out.0)
+        let mut job = Writing::new(Kind::Lanes, 4);
+        job.out.len(rows);
+        job.targets(from, rows);
+        job.targets(to, rows);
+        job.finish()
     }
 
-    /// A job grouping the rows of `leveling`'s tables into tiles, all of one dataset's tables at
-    /// once. Its result holds each table's pyramid, read by
+    /// A job grouping the rows of `tables` into tiles, all of one dataset's tables at once, in the
+    /// earth's square if `earth`, else the plane square around their rows. A table that an edge
+    /// table's endpoints reference comes before that edge table. Its result holds that square and
+    /// each answered table's bounds and pyramid, read by
     /// [`Pyramid::read`](crate::derive::pyramid::Pyramid::read).
-    pub(crate) fn pyramid(leveling: &Leveling) -> Job {
-        let size = |table: &Placing| {
-            let places = match &table.places {
-                Places::None => 0,
-                Places::Points(points) => size_of_val(&points[..]),
-                Places::Boxes(boxes) => size_of_val(&boxes[..]),
-            };
-            let ends = table.ends.as_ref().map_or(0, |(_, ends)| 8 + ends.iter().map(|e| 4 * e.len()).sum::<usize>());
-            8 + places + size_of_val(&table.priority[..]) + ends
-        };
-        let mut out = job(Kind::Pyramid, 36 + leveling.tables.iter().map(size).sum::<usize>());
-        out.pod(&leveling.domain.words());
-        out.len(leveling.tables.len());
-        for table in &leveling.tables {
-            let places = match &table.places {
-                Places::None => 0,
-                Places::Points(_) => 1,
-                Places::Boxes(_) => 2,
+    pub(crate) fn pyramid(earth: bool, tables: &[PyramidTable<'_>]) -> Job {
+        let mut job = Writing::new(Kind::Pyramid, 8 + 64 * tables.len());
+        job.out.u32(u32::from(earth));
+        job.out.len(tables.len());
+        for table in tables {
+            let located = match &table.located {
+                Located::Nowhere => 0,
+                Located::Points(_) => 1,
+                Located::Boxes(_) => 2,
             };
             let flags = u32::from(table.leveled)
                 | u32::from(table.answered) << 1
-                | places << 2
-                | u32::from(!table.priority.is_empty()) << 4
+                | located << 2
+                | u32::from(table.priority.is_some()) << 4
                 | u32::from(table.ends.is_some()) << 5;
-            out.u32(table.rows);
-            out.u32(flags);
-            match &table.places {
-                Places::None => {}
-                Places::Points(points) => out.pod(&points[..]),
-                Places::Boxes(boxes) => out.pod(&boxes[..]),
+            job.out.u32(table.rows);
+            job.out.u32(flags);
+            match &table.located {
+                Located::Nowhere => {}
+                Located::Points([x, y]) => {
+                    job.numbers(x);
+                    job.numbers(y);
+                }
+                Located::Boxes(boxes) => job.join(Piece::Stored(Stored::F32(boxes.clone()))),
             }
-            out.pod(&table.priority[..]);
+            if let Some(priority) = &table.priority {
+                job.numbers(priority);
+            }
             if let Some((target, ends)) = &table.ends {
-                out.u32(*target);
-                out.len(ends.len());
+                job.out.u32(*target);
+                job.out.len(ends.len());
                 for end in ends {
-                    out.pod(&end[..]);
+                    job.targets(end, table.rows as usize);
                 }
             }
         }
-        Job(out.0)
+        job.finish()
     }
 }
 
@@ -445,7 +628,7 @@ fn job(kind: Kind, rest: usize) -> Out {
 
 impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Job").field(&self.0.len()).finish()
+        f.debug_tuple("Job").field(&self.pieces().map(<[u8]>::len).sum::<usize>()).finish()
     }
 }
 
@@ -568,8 +751,34 @@ fn run_image(input: &mut In<'_>) -> Result<Vec<u8>> {
     Ok(file)
 }
 
+/// Reads the number of each of `rows` rows that [`Writing::numbers`] joined, as `f32`. Each goes
+/// through `f64`, as a number evaluated on the frame does, so both round alike.
+fn read_numbers(input: &mut In<'_>, rows: usize) -> Option<Vec<f32>> {
+    let pages = input.u32()? as usize;
+    let heads = (0..pages).map(|_| Some((input.u32()?, input.u32()? as usize))).collect::<Option<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(rows);
+    for (storage, len) in heads {
+        macro_rules! each {
+            ($number:ty, $wide:expr) => {{
+                let bytes = input.bytes(len.checked_mul(size_of::<$number>())?)?;
+                let (values, _) = bytes.as_chunks::<{ size_of::<$number>() }>();
+                out.extend(values.iter().map(|value| $wide(<$number>::from_le_bytes(*value)) as f32));
+            }};
+        }
+        match storage {
+            0 => each!(f64, |x: f64| x),
+            1 => each!(f32, f64::from),
+            2 => each!(i32, f64::from),
+            3 => each!(u32, f64::from),
+            4 => each!(u64, |x: u64| x as f64),
+            _ => return None,
+        }
+    }
+    (out.len() == rows).then_some(out)
+}
+
 fn run_pyramid(input: &mut In<'_>) -> Option<Vec<u8>> {
-    let domain = Domain::from_words(input.pod::<f64>(4)?.try_into().ok()?);
+    let earth = input.u32()? != 0;
     let count = input.u32()?;
     let mut tables = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -578,11 +787,14 @@ fn run_pyramid(input: &mut In<'_>) -> Option<Vec<u8>> {
         let n = rows as usize;
         let has = |bit: u32| flags & 1 << bit != 0;
         let places = match flags >> 2 & 3 {
-            1 => Places::Points(input.pod::<[f32; 2]>(n)?.into()),
+            1 => {
+                let (x, y) = (read_numbers(input, n)?, read_numbers(input, n)?);
+                Places::Points(x.into_iter().zip(y).map(|(x, y)| [x, y]).collect())
+            }
             2 => Places::Boxes(input.pod::<[f32; 4]>(n)?.into()),
             _ => Places::None,
         };
-        let priority = if has(4) { input.pod::<f32>(n)?.into() } else { Arc::from([]) };
+        let priority = if has(4) { read_numbers(input, n)?.into() } else { Arc::from([]) };
         let ends = if has(5) {
             let target = input.u32()?;
             let count = input.u32()?;
@@ -592,7 +804,7 @@ fn run_pyramid(input: &mut In<'_>) -> Option<Vec<u8>> {
         };
         tables.push(Placing { rows, leveled: has(0), answered: has(1), places, priority, ends });
     }
-    Some(crate::derive::pyramid::encode(&crate::derive::pyramid::answer(&Leveling { domain, tables })))
+    Some(crate::derive::pyramid::answered(earth, tables))
 }
 
 fn run_lanes(input: &mut In<'_>) -> Option<Vec<u8>> {
@@ -681,6 +893,51 @@ mod tests {
     }
 
     #[test]
+    fn a_pyramid_job_reads_each_rows_place_as_the_data_stores_it() {
+        use crate::derive::pyramid::Pyramid;
+        use crate::derive::sight::Domain;
+        let data = crate::Data::new("g");
+        let vertices =
+            Table::new("V", crate::Ids::count(3)).field("x", vec![0.0, 4.0, 2.0]).field("y", vec![1.0, 2.0, 3.0]);
+        let edges = Table::new("E", crate::Ids::count(2)).reference("a", "V", vec![0_u64, 2]).reference(
+            "b",
+            "V",
+            vec![2_u64, 0],
+        );
+        data.apply(Patch::new().set(vertices).set(edges)).expect("valid");
+        let data = data.snapshot();
+        let (vertices, edges) = (data.table("V").expect("set"), data.table("E").expect("set"));
+        let rows = Rows::new(vertices, std::slice::from_ref(&data));
+        let end = |name: &str| match edges.field_named(name) {
+            Some(crate::data::Field::Reference(reference)) => reference,
+            _ => panic!("a reference"),
+        };
+        // x crosses as stored, y is more than a field and is evaluated here, and the edges' ends
+        // cross as their references store them.
+        let located =
+            Located::Points([Numbers::of(&rows, &crate::field("x")), Numbers::of(&rows, &(crate::field("y") * 2.0))]);
+        let tables = [
+            PyramidTable { rows: 3, leveled: true, answered: true, located, priority: None, ends: None },
+            PyramidTable {
+                rows: 2,
+                leveled: true,
+                answered: true,
+                located: Located::Nowhere,
+                priority: None,
+                ends: Some((0, vec![end("a"), end("b")])),
+            },
+        ];
+        let job = Job::pyramid(false, &tables);
+        assert!(job.pieces().count() > 4, "each stored page is a piece of its own");
+        let answer = Job::from_bytes(job.into_bytes()).run().expect("pyramids");
+        let (domain, pyramids) = Pyramid::read(&answer);
+        let around = [0.0, 2.0, 4.0, 6.0];
+        assert_eq!(domain, Domain::plane(around), "the job finds the square its rows tile");
+        let read: Vec<_> = pyramids.iter().map(|(table, bounds, pyramid)| (*table, *bounds, pyramid.rows())).collect();
+        assert_eq!(read, [(0, Some(around), 3), (1, None, 2)]);
+    }
+
+    #[test]
     fn an_image_job_writes_the_files_a_canvas_cannot_write_exactly() {
         let image = crate::Image::new([2, 1], vec![255, 0, 0, 128, 0, 0, 255, 255]).expect("an image");
         assert!(!image.opaque());
@@ -706,7 +963,7 @@ mod tests {
         // Run elsewhere, the same error crosses back in the answer.
         let elsewhere = Job::from_bytes(geojson("{\"type\": \"Feature\", \"geometry\": 3}").into_bytes()).answer();
         assert_eq!(Job::answered(elsewhere), Err(here));
-        let tile = Job::tile(TileKey { z: 3, x: 1, y: 2 }, &[], &[0xff; 9]).run().unwrap_err();
+        let tile = Job::tile(TileKey { z: 3, x: 1, y: 2 }, &[], &Arc::new(vec![0xff; 9])).run().unwrap_err();
         assert_eq!(tile.to_string(), "3/1/2: not a vector tile");
     }
 
@@ -720,7 +977,7 @@ mod tests {
         // A job with nothing to say answers with a result of no bytes, which is no failure.
         let mut no_rows = job(Kind::Lanes, 4);
         no_rows.len(0);
-        assert_eq!(Job::answered(Job(no_rows.0).answer()), Ok(Vec::new()));
+        assert_eq!(Job::answered(Job::from(no_rows).answer()), Ok(Vec::new()));
     }
 
     #[test]

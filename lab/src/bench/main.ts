@@ -93,7 +93,18 @@ async function run(name: string, size: number): Promise<Run> {
     moving: scenario.moving,
     heap,
   });
-  const none = { frames: 0, cpu: 0, cpu95: 0, gpu: 0, resident: 0, heap: heap(), steady: false };
+  const none = {
+    frames: 0,
+    cpu: 0,
+    cpu95: 0,
+    worst: 0,
+    act: 0,
+    gpu: 0,
+    resident: 0,
+    held: 0,
+    heap: heap(),
+    steady: false,
+  };
   // Each phase announces its start, so a page that stops responding shows where it stopped.
   const named = <T>(phase: string, run: () => Promise<T>) => {
     console.debug(`phase ${phase}`);

@@ -748,6 +748,7 @@ mod tests {
     /// it settles with no work late.
     fn settle(gpu: &crate::Gpu, view: &mut View, time: &mut f64) {
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("list test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
@@ -905,6 +906,7 @@ mod tests {
         view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 50.0, bearing: 0.0 });
         view.set_sources([data]).unwrap();
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("height order test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
@@ -975,6 +977,7 @@ mod tests {
         view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).unwrap();
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("list invalidation test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },

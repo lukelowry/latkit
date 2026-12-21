@@ -19,7 +19,7 @@ impl Texture {
         label: &'static str,
         format: wgpu::TextureFormat,
     ) -> Texture {
-        let raw = make(device, label, format, [1; 2]);
+        let raw = make(device, retired, label, format, [1; 2]);
         let view = raw.create_view(&wgpu::TextureViewDescriptor::default());
         Texture { raw, view, label, format, retired: retired.clone() }
     }
@@ -32,7 +32,7 @@ impl Texture {
         let limit = device.limits().max_texture_dimension_2d;
         assert!(size.iter().all(|&n| n <= limit), "scratch texture exceeds device dimensions");
         let next = [size[0].max(before[0]), size[1].max(before[1])].map(|n| n.next_power_of_two().min(limit));
-        let raw = make(device, self.label, self.format, next);
+        let raw = make(device, &self.retired, self.label, self.format, next);
         self.view = raw.create_view(&wgpu::TextureViewDescriptor::default());
         self.retired.retire(std::mem::replace(&mut self.raw, raw));
         true
@@ -45,8 +45,14 @@ impl Drop for Texture {
     }
 }
 
-fn make(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, size: [u32; 2]) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
+fn make(
+    device: &wgpu::Device,
+    retired: &Retired,
+    label: &str,
+    format: wgpu::TextureFormat,
+    size: [u32; 2],
+) -> wgpu::Texture {
+    let desc = wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
         mip_level_count: 1,
@@ -58,5 +64,6 @@ fn make(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, size: [
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    })
+    };
+    retired.texture(device, &desc)
 }

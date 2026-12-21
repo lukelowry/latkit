@@ -62,6 +62,7 @@ pub(crate) fn take_read(buffer: &wgpu::Buffer, size: u64) -> Option<Vec<u8>> {
 
 /// Word stores remain array textures even when only their first layer is allocated.
 /// The public descriptor has no array target, so choose it before allocating storage.
+#[expect(clippy::disallowed_methods, reason = "gpu::retired::Retired calls this and counts what it makes")]
 pub(crate) fn array_texture(device: &wgpu::Device, desc: &wgpu::TextureDescriptor<'_>) -> wgpu::Texture {
     let Some(device) = device.as_custom::<device::Device>() else {
         // An application-owned wgpu device may infer the array target from its layer count.

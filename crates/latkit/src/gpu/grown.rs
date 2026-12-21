@@ -19,7 +19,7 @@ impl Grown {
         label: &'static str,
         usage: wgpu::BufferUsages,
     ) -> Grown {
-        Grown { buffer: buffer(device, label, usage, 256), label, usage, retired: retired.clone() }
+        Grown { buffer: buffer(device, retired, label, usage, 256), label, usage, retired: retired.clone() }
     }
 
     /// Makes room for `bytes`. Returns true when it replaced the buffer, losing its contents.
@@ -27,7 +27,7 @@ impl Grown {
         if bytes <= self.buffer.size() {
             return false;
         }
-        let buffer = buffer(device, self.label, self.usage, (bytes + bytes / 2).next_multiple_of(256));
+        let buffer = buffer(device, &self.retired, self.label, self.usage, (bytes + bytes / 2).next_multiple_of(256));
         self.retired.retire(std::mem::replace(&mut self.buffer, buffer));
         true
     }
@@ -41,11 +41,18 @@ impl Drop for Grown {
 
 /// Creates a buffer for `usage` that writes can copy into. Its size is `bytes`, rounded up to at
 /// least 256 and to whole words.
-pub(crate) fn buffer(device: &wgpu::Device, label: &str, usage: wgpu::BufferUsages, bytes: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+pub(crate) fn buffer(
+    device: &wgpu::Device,
+    retired: &Retired,
+    label: &str,
+    usage: wgpu::BufferUsages,
+    bytes: u64,
+) -> wgpu::Buffer {
+    let desc = wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.max(256).next_multiple_of(4),
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    })
+    };
+    retired.buffer(device, &desc)
 }

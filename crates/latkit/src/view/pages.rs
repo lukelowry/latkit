@@ -309,7 +309,7 @@ impl<'g> Builder<'g> {
                             let id = self.gpu.packed.ranked(page.id, order.id());
                             let key = PageKey::of(id, Words::Bits, false);
                             let need = page.values.len() as u32;
-                            self.push(key, need, || Content::Computed(packed::ranked_page(reference, p, order)));
+                            self.push(key, need, || packed::ranked_page(reference, p, order));
                         }
                     }
                     None => self.pages(&reference.rows, Words::Bits, false),
@@ -356,10 +356,11 @@ impl<'g> Builder<'g> {
         match field {
             Some(Field::Values(values, _)) if column.words == Words::Codes => {
                 let field = (packing.table.clone(), packing.field.clone());
+                // Each page is coded when asked for, so the dictionary holds its texts.
                 self.held_pages(drawing, &packing, Some(values), |gpu, rows| {
-                    let mut codes = gpu.dictionaries.field(data, &field.0, &field.1).rows(values, rows);
+                    let mut codes = gpu.dictionaries.field(data, &field.0, &field.1).rows(values, &rows);
                     codes.resize(wgsl::PAGE_ROWS as usize, wgsl::MISSING);
-                    codes
+                    Content::Computed(codes)
                 });
             }
             Some(Field::Values(values, _)) if column.words == Words::Path => self.held_path(values, drawing, &packing),
@@ -408,15 +409,15 @@ impl<'g> Builder<'g> {
         }
     }
 
-    /// Appends the page of `packing` in each slot of `drawing`, packed from `source` by `pack` the
-    /// first time it is needed, or `NONE` for a free slot. The order's pages are looked up in one
-    /// pass over the column, and each page of kept rows separately.
+    /// Appends the page of `packing` in each slot of `drawing`, or `NONE` for a free slot. `pack`
+    /// gives the content of a page the pool lacks, from the rows the slot holds. The order's pages
+    /// are looked up in one pass over the column, and each page of kept rows separately.
     fn held_pages(
         &mut self,
         drawing: &Drawing,
         packing: &Packing,
         source: Option<&Column>,
-        pack: impl Fn(&mut Inner, &[u32]) -> Vec<u32>,
+        pack: impl Fn(&mut Inner, Arc<[u32]>) -> Content,
     ) {
         let slots = drawing.slot_count();
         let pages: Vec<u32> = (0..slots)
@@ -439,14 +440,17 @@ impl<'g> Builder<'g> {
             };
             self.list(Some(id));
             let key = PageKey::of(id, packing.words, packing.low);
-            let words = if self.gpu.arena.holds(key, wgsl::PAGE_ROWS) {
-                Vec::new()
+            let content = if self.gpu.arena.holds(key, wgsl::PAGE_ROWS) {
+                None
             } else {
+                // Rows count as packed when the page is, which for most is as it uploads: a
+                // page asked again before the pool has room for it packs nothing twice.
                 let rows = drawing.rows(s);
-                self.gpu.packed.count(rows.len());
-                pack(self.gpu, &rows)
+                let (held, counters) = (rows.len(), self.gpu.packed.counters());
+                Some(pack(self.gpu, rows.into()).counted(held, counters))
             };
-            self.push(key, wgsl::PAGE_ROWS, || Content::Computed(words));
+            self.asks.push((self.words.len(), Ask { key, need: wgsl::PAGE_ROWS, content }));
+            self.words.push(wgsl::NONE);
         }
     }
 
@@ -476,7 +480,8 @@ impl<'g> Builder<'g> {
                 reads: stamp_of((found_for(source.table, reference, Some(other)), other.order)),
                 ..packing(drawing, source, &source.table.name, field, Words::Bits)
             };
-            self.held_pages(drawing, &packing, None, |_, rows| packed::joined(source.table, reference, rows, other));
+            let tables: packed::Joined = Arc::new((source.table.clone(), reference.cloned(), other.clone()));
+            self.held_pages(drawing, &packing, None, |_, rows| packed::joined(tables.clone(), rows));
             return d;
         }
         let pages = join.and_then(|join| join.rows.as_ref()).map_or(&[][..], |rows| &rows.pages[..]);

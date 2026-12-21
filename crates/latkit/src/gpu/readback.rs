@@ -66,12 +66,13 @@ impl Readbacks {
         if let Some(i) = free.iter().position(|b| b.size() == class) {
             return free.swap_remove(i);
         }
-        device.create_buffer(&wgpu::BufferDescriptor {
+        let desc = wgpu::BufferDescriptor {
             label: Some("latkit readback"),
             size: class,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        })
+        };
+        self.retired.buffer(device, &desc)
     }
 }
 

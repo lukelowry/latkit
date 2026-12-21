@@ -48,7 +48,7 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn new(device: &wgpu::Device, retired: &Retired) -> Self {
-        let (texture, size) = make(device, 1);
+        let (texture, size) = make(device, retired, 1);
         Self {
             view: view(&texture),
             layers: layers(&texture),
@@ -67,7 +67,7 @@ impl Screen {
         if records <= self.capacity() {
             return;
         }
-        let (texture, size) = make(device, records);
+        let (texture, size) = make(device, &self.retired, records);
         self.view = view(&texture);
         self.layers = layers(&texture);
         self.size = size;
@@ -181,11 +181,13 @@ fn project_page(
     (points, base)
 }
 
-/// Packs records into power-of-two rows. Additional layers start once a layer reaches `WORD_HEIGHT`.
-fn make(device: &wgpu::Device, records: u32) -> (wgpu::Texture, [u32; 2]) {
+/// Packs records into a power of two of rows. Additional layers start once a layer reaches
+/// `WORD_HEIGHT`, and double from there as a word table's do, so records that grow a little each
+/// frame replace the texture a few times, not every frame.
+fn make(device: &wgpu::Device, retired: &Retired, records: u32) -> (wgpu::Texture, [u32; 2]) {
     let width = records.max(1).next_power_of_two().min(WORD_WIDTH / 4);
-    let rows = records.max(1).div_ceil(width);
-    let height = rows.next_power_of_two().min(WORD_HEIGHT);
+    let rows = records.max(1).div_ceil(width).next_power_of_two();
+    let height = rows.min(WORD_HEIGHT);
     let groups = rows.div_ceil(height);
     let desc = wgpu::TextureDescriptor {
         label: Some("latkit screen"),
@@ -197,11 +199,7 @@ fn make(device: &wgpu::Device, records: u32) -> (wgpu::Texture, [u32; 2]) {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     };
-    #[cfg(target_arch = "wasm32")]
-    let texture = super::gl::array_texture(device, &desc);
-    #[cfg(not(target_arch = "wasm32"))]
-    let texture = device.create_texture(&desc);
-    (texture, [width * 4, height])
+    (retired.array_texture(device, &desc), [width * 4, height])
 }
 
 fn view(texture: &wgpu::Texture) -> wgpu::TextureView {

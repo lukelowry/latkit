@@ -117,6 +117,7 @@ mod native {
             {
                 return None;
             }
+            #[expect(clippy::disallowed_methods, reason = "a timer keeps 16 bytes for as long as its view")]
             let slot = |_| Slot {
                 set: device.create_query_set(&wgpu::QuerySetDescriptor {
                     label: Some("latkit timer"),

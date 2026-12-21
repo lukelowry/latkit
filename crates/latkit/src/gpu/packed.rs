@@ -5,6 +5,7 @@
 //! drawn in its own order reads its data's pages directly. The exception is a reference to a table
 //! drawn in another order: its pages are packed through that order's ranks.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -12,7 +13,7 @@ use rustc_hash::FxHashMap;
 use crate::data::{Column, Name, PageId, Reference, Samples, Table, UNWIRED, Version};
 use crate::derive::order::{Order, Written};
 use crate::expr::compile::Words;
-use crate::gpu::arena::page_words;
+use crate::gpu::arena::{Content, word_of};
 use crate::gpu::work::{Count, Counters};
 use crate::shader::PAGE_ROWS;
 use crate::shader::{MISSING, NONE};
@@ -67,11 +68,6 @@ pub(crate) struct Packed {
 impl Packed {
     pub(crate) fn new(counters: Arc<Counters>) -> Packed {
         Packed { counters, columns: FxHashMap::default(), ranked: FxHashMap::default(), uses: 0 }
-    }
-
-    /// Counts `rows` rows packed.
-    pub(crate) fn count(&self, rows: usize) {
-        self.counters.add(Count::Packed, rows as u64);
     }
 
     /// The counters for rows packed, for packing done later.
@@ -211,57 +207,69 @@ fn forget<K: Clone + Eq + std::hash::Hash, V>(kept: &mut FxHashMap<K, V>, used: 
     kept.retain(|_, v| used(v) > cut);
 }
 
-/// A page of words for `column`'s rows `rows`, padded with missing values past the rows.
-pub(crate) fn values(column: &Column, rows: &[u32], words: Words, low: bool) -> Vec<u32> {
-    let mut out = page_words(&column.pick(rows), words, low);
-    out.resize(PAGE_ROWS as usize, if matches!(words, Words::Bits | Words::Rows) { NONE } else { MISSING });
-    out
+/// A page holding `word` of each of `rows`, then `pad` up to its end, packed as it uploads.
+fn page(rows: Arc<[u32]>, pad: u32, word: impl Fn(u32) -> u32 + Send + Sync + 'static) -> Content {
+    let pack = move |range: Range<usize>, out: &mut Vec<u32>| {
+        let held = range.start.min(rows.len())..range.end.min(rows.len());
+        let padded = out.len() + range.len();
+        out.extend(rows[held].iter().map(|&row| word(row)));
+        out.resize(padded, pad);
+    };
+    Content::Packed { len: PAGE_ROWS, pack: Box::new(pack) }
+}
+
+/// A page of words for `column`'s rows `rows`, padded with missing values past the rows. A row the
+/// column lacks is missing too: a placeholder derived table, shown until its job finishes, can be
+/// shorter than the rows asked.
+pub(crate) fn values(column: &Column, rows: Arc<[u32]>, words: Words, low: bool) -> Content {
+    let column = column.clone();
+    let missing = if matches!(words, Words::Bits | Words::Rows) { NONE } else { MISSING };
+    page(rows, missing, move |row| {
+        column.at(row as usize).map_or(missing, |(values, i)| word_of(values, i, words, low))
+    })
 }
 
 /// A page of the target rows that `reference` gives for rows `rows`. Each target is its place in
 /// `rank` (its table's draw order), or the row itself when that table is drawn whole. `NONE` where
 /// a row references nothing.
-pub(crate) fn targets(reference: &Reference, rows: &[u32], rank: Option<&Order>) -> Vec<u32> {
-    let mut out: Vec<u32> = rows
-        .iter()
-        .map(|&r| match reference.target_row(r as usize) {
-            UNWIRED => NONE,
-            t => rank.map_or(t, |order| order.rank(t)),
-        })
-        .collect();
-    out.resize(PAGE_ROWS as usize, NONE);
-    out
+pub(crate) fn targets(reference: &Reference, rows: Arc<[u32]>, rank: Option<&Order>) -> Content {
+    let (reference, rank) = (reference.clone(), rank.cloned());
+    page(rows, NONE, move |row| match reference.target_row(row as usize) {
+        UNWIRED => NONE,
+        t => rank.as_ref().map_or(t, |order| order.rank(t)),
+    })
 }
 
 /// The words of reference page `page` of a table drawn in its own order. Each word is the target
 /// row's place in `rank`, the target table's draw order.
-pub(crate) fn ranked_page(reference: &Reference, page: usize, rank: &Order) -> Vec<u32> {
+pub(crate) fn ranked_page(reference: &Reference, page: usize, rank: &Order) -> Content {
     let start = page * PAGE_ROWS as usize;
     let len = reference.rows.pages().get(page).map_or(0, |p| p.values.len());
-    (start..start + len)
-        .map(|r| match reference.target_row(r) {
+    let (reference, rank) = (reference.clone(), rank.clone());
+    let pack = move |range: Range<usize>, out: &mut Vec<u32>| {
+        out.extend(range.map(|i| match reference.target_row(start + i) {
             UNWIRED => NONE,
             t => rank.rank(t),
-        })
-        .collect()
+        }));
+    };
+    Content::Packed { len: len as u32, pack: Box::new(pack) }
 }
 
 /// A page of the table rows `rows`, padded with `NONE`.
-pub(crate) fn rows(rows: &[u32]) -> Vec<u32> {
-    let mut out = rows.to_vec();
-    out.resize(PAGE_ROWS as usize, NONE);
-    out
+pub(crate) fn rows(rows: Arc<[u32]>) -> Content {
+    page(rows, NONE, |row| row)
 }
 
-/// A page of the rows of `other` with the ids of `table`'s rows `rows`, or with `reference`, the
-/// ids it names for them. `NONE` where `other` has no such row.
-pub(crate) fn joined(table: &Table, reference: Option<&Reference>, rows: &[u32], other: &Table) -> Vec<u32> {
-    let mut out: Vec<u32> = rows
-        .iter()
-        .map(|&r| table.join_key(r as usize, reference).and_then(|key| other.row(key)).map_or(NONE, |o| o as u32))
-        .collect();
-    out.resize(PAGE_ROWS as usize, NONE);
-    out
+/// The tables a join reads: the mark's, the reference it joins through, if any, and the other.
+pub(crate) type Joined = Arc<(Table, Option<Reference>, Table)>;
+
+/// A page of the rows of the other table with the ids of the mark's rows `rows`, or with the ids
+/// the reference names for them. `NONE` where the other table has no such row.
+pub(crate) fn joined(tables: Joined, rows: Arc<[u32]>) -> Content {
+    page(rows, NONE, move |row| {
+        let (table, reference, other) = &*tables;
+        table.join_key(row as usize, reference.as_ref()).and_then(|key| other.row(key)).map_or(NONE, |o| o as u32)
+    })
 }
 
 #[cfg(test)]
@@ -297,11 +305,26 @@ mod tests {
         let mut packed = Packed::new(Arc::default());
         let packing = packing();
         let ids: Vec<PageId> = (0..3).map(|p| packed.page(&packing, &order, Some(&column), p)).collect();
-        let written = column.write(n, &[(5, 0)], &Column::new(&Values::from(vec![-1.0_f64]))).expect("numbers");
+        let written = column
+            .write(n, crate::data::Writes::Rows(&[(5, 0)]), &Column::new(&Values::from(vec![-1.0_f64])))
+            .expect("numbers");
         let after: Vec<PageId> = (0..3).map(|p| packed.page(&packing, &order, Some(&written), p)).collect();
         assert_eq!((after[0], after[1]), (ids[0], ids[1]), "pages without row 5 are reused");
         assert_ne!(after[2], ids[2], "row 5 is in the last page, which is repacked");
-        let words = values(&written, &order.page(2), Words::Values, false);
+        let rows: Arc<[u32]> = order.page(2).into();
+        let words = values(&written, rows.clone(), Words::Values, false).words();
         assert_eq!(f32::from_bits(words[PAGE_ROWS as usize - 1 - 5]), -1.0, "row 5 is packed at its place");
+        // A page packs the words its rows' values upload as, whatever pages the rows lie in.
+        let picked: Vec<Option<f64>> = rows.iter().map(|&r| (r != 7).then_some(f64::from(r) + 0.1)).collect();
+        let sparse = Column::new(&Values::from((0..n).map(|r| (r != 7).then_some(r as f64 + 0.1)).collect::<Vec<_>>()));
+        for (words, low) in [(Words::Values, false), (Words::Values, true), (Words::Bits, false)] {
+            let whole = crate::gpu::arena::page_words(&Values::from(picked.clone()), words, low);
+            assert_eq!(values(&sparse, rows.clone(), words, low).words()[..whole.len()], whole[..], "{words:?} {low}");
+        }
+        let short = values(&written, vec![5, n as u32, NONE].into(), Words::Values, false).words();
+        assert_eq!(
+            (f32::from_bits(short[0]), &short[1..3], short.len()),
+            (-1.0, &[MISSING; 2][..], PAGE_ROWS as usize)
+        );
     }
 }

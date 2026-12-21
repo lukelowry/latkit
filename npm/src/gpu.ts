@@ -194,6 +194,13 @@ export class Gpu extends Handle {
     return device(this).resident;
   }
 
+  /** Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
+   * is the page pool at the size it grew to, each view's tables and render targets, screen
+   * records, scratch, and the text atlas. {@link Gpu.resident} is the part of the pool in use. */
+  get held(): number {
+    return device(this).held;
+  }
+
   /** Bytes waiting to upload to the GPU, across all its views. */
   get uploading(): number {
     return device(this).uploading;

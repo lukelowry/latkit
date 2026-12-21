@@ -28,7 +28,7 @@ pub use job::Job;
 pub(crate) use job::Placement;
 #[cfg(test)]
 pub(crate) use job::tile_bytes;
-pub(crate) use job::{Key, Shaping, shapes_answer, tile_answer};
+pub(crate) use job::{Key, Located, Numbers, PyramidTable, Shaping, shapes_answer, tile_answer};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use native::Native;
 

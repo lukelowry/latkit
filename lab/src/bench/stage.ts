@@ -41,12 +41,21 @@ export interface Cost {
    * percentile in `cpu95`. */
   cpu: number;
   cpu95: number;
+  /** CPU milliseconds of the slowest frame measured: the one a viewer feels. A percentile of a few
+   * dozen frames leaves it out. */
+  worst: number;
+  /** Median milliseconds a steady phase's action took before each frame, such as a write to the
+   * data. A frame's CPU time does not count it. 0 for a phase that acts once. */
+  act: number;
   /** Median GPU milliseconds per frame, or 0 where the device cannot measure it. */
   gpu: number;
   /** The GPU work done until everything settled. */
   work: Work;
-  /** Bytes resident on the GPU afterwards: data pages, and each view's per-row data. */
+  /** Bytes resident on the GPU afterwards: the pages and per-row state the views draw from. */
   resident: number;
+  /** Bytes latkit holds on the GPU afterwards: everything it made and has not destroyed. When a
+   * texture grows depends on the frames drawn, so it is reported and not judged. */
+  held: number;
   /** Bytes of WebAssembly memory afterwards. It only grows, so it is the most the run needed. */
   heap: number;
   /** Whether the phase acted every frame. If so, `cpu` is its time; otherwise `ms` is. */
@@ -67,12 +76,16 @@ export const LIMIT = 10_000;
 /** Frames a steady phase runs before it starts measuring. */
 export const WARM = 10;
 
-/** The frames a phase drew, and the CPU and GPU times of those measured. */
+/** The frames a phase drew, and the CPU and GPU times of those measured, with the time each
+ * measured action took. */
 interface Drawn {
   frames: number;
   cpu: number[];
   gpu: number[];
+  act: number[];
 }
+
+const drawing = (): Drawn => ({ frames: 0, cpu: [], gpu: [], act: [] });
 
 export class Stage {
   readonly gpu: Gpu;
@@ -230,11 +243,7 @@ export class Stage {
   /** Steps frames until `answer` settles, then returns it. A frame is stepped whenever a view wants
    * one, as a pending pick or hover event does. Otherwise it waits for work to finish. Throws if
    * the device is lost, or after `MOST` frames or `DEADLINE` ms. */
-  async until<T>(
-    answer: Promise<T>,
-    drawn: Drawn = { frames: 0, cpu: [], gpu: [] },
-    measuring = false,
-  ): Promise<T> {
+  async until<T>(answer: Promise<T>, drawn: Drawn = drawing(), measuring = false): Promise<T> {
     let came = false;
     const coming = answer.then(
       () => (came = true),
@@ -268,7 +277,9 @@ export class Stage {
   steady(count: number, act: (i: number) => void): Promise<Cost> {
     return this.#phase(true, async (drawn) => {
       for (let i = 0; i < count; i++) {
+        const begun = performance.now();
         act(i);
+        if (i >= WARM) drawn.act.push(performance.now() - begun);
         await this.#frame(drawn, i >= WARM);
       }
       await this.#settle(drawn, false, false);
@@ -278,7 +289,7 @@ export class Stage {
   /** Counts the frames drawn in `IDLE` frames stepped after everything settles. Views that sleep
    * draw none. A scene that moves on its own draws every frame, so it counts none. */
   async idle(): Promise<number> {
-    const drawn: Drawn = { frames: 0, cpu: [], gpu: [] };
+    const drawn = drawing();
     await this.#settle(drawn, false, false);
     if (this.moving) return 0;
     const before = drawn.frames;
@@ -288,7 +299,7 @@ export class Stage {
 
   async #phase(steady: boolean, drive: (drawn: Drawn) => Promise<void>): Promise<Cost> {
     const before = this.gpu.work;
-    const drawn: Drawn = { frames: 0, cpu: [], gpu: [] };
+    const drawn = drawing();
     const begun = performance.now();
     await drive(drawn);
     const ms = performance.now() - begun;
@@ -302,9 +313,12 @@ export class Stage {
       frames: drawn.frames,
       cpu: quantile(drawn.cpu, 0.5),
       cpu95: quantile(drawn.cpu, 0.95),
+      worst: Math.max(0, ...drawn.cpu),
+      act: quantile(drawn.act, 0.5),
       gpu: quantile(drawn.gpu, 0.5),
       work,
       resident: this.gpu.resident,
+      held: this.gpu.held,
       heap: this.#heap(),
       steady,
     };

@@ -511,8 +511,11 @@ impl Values {
     /// [`same_row`](Values::same_row), and values in another storage all differ.
     pub(crate) fn differing(&self, other: &Values) -> Vec<Range<u32>> {
         match (&self.array, &other.array, &self.valid, &other.valid) {
-            (Array::F32(a), Array::F32(b), None, None) => runs_where(self.len(), |i| a[i].to_bits() != b[i].to_bits()),
-            (Array::F64(a), Array::F64(b), None, None) => runs_where(self.len(), |i| a[i].to_bits() != b[i].to_bits()),
+            (Array::F32(a), Array::F32(b), None, None) => runs_differing(a, b),
+            (Array::F64(a), Array::F64(b), None, None) => runs_differing(a, b),
+            (Array::I32(a), Array::I32(b), None, None) => runs_differing(a, b),
+            (Array::U32(a), Array::U32(b), None, None) => runs_differing(a, b),
+            (Array::U64(a), Array::U64(b), None, None) => runs_differing(a, b),
             _ => runs_where(self.len(), |i| !self.same_row(i, other, i)),
         }
     }
@@ -521,6 +524,35 @@ impl Values {
     pub(crate) fn stored_like(&self, other: &Values) -> bool {
         std::mem::discriminant(&self.array) == std::mem::discriminant(&other.array)
     }
+}
+
+/// The rows at which `a` and `b`, as long, differ in their bits, as ascending runs that neither
+/// overlap nor touch. Equal values cost one comparison of their bytes. Others are compared 64 rows
+/// at a time into a mask, whose runs of set bits are the rows, so a column in which every value
+/// changed costs a comparison a row and one run.
+fn runs_differing<T: bytemuck::Pod>(a: &[T], b: &[T]) -> Vec<Range<u32>> {
+    let mut runs: Vec<Range<u32>> = Vec::new();
+    if bytemuck::cast_slice::<T, u8>(a) == bytemuck::cast_slice::<T, u8>(b) {
+        return runs;
+    }
+    for (block, (x, y)) in a.chunks(64).zip(b.chunks(64)).enumerate() {
+        let mut mask = 0u64;
+        for (i, (p, q)) in x.iter().zip(y).enumerate() {
+            mask |= u64::from(bytemuck::bytes_of(p) != bytemuck::bytes_of(q)) << i;
+        }
+        let mut from = 0;
+        while from < 64 && mask >> from != 0 {
+            let start = from + (mask >> from).trailing_zeros();
+            let end = start + (mask >> start).trailing_ones();
+            let (first, last) = ((block * 64) as u32 + start, (block * 64) as u32 + end);
+            match runs.last_mut() {
+                Some(run) if run.end == first => run.end = last,
+                _ => runs.push(first..last),
+            }
+            from = end;
+        }
+    }
+    runs
 }
 
 /// The rows among the first `len` that `holds` accepts, as ascending runs that neither overlap nor
@@ -781,6 +813,13 @@ mod tests {
         assert_eq!(a.differing(&Values::from(vec![1.0_f32, f32::NAN, 4.0])), [2..3], "a NaN equals itself");
         assert_eq!(a.differing(&Values::from(vec![Some(1.0_f32), None, Some(3.0)])), [1..2], "missing differs");
         assert_eq!(a.differing(&Values::from(vec![1.0_f64, 2.0, 3.0])), [0..3], "another storage differs");
+        // Runs cross the blocks of 64 rows they are found in.
+        let long = |changed: &dyn Fn(usize) -> bool| -> Values {
+            (0..200).map(|i| if changed(i) { -1.0_f32 } else { i as f32 }).collect::<Vec<_>>().into()
+        };
+        let same = long(&|_| false);
+        assert_eq!(long(&|i| (60..70).contains(&i) || i == 199).differing(&same), [60..70, 199..200]);
+        assert_eq!(long(&|_| true).differing(&same), [0..200], "every row is one run");
         assert!(a.stored_like(&a.slice(0..1)) && !a.stored_like(&Values::from(vec![1.0_f64])));
         let path = |x: f64| Values::from(vec![vec![[0.0, 0.0], [x, 1.0]]]);
         assert!(path(2.0).differing(&path(2.0)).is_empty(), "equal paths differ nowhere");

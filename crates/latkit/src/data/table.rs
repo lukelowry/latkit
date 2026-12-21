@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use super::bits::Bits;
+use super::buffer::Buffer;
 use super::column::{Column, Page};
 use super::ids::{Ids, Index, RowIds};
 use super::name::{Id, IdRef, Name, PageId, Version};
@@ -219,33 +220,28 @@ impl Reference {
     /// value at a time.
     pub(crate) fn targets(&self) -> Vec<u32> {
         let mut out = Vec::with_capacity(self.rows.len());
-        self.each_targets(|targets| out.extend_from_slice(targets));
+        self.target_pages().for_each(|targets| out.extend_from_slice(&targets));
         out
     }
 
-    /// Calls `take` with each page's target rows, as [`targets`](Reference::targets) gives them,
-    /// without gathering them first. A page of present rows passes its own values.
-    pub(crate) fn each_targets(&self, mut take: impl FnMut(&[u32])) {
-        for page in self.rows.pages() {
+    /// Each page's target rows, as [`targets`](Reference::targets) gives them, without gathering
+    /// them first. A page of present rows shares its own values.
+    pub(crate) fn target_pages(&self) -> impl Iterator<Item = Buffer<u32>> + '_ {
+        self.rows.pages().iter().map(|page| {
             let values = &page.values;
             match (&values.array, &values.valid) {
-                (Array::U32(rows), None) => take(rows),
+                (Array::U32(rows), None) => rows.clone(),
                 (Array::U32(rows), Some(valid)) => {
-                    let rows: Vec<u32> =
-                        rows.iter().enumerate().map(|(i, &t)| if valid.get(i) { t } else { UNWIRED }).collect();
-                    take(&rows);
+                    rows.iter().enumerate().map(|(i, &t)| if valid.get(i) { t } else { UNWIRED }).collect()
                 }
-                _ => {
-                    let rows: Vec<u32> = (0..values.len())
-                        .map(|i| match values.get(i) {
-                            Some(Value::Number(n)) => n as u32,
-                            _ => UNWIRED,
-                        })
-                        .collect();
-                    take(&rows);
-                }
+                _ => (0..values.len())
+                    .map(|i| match values.get(i) {
+                        Some(Value::Number(n)) => n as u32,
+                        _ => UNWIRED,
+                    })
+                    .collect(),
             }
-        }
+        })
     }
 
     /// The rows that reference each target row, built once.

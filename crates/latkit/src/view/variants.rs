@@ -1130,6 +1130,7 @@ mod tests {
             .ease(std::time::Duration::ZERO)
             .draw(Vertices::of("g", "V").position(field("x"), field("y")))
             .draw(Edges::of("g", "E").ends("a", "b"));
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },

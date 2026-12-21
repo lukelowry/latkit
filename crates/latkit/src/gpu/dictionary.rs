@@ -122,7 +122,9 @@ mod tests {
         let column = Column::new(&Values::from(vec!["a", "b", "c"]));
         let mut dictionary = Dictionary::default();
         let first = dictionary.codes(&column.pages()[0]);
-        let written = column.write(3, &[(1, 0)], &Column::new(&Values::from(vec!["d"]))).expect("texts");
+        let written = column
+            .write(3, crate::data::Writes::Rows(&[(1, 0)]), &Column::new(&Values::from(vec!["d"])))
+            .expect("texts");
         let second = dictionary.codes(&written.pages()[0]);
         let text = |word: u32| dictionary.text(f32::from_bits(word) as u32).map(ToString::to_string);
         assert_eq!((second[0], second[2]), (first[0], first[2]), "rows not written keep their codes");
