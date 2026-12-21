@@ -209,8 +209,7 @@ const PATH_PAGE_WORDS: u32 = 4u;
 //   its words per row.
 // SLOTS: the end table, which maps a place to a held row (see `held_of`). NONE unless the table is
 //   paged.
-// COLUMN: the program column of the reference field naming the end's rows; NONE when the end is the
-//   row's own vertex, as for a pole.
+// COLUMN: the program column of the reference field naming the end's rows.
 // The end pass writes the held row of end `k` into the row's kind word `k`.
 const END_WORDS: u32 = 4u;
 const END_STATE: u32 = 0u;
@@ -347,10 +346,8 @@ const TRIANGLES: u32 = 2u;
 const PATH_ENDS: u32 = 0u;
 const PATH_TRACE: u32 = 1u;
 const PATH_GEOMETRY: u32 = 2u;
-// A pole, from each row's own vertex down to the ground below it.
-const PATH_POLES: u32 = 3u;
 // Endpoint paths that can also read a declared bends column.
-const PATH_BENDS: u32 = 4u;
+const PATH_BENDS: u32 = 3u;
 
 // Mark flags.
 const SIZED: u32 = 1u;
@@ -417,12 +414,12 @@ const VALUE_TRACE_X_SCALE: u32 = 10u;
 const VALUE_TRACE_X_OFFSET: u32 = 11u;
 const VALUES: u32 = 12u;
 
-// The draws that bind a copy of a mark's uniform. ROWS: its rows, and every pass but the draws.
-// OPAQUE: only the pixels its rows cover fully, which draw first where depth varies. COMETS: only
-// its comets, over its rows.
+// Each code is also the index of its block of mark uniforms. Flat frames only need rows
+// and any comets. Layered frames write depth for full coverage first, then solid centers.
 const DRAW_ROWS: u32 = 0u;
-const DRAW_OPAQUE: u32 = 1u;
-const DRAW_COMETS: u32 = 2u;
+const DRAW_COMETS: u32 = 1u;
+const DRAW_OPAQUE: u32 = 2u;
+const DRAW_COVERAGE: u32 = 3u;
 
 // The last word of a trace point's record. Its low bits are the rows in the value page it reads.
 // TRACE_COUNT: where the number of entries it reads starts, at most TRACE_MOST, one after the

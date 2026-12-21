@@ -14,7 +14,7 @@
 
 import package::lib::types::{
     NONE, VISIBLE, PLACED, DASH, ENDS_COLOR, GEODESIC, MARK_EDGES, PATH_ENDS, PATH_BENDS, PATH_TRACE,
-    PATH_GEOMETRY, PATH_POLES, EDGE_WIDTH, LINE_WIDTH, GEODESIC_STEP, OWN_HEIGHT, TRIANGLES, MAX_PIECES,
+    PATH_GEOMETRY, EDGE_WIDTH, LINE_WIDTH, GEODESIC_STEP, OWN_HEIGHT, TRIANGLES, MAX_PIECES,
     MISSING, MISSING_COLOR, FAMILY_LANES, CONVERGE_SQUEEZE, CONVERGE_FAN, SQUEEZE_FILL, PROJECTION_PLANAR,
 };
 import package::lib::bind::{frame, eye, mark, focused};
@@ -47,11 +47,6 @@ fn has_end_vertices() -> bool {
 fn straight_planar() -> bool {
     if PATH != PATH_ENDS { return false; }
     return PROJECTION == PROJECTION_PLANAR;
-}
-
-fn clips_outlines() -> bool {
-    if has_end_vertices() { return true; }
-    return PATH == PATH_POLES;
 }
 
 // Whether the pipeline joins each segment with the ones before and after it, which only strokes do
@@ -481,20 +476,6 @@ fn geometry_point(now: Points, was: Points, i: u32) -> PathPoint {
     return p;
 }
 
-// Point `i` of a pole: the row's own vertex, then the ground below it.
-fn pole_point(row: u32, i: u32) -> PathPoint {
-    let e = edge_at(row_at(row));
-    if e.a == NONE {
-        return hidden();
-    }
-    var p = vertex_point(0u, e.a);
-    if i > 0u {
-        p.z = 0.0;
-        p.half = vec2f(0.0);
-    }
-    return p;
-}
-
 // An edge's path, read once for every point a segment takes from it: its ends, its bends, its own
 // segments (`last`, without fans), its lane, whether it fans into its vertices, whether it draws,
 // and its width before focus and fading, which its lane's step adds to.
@@ -543,7 +524,6 @@ fn path_at(s: Segment, e: EdgePath, now: Points, was: Points, i: u32) -> PathPoi
     switch PATH {
         case PATH_TRACE: { return trace_point(s.row, i); }
         case PATH_GEOMETRY: { return geometry_point(now, was, i); }
-        case PATH_POLES: { return pole_point(s.row, i); }
         default: { return hidden(); }
     }
 }
@@ -1075,7 +1055,7 @@ fn fit_segment(p: SegmentPoints, projected: ProjectedSegment) -> OnScreen {
     // length. An end cut at the near plane has no vertex to stop at. `drawn` is what is left, as
     // fractions of the piece.
     var drawn = vec2f(0.0, 1.0);
-    if clips_outlines() {
+    if has_end_vertices() {
         let along = b - a;
         let length_along = length(along);
         if length_along > 1e-3 {
@@ -1126,7 +1106,6 @@ fn stroke_style(row: u32) -> Style {
     // A fixed path kind also fixes its row type, except geometry paths shared by lines and nets.
     if PATH == PATH_TRACE { return line_style(row, false); }
     if has_end_vertices() { return edge_style(row); }
-    if PATH == PATH_POLES { return edge_style(row); }
     if mark.kind == MARK_EDGES { return edge_style(row); }
     return line_style(row, false);
 }

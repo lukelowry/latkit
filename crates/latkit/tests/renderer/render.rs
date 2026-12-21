@@ -2445,6 +2445,47 @@ fn middle(pixels: &[[u8; 4]]) -> [[u8; 4]; 4] {
 }
 
 #[test]
+fn where_depth_varies_a_hairline_uses_its_height_at_the_crossing() {
+    let gpu = gpu();
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let blue = Color::rgb(0.0, 0.0, 1.0);
+    // At the center of a pixel red rises through 12, above blue at 10. Its mean height
+    // is only 8. Neither line ever covers a whole pixel.
+    for (reverse, start) in [(false, 0.), (true, 0.), (false, 12.)] {
+        let pair = |a, b| if reverse { vec![b, a] } else { vec![a, b] };
+        let scene = Scene::new(plane())
+            .theme(plain_theme())
+            .table(
+                Table::new("Bus", Ids::count(4))
+                    .field("x", vec![-59.5, 20.5, 0.5, 0.5])
+                    .field("y", vec![-0.5, -0.5, -40.5, 39.5])
+                    .field("z", vec![start, 16., 10., 10.]),
+            )
+            .table(
+                Table::new("Line", Ids::count(2))
+                    .reference("from", "Bus", pair(0_u64, 2))
+                    .reference("to", "Bus", pair(1_u64, 3))
+                    .field("kv", if reverse { vec![10., 16.] } else { vec![16., 10.] }),
+            )
+            .draw(Vertices::local("Bus").position(field("x"), field("y")).elevation(field("z")))
+            .draw(
+                Edges::local("Line")
+                    .ends("from", "to")
+                    .width(0.5)
+                    .priority(field("kv"))
+                    .color(when(field("kv").gt(11.)).then(red).otherwise(blue)),
+            );
+        let mut view = View::new(&gpu, scene);
+        view.set_camera(camera());
+        let [r, _, b, _] = at(&frame(&gpu, &mut view).pixels(), SIZE / 2, SIZE / 2);
+        assert!(r > b && r < 250, "near line keeps fractional coverage: red {r}, blue {b}");
+        if start > 10. {
+            assert!(b > 8, "the nearer line blends over the lower stroke without a background seam");
+        }
+    }
+}
+
+#[test]
 fn where_depth_varies_a_thin_line_blends_over_the_line_behind_it() {
     let gpu = gpu();
     let (blue, red) = (Color::rgb(0.0, 0.0, 1.0), Color::rgb(1.0, 0.0, 0.0));
@@ -2691,36 +2732,6 @@ fn looking_straight_down_a_raised_row_draws_over_its_ground_position() {
     view.set_sources([&data]).expect("a source");
     let pixel = at(&frame(&gpu, &mut view).pixels(), SIZE / 2 + 40, SIZE / 2);
     assert!(close(pixel, [0, 0, 255, 255]), "the raised bus shows over its ground position: {pixel:?}");
-}
-
-#[test]
-fn poles_stand_from_each_vertex_down_to_the_ground() {
-    let gpu = gpu();
-    let data = Data::new("d");
-    data.apply(Table::new("Node", Ids::count(1)).field("x", vec![0.0]).field("y", vec![0.0]).field("z", vec![40.0]))
-        .expect("valid");
-    let scene = |poles: bool| {
-        let vertices = Vertices::of("d", "Node")
-            .position(field("x"), field("y"))
-            .elevation(field("z"))
-            .radius(3.0)
-            .color(Color::rgb(0.0, 0.0, 1.0));
-        let pole = Edges::of("d", "Node").poles().width(3.0).color(Color::rgb(1.0, 0.0, 0.0));
-        let scene = Scene::new(plane()).theme(plain_theme()).draw(vertices);
-        if poles { scene.draw(pole) } else { scene }
-    };
-    let red = |poles: bool| {
-        let mut view = View::new(&gpu, scene(poles));
-        // Tilted, so a pole stands up the screen, its middle over the ground the camera looks at.
-        let center = [0.0, 20.0 * 60_f64.to_radians().tan()];
-        view.set_camera(Camera::Map { center, zoom: 0.0, pitch: 60.0, bearing: 0.0 });
-        view.set_sources([&data]).expect("a source");
-        let pixels = frame(&gpu, &mut view).pixels();
-        (0..SIZE).filter(|&y| (SIZE / 2 - 2..SIZE / 2 + 3).any(|x| at(&pixels, x, y)[0] > 128)).count()
-    };
-    assert_eq!(red(false), 0, "no pole, no red");
-    let tall = red(true);
-    assert!(tall >= 15, "the pole runs up the screen from the ground to its vertex: {tall} rows");
 }
 
 #[test]

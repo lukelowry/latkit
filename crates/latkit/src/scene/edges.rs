@@ -21,7 +21,7 @@ pub enum Meet {
 
 mark!(
 /// Rows drawn as strokes between two vertices named by reference fields: branches, links, wires.
-/// A row can instead stand as a pole on its own vertex, or join many vertices as a net.
+/// A row can instead join many vertices as a net.
 ///
 /// ```
 /// # use latkit::{field, Edges};
@@ -39,9 +39,6 @@ Edges("edges") + stroke {
     route: Option<Route>,
     /// Where each row's ends lie on their vertices. Defaults to `center`.
     meet: Meet,
-    /// Draws each row as a pole from its own vertex down to the ground, on a plane or the earth.
-    /// Poles take no `ends`, `bends`, or `joins`. Defaults to `false`.
-    poles: bool,
     /// Draws each row as a net on a plane or the earth. The net joins the vertex rows of `table`
     /// whose `reference` field names it, as a star from their center to each member.
     joins: Option<(Name, Name)> as "[table: string, reference: string]",
@@ -58,7 +55,6 @@ impl Edges {
             bends: None,
             route: None,
             meet: Meet::Center,
-            poles: false,
             joins: None,
         }
     }
@@ -69,15 +65,6 @@ impl Edges {
     #[must_use]
     pub fn joins(mut self, table: impl Into<Name>, reference: impl Into<Name>) -> Edges {
         self.joins = Some((table.into(), reference.into()));
-        self
-    }
-
-    /// Draws each row as a pole on a plane or the earth: a stroke from the row's own vertex down to
-    /// the ground. The vertex is where the vertex mark of the same table places it. Dashes, comets,
-    /// picking, and labels work as on any edge.
-    #[must_use]
-    pub fn poles(mut self) -> Edges {
-        self.poles = true;
         self
     }
 
@@ -112,25 +99,16 @@ impl Edges {
 
     pub(crate) fn compile(&self, c: &mut Compiler<'_>, context: Context<'_>) -> Result<Drawing> {
         if self.joins.is_some() {
-            if self.ends.is_some() || self.bends.is_some() || self.poles {
-                return Err(Error::invalid("a net cannot have ends, bends, or poles").at("joins"));
-            }
-        } else if self.poles {
             if self.ends.is_some() || self.bends.is_some() {
-                return Err(
-                    Error::invalid("a pole stands on its own row's vertex and cannot have ends or bends").at("poles")
-                );
+                return Err(Error::invalid("a net cannot have ends or bends").at("joins"));
             }
-            // Both ends are the row's own vertex, so the vertex lights up with its pole.
-            c.own_end(&self.style.table);
-            c.own_end(&self.style.table);
         } else if let Some((from, to)) = &self.ends {
             c.end(from).map_err(|e| e.at("ends"))?;
             c.end(to).map_err(|e| e.at("ends"))?;
         } else if self.bends.is_some() {
             return Err(Error::invalid("bends need ends").at("bends"));
         } else {
-            return Err(Error::invalid("edges need ends, poles, or joins").at("ends"));
+            return Err(Error::invalid("edges need ends or joins").at("ends"));
         }
         if let Some(bends) = &self.bends
             && !matches!(c.kind(bends), Some(Kind::Path))
@@ -153,7 +131,7 @@ impl Edges {
             (Some(expr), _) => c.channel("color", expr, color)?,
             (None, Some(_)) => c.theme("color", wgsl::THEME_EDGE, color)?,
             (None, None) if blends => c.channel("color", &crate::Expr::missing(), color)?,
-            // Edges without ends to blend (nets and poles) take the text color.
+            // Nets take the text color.
             (None, None) => {
                 c.theme(
                     "color",
@@ -179,7 +157,7 @@ impl Edges {
         if self.joins.is_some() {
             // A net draws the star the view derives from its members.
             drawing.geometry = c.derived_path("star");
-        } else if !self.poles {
+        } else {
             drawing.geometry = self.bends.as_ref().map_or(wgsl::NONE, |bends| c.path(bends));
             // Lanes derive for a table when any of its marks has parallel edges. Only a mark
             // whose own theme has them draws in them.

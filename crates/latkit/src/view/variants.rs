@@ -2,10 +2,9 @@
 //!
 //! Draw: for each kind of mark, its draw pipelines and the raster passes it needs (for a stroke
 //! mark, those for the path it follows), and each mark's channel pipeline for what its channels
-//! read. Where depth can vary, a mark's opaque draw shares its rows' program, so it costs no
-//! compile, as its comets' draw does. Text: labels, glyphs, the distance fields text is set in, and
-//! the overlay. Changes: the
-//! passes that transitions and comet carry use. Lit: the lit rows' draws. Layers: the height sorts
+//! read. Where depth varies, opaque draws share the rows' program and a separate pass draws
+//! partial coverage. Text: labels, glyphs, the distance fields text is set in, and the overlay.
+//! Changes: transitions and comet carry. Lit: the lit rows' draws. Layers: the height sorts
 //! frames use where depth varies. Fit: the passes measuring rows' extents for a
 //! fit. Input: each kind of mark's probe program, which answers hover, picks, box selection, and
 //! row location.
@@ -34,7 +33,7 @@ use crate::gpu::atlas::FIELDS;
 use crate::gpu::pipelines::{Asked, Options, Projection, Reads, Urgency, Variant};
 use crate::gpu::state::Step;
 use crate::scene::mark::{MarkKind, Primitive};
-use crate::shader::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
+use crate::shader::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_TRACE, STROKE_MARKERS, Shader};
 use crate::{Action, Mark, Marker, Scene, Space};
 
 /// Writes the word of each drawn row of a paged mark from its runs.
@@ -136,7 +135,7 @@ impl MarkVariants {
     pub(super) fn shader(&self, draw: Draw) -> Shader {
         let (every, focus) = self.kind.shaders();
         match draw {
-            Draw::Rows | Draw::Opaque | Draw::Comets | Draw::Depth => every,
+            Draw::Rows | Draw::Opaque | Draw::Coverage | Draw::Comets | Draw::Depth => every,
             Draw::Lit => focus,
             Draw::Top => Shader::StrokesTop,
             Draw::Cover => Shader::StrokesCover,
@@ -162,9 +161,10 @@ impl MarkVariants {
         variant.path(self.path).projection(self.projection).options(self.options)
     }
 
-    /// Whether draw `draw` paints the mark's glow: only its rows draw does.
+    /// The depth test needs the exact same quad as the rows, including the extension for
+    /// glow. Even a small change in interpolation can put a sloped edge behind itself.
     fn glows(&self, draw: Draw) -> bool {
-        self.glow && draw == Draw::Rows
+        self.glow && matches!(draw, Draw::Rows | Draw::Opaque | Draw::Coverage)
     }
 
     /// A glowing stroke keeps two extra pairs of corners for its extended caps.
@@ -553,8 +553,7 @@ impl View {
         (unready, asked, ready)
     }
 
-    /// Whether frames draw in layers: depth varies, so opaque pixels draw first. The opaque draws
-    /// share the draw pipelines' programs, so they are ready whenever the view draws.
+    /// Where depth varies, the mark's own pipelines include its solid passes.
     pub(super) fn layered(&self) -> bool {
         self.deep()
     }
@@ -597,6 +596,28 @@ pub(super) fn samples(scene: &Scene, most: u32) -> u32 {
     if scene.marks.iter().any(|mark| mark.kind() == MarkKind::Areas) { most } else { 1 }
 }
 
+/// Sampling shared by pipeline selection, render targets, drawing and picking. Only a
+/// leading run of areas can resolve independently, without changing the scene's order.
+#[derive(Clone, Copy)]
+pub(super) struct Samples {
+    pub(super) ground: u32,
+    pub(super) marks: u32,
+    pub(super) areas: usize,
+}
+
+impl Samples {
+    pub(super) fn new(scene: &Scene, ground: u32) -> Self {
+        if ground > 1 && matches!(scene.space, Space::Plane(_) | Space::Earth(_)) {
+            let areas = scene.marks.iter().take_while(|m| m.kind() == MarkKind::Areas).count();
+            let rest = &scene.marks[areas..];
+            if areas > 0 && !rest.is_empty() && rest.iter().all(|m| m.kind() != MarkKind::Areas) {
+                return Self { ground, marks: 1, areas };
+            }
+        }
+        Self { ground, marks: ground, areas: 0 }
+    }
+}
+
 /// The pipelines a frame of `scene` into `format` at `samples` per pixel draws with, except each
 /// mark's channel pipeline: what a scene needs before it can draw.
 pub(super) fn draws(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Vec<Asked> {
@@ -607,9 +628,12 @@ pub(super) fn draws(scene: &Scene, format: wgpu::TextureFormat, samples: u32) ->
 /// channel pipeline, which depends on what its channels read.
 fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
     let any = |test: &dyn Fn(&Mark) -> bool| scene.marks.iter().any(test);
-    let draw = |shader| Asked::Shader(Variant::draw(shader, format, samples).projection(Projection::of(&scene.space)));
+    let plan = Samples::new(scene, samples);
+    let Samples { ground, marks: samples, areas } = plan;
+    let draw =
+        |shader, count| Asked::Shader(Variant::draw(shader, format, count).projection(Projection::of(&scene.space)));
     let mut stages = Stages::default();
-    stages.frame([draw(Shader::Backdrop)]);
+    stages.frame([draw(Shader::Backdrop, ground)]);
     if samples > 1 {
         stages.add(
             Stage::Input,
@@ -625,14 +649,16 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
         // Frames start from the still once its pipeline lands, after the marks' own. Under it, the
         // globe draws its depth again. Every earth scene asks for that pass, so switching to the
         // globe compiles nothing.
-        stages.add(Stage::Changes, draw(Shader::Still));
+        stages.add(Stage::Changes, draw(Shader::Still, samples));
         if matches!(scene.space, Space::Earth(_)) {
-            stages.add(
-                Stage::Changes,
-                Asked::Shader(
-                    Variant::draw(Shader::Backdrop, format, samples).mode(Draw::Depth).projection(Projection::Dynamic),
-                ),
+            let depth = Asked::Shader(
+                Variant::draw(Shader::Backdrop, format, samples).mode(Draw::Depth).projection(Projection::Dynamic),
             );
+            if areas > 0 {
+                stages.frame([depth]);
+            } else {
+                stages.add(Stage::Changes, depth);
+            }
         }
         // A table too large for the view's share draws in pages from the frame that plans it, which
         // is too late to ask for the pass that lists its drawn rows. So it compiles behind the first
@@ -649,7 +675,10 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
     let written = matches!(scene.space, Space::Plot(_)) || scene.title.is_some() || legends;
     let draws = [Action::Box, Action::ZoomBox, Action::Connect].into_iter().any(|a| controls.gestures.any(a));
     if written || draws {
-        stages.frame([draw(Shader::Overlay)]);
+        stages.frame([draw(Shader::Overlay, samples)]);
+        if areas > 0 {
+            stages.frame([draw(Shader::Overlay, ground)]);
+        }
     }
     // The distance fields of text a frame sets are built before the frame draws.
     let labeled = any(&|m| m.style().label.is_some());
@@ -664,7 +693,7 @@ fn stages(scene: &Scene, format: wgpu::TextureFormat, samples: u32) -> Stages {
         stages.add(Stage::Changes, Asked::Shader(CARRY));
     }
     for mark in &scene.marks {
-        mark_stages(mark, scene, format, samples, &mut stages);
+        mark_stages(mark, scene, format, plan, &mut stages);
     }
     stages.dedupe();
     stages
@@ -685,14 +714,16 @@ fn listed(mark: &Mark, scene: &Scene) -> bool {
 /// for the path a stroke follows or an area's triangle geometry), its lit-row draw (for the rows
 /// that hover, selection, and edge endpoints light), its opaque draw and height sort where depth
 /// varies, the pass measuring it for a fit, its probe, and its labels.
-fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples: u32, stages: &mut Stages) {
+fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, plan: Samples, stages: &mut Stages) {
+    let samples = plan.marks;
+    let base = if mark.kind() == MarkKind::Areas { plan.ground } else { samples };
     let variants = MarkVariants::of(mark, scene);
     let mut own = vec![Asked::Shader(PAGES)];
     if matches!(mark, Mark::Edges(_)) {
         own.push(Asked::Shader(Step::Ends.variant(Reads::ALL)));
     }
     if mark.draws_rows() {
-        own.push(Asked::Shader(variants.draw(Draw::Rows, format, samples)));
+        own.push(Asked::Shader(variants.draw(Draw::Rows, format, base)));
         stages.add(Stage::Lit, Asked::Shader(variants.draw(Draw::Lit, format, samples)));
     }
     if super::slate::slated(mark, &scene.space) {
@@ -730,11 +761,11 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
     // Depth varies only where the camera can tilt or the globe shows: on a plane or the earth.
     if matches!(scene.space, Space::Plane(_) | Space::Earth(_)) {
         if mark.draws_rows() {
-            own.push(Asked::Shader(variants.draw(Draw::Opaque, format, samples)));
+            own.push(Asked::Shader(variants.draw(Draw::Opaque, format, base)));
         }
         // Rows that can stand at different heights draw lowest first: a raised vertex mark's, and
-        // those of edges and poles, which may end at one.
-        let edges = matches!(mark, Mark::Edges(_)) && matches!(variants.path, PATH_ENDS | PATH_BENDS | PATH_POLES);
+        // those of edges, which may end at one.
+        let edges = matches!(mark, Mark::Edges(_)) && matches!(variants.path, PATH_ENDS | PATH_BENDS);
         if super::lists::raised(mark) || (edges && scene.marks.iter().any(super::lists::raised)) {
             stages.add(Stage::Layers, Asked::Shader(variants.height_keys()));
             stages.add(Stage::Layers, Asked::Shader(Variant::raster(Shader::Lists, "pack_order")));
@@ -766,7 +797,7 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
         stages.add(Stage::Input, Asked::Shader(Variant::raster(Shader::Words, entry)));
     }
     stages.add_all(Stage::Input, SCAN.map(Asked::Shader));
-    if samples > 1 {
+    if samples > 1 && mark.draws_rows() && matches!(scene.space, Space::Plane(_) | Space::Earth(_)) {
         stages.add(Stage::Input, Asked::Shader(variants.draw(Draw::Opaque, format, 1)));
     }
     if mark.style().label.is_some() {
@@ -794,6 +825,23 @@ mod tests {
             stages(scene, format, samples(scene, 4)).of(Stage::Input).contains(&Asked::Shader(backdrop))
         };
         assert!(!replays(&graph) && replays(&map));
+
+        let mut ground = map.clone();
+        ground.marks.rotate_right(1);
+        assert_eq!(Samples::new(&ground, 4).areas, 1);
+        assert_eq!(Samples::new(&ground, 1).areas, 0);
+        assert!(!replays(&ground));
+        let pipelines = stages(&ground, format, 4);
+        for (i, mark) in ground.marks.iter().enumerate() {
+            let variants = MarkVariants::of(mark, &ground);
+            for draw in [Draw::Rows, Draw::Opaque] {
+                let has = |n| pipelines.of(Stage::Draw).contains(&Asked::Shader(variants.draw(draw, format, n)));
+                assert_eq!((has(4), has(1)), (i == 0, i != 0));
+            }
+        }
+        let mixed = ground.draw(Areas::of("g", "B"));
+        assert_eq!(Samples::new(&mixed, 4).areas, 0);
+        assert!(replays(&mixed));
     }
 
     #[test]
@@ -899,7 +947,7 @@ mod tests {
                 let edges = Edges::of("g", "E").ends("a", "b").markers(along());
                 if options { edges.meet(Meet::Nearest).blend(0.5, 0.5) } else { edges }
             };
-            for edges in [edges(), edges().poles(), edges().bends("p"), edges().joins("J", "j")] {
+            for edges in [edges(), edges().bends("p"), edges().joins("J", "j")] {
                 scene = scene
                     .draw(edges.clone().glow(crate::Glow::new(8.0)))
                     .draw(edges.clone())
@@ -939,15 +987,15 @@ mod tests {
                     Variant::raster(Shader::Lists, "height_keys").path(path).projection(Projection::Planar),
                 ))
             };
-            [keys(PATH_ENDS), keys(PATH_POLES), keys(PATH_GEOMETRY)]
+            [keys(PATH_ENDS), keys(PATH_BENDS), keys(PATH_GEOMETRY)]
         };
         let flat = Scene::new(Plane::default()).draw(Vertices::of("g", "V")).draw(Edges::of("g", "E").ends("a", "b"));
         assert_eq!(sorting(flat), [false; 3], "rows on the ground keep their order");
         let raised = Scene::new(Plane::default())
             .draw(Vertices::of("g", "V").elevation(crate::field("z")))
-            .draw(Edges::of("g", "V").poles())
+            .draw(Edges::of("g", "E").ends("a", "b").bends("p"))
             .draw(Lines::of("g", "L"));
-        assert_eq!(sorting(raised), [true, true, false], "vertices and poles stand at heights, lines lie flat");
+        assert_eq!(sorting(raised), [true, true, false], "vertices and bent edges stand at heights, lines lie flat");
     }
 
     #[test]
@@ -981,6 +1029,10 @@ mod tests {
         let draw = view.asked[0].stages.of(Stage::Draw).to_vec();
         assert_eq!(draw.iter().filter(|need| opaque(need)).count(), 2, "every mark's opaque draw is a draw pipeline");
         assert_eq!(view.asked[0].stages.of(Stage::Layers), [], "rows on the ground need no height sort");
+        for mark in &view.scene.marks {
+            let variants = MarkVariants::of(mark, &view.scene);
+            assert_eq!(variants.draw(Draw::Opaque, format, 1), variants.draw(Draw::Coverage, format, 1));
+        }
         // Straight down at a plane, marks draw in order. Tilted, opaque pixels draw first at once.
         assert!(!view.layered());
         view.set_camera(crate::Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 40.0, bearing: 0.0 });

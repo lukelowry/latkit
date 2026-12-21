@@ -2537,7 +2537,7 @@
       "additionalProperties": false,
       "properties": {
         "color": {
-          "description": "The edge color. `None` blends the colors of each edge's two vertices, also for rows whose\nown color is missing. With `None`, edges without `ends` (nets and poles) use the text color.",
+          "description": "The edge color. `None` blends the colors of each edge's two vertices, also for rows whose\nown color is missing. With `None`, nets use the text color.",
           "tsType": "Color",
           "type": [
             "string",
@@ -2894,10 +2894,6 @@
               "$ref": "#/$defs/Meet",
               "description": "Where each row's ends lie on their vertices. Defaults to `center`."
             },
-            "poles": {
-              "type": "boolean",
-              "description": "Draws each row as a pole from its own vertex down to the ground, on a plane or the earth.\nPoles take no `ends`, `bends`, or `joins`. Defaults to `false`."
-            },
             "joins": {
               "type": [
                 "array",
@@ -2963,7 +2959,7 @@
         }
       ],
       "unevaluatedProperties": false,
-      "description": "Rows drawn as strokes between two vertices named by reference fields: branches, links, wires. A row can instead stand as a pole on its own vertex, or join many vertices as a net."
+      "description": "Rows drawn as strokes between two vertices named by reference fields: branches, links, wires. A row can instead join many vertices as a net."
     },
     "Route": {
       "oneOf": [

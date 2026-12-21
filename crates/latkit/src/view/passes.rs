@@ -13,7 +13,7 @@ use super::pending::{Blocks, Pending};
 use super::resources::MARK_STRIDE;
 use super::still::Cut;
 use super::sync::Source;
-use super::variants::{Draw, MarkVariants, Stage};
+use super::variants::{Draw, MarkVariants, Samples, Stage};
 use super::{Frame, View};
 use crate::expr::compile::{Deps, Reads};
 use crate::expr::cpu::Rows;
@@ -47,6 +47,8 @@ struct Placement {
 /// this frame's draws, labels, and input passes have been encoded.
 pub(super) struct PreparedFrame {
     color: Option<wgpu::TextureView>,
+    ground_depth: Option<wgpu::TextureView>,
+    plan: Samples,
     depth: wgpu::TextureView,
     still: Option<(wgpu::TextureView, bool)>,
     from: Option<Cut>,
@@ -64,10 +66,11 @@ impl PreparedFrame {
         &self,
         encoder: &'e mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        background: [f64; 4],
+        background: Option<[f64; 4]>,
         depth: wgpu::Operations<f32>,
     ) -> wgpu::RenderPass<'e> {
-        let (view, resolve) = self.color.as_ref().map_or((target, None), |ms| (ms, Some(target)));
+        let (view, resolve) =
+            self.color.as_ref().filter(|_| self.plan.marks > 1).map_or((target, None), |ms| (ms, Some(target)));
         main_pass(encoder, view, resolve, &self.depth, background, depth)
     }
 
@@ -100,17 +103,16 @@ fn overlap(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
     [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
 }
 
-/// Begins a render pass: cleared to `background`, drawn into `view` and resolved into `resolve`
+/// Loads the resolved ground or clears to `background`, drawing into `view` and resolving into `resolve`
 /// when multisampling, with depth as `depth_ops` say.
 fn main_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
     resolve: Option<&wgpu::TextureView>,
     depth: &wgpu::TextureView,
-    background: [f64; 4],
+    background: Option<[f64; 4]>,
     depth_ops: wgpu::Operations<f32>,
 ) -> wgpu::RenderPass<'e> {
-    let [r, g, b, a] = background;
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("latkit"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -118,7 +120,8 @@ fn main_pass<'e>(
             depth_slice: None,
             resolve_target: resolve,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                load: background
+                    .map_or(wgpu::LoadOp::Load, |[r, g, b, a]| wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })),
                 store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
             },
         })],
@@ -176,6 +179,8 @@ struct Marks<'a> {
     device: &'a wgpu::Device,
     format: wgpu::TextureFormat,
     samples: u32,
+    /// Leading areas already resolved into this pass's target.
+    areas: usize,
     groups: &'a super::resources::Groups,
     passes: &'a [(Shader, wgpu::BindGroup)],
     /// The number of marks, after whose uniforms come their copies for opaque draws, then for
@@ -215,17 +220,8 @@ impl Marks<'_> {
         drawn.draw_range(pass, 4, sprites);
     }
 
-    // Where depth varies, opaque pixels draw first and keep their depth: those of points and
-    // strokes, and areas whole. Every other pixel then blends over them in mark order,
-    // only in front of what is drawn: antialiased edges, marks too thin to cover a pixel, and
-    // translucent rows, such as those a selection dims. Within a mark whose rows stand at
-    // different heights, they blend lowest first, which is farthest first where they overlap.
-    // So the nearest opaque pixel shows whatever the order of the marks, a partly covered pixel
-    // blends over what lies behind it, never over the background, and a nearer thin row blends
-    // over the rows behind it. Each mark's comets draw after its rows, while they show. Marks and
-    // their labels draw only where no guide on a side takes room. `start` draws the opaque pixels
-    // of the marks before `opaque`, and the rows of those before `rows`, with their comets where
-    // `comets` says.
+    // Fully covered samples establish the background, then solid centers contribute their
+    // color and depth together. Fringes and genuinely translucent rows blend last.
     fn start(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -235,12 +231,19 @@ impl Marks<'_> {
         [opaque, rows]: [usize; 2],
         comets: bool,
     ) {
-        self.ground(pass, drawn, inner);
+        if self.areas == 0 {
+            self.ground(pass, drawn, inner);
+        } else if self.scene.space.globe() {
+            self.backdrop(pass, drawn, inner, true);
+        } else {
+            pass.set_bind_group(0, &self.groups.view, &[]);
+            pass.set_bind_group(1, &self.groups.mark, &[0]);
+        }
         self.scissor(pass);
         if self.layered {
-            self.opaque(pass, drawn, inner, marks, 0..opaque);
+            self.opaque(pass, drawn, inner, marks, self.areas..opaque);
         }
-        self.rows(pass, drawn, inner, marks, 0..rows, comets);
+        self.rows(pass, drawn, inner, marks, self.areas..rows, comets);
     }
 
     /// Draws what lies under the marks: the backdrop, and the overlay's sprites under them.
@@ -289,7 +292,7 @@ impl Marks<'_> {
         pass.set_bind_group(1, &self.groups.mark, &[0]);
     }
 
-    /// Draws the opaque pixels of marks `range`.
+    /// Draws the solid samples of marks `range`.
     fn opaque(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -298,10 +301,15 @@ impl Marks<'_> {
         marks: &[super::marks::Shown],
         range: Range<usize>,
     ) {
-        for i in range {
-            let shown = &marks[i];
-            if shown.drawable() && shown.instances() > 0 {
-                self.draw(pass, drawn, inner, i, shown, Draw::Opaque);
+        for draw in [Draw::Opaque, Draw::Coverage] {
+            for i in range.clone() {
+                let shown = &marks[i];
+                if draw == Draw::Coverage && !shown.mark.draws_coverage() {
+                    continue;
+                }
+                if shown.drawable() && shown.instances() > 0 {
+                    self.draw(pass, drawn, inner, i, shown, draw);
+                }
             }
         }
     }
@@ -435,7 +443,7 @@ impl Marks<'_> {
         inner: &mut Inner,
         marks: &[super::marks::Shown],
     ) {
-        let mut pass = main_pass(encoder, color, None, depth, [0.0; 4], depth_ops(false, true));
+        let mut pass = main_pass(encoder, color, None, depth, Some([0.0; 4]), depth_ops(false, true));
         let replayed = Marks { samples: 1, ..*self };
         let shows = |[_, _, w, h]: [u32; 4]| w > 0 && h > 0;
         if shows(read) {
@@ -472,13 +480,14 @@ impl Marks<'_> {
         let shader = variants.shader(draw);
         let pipeline = inner.pipelines.render(self.device, variants.draw(draw, self.format, self.samples));
         let corners = variants.corners(draw);
-        // An opaque draw and a comets draw share the rows' program and bind the copy of the uniform
-        // that says which they are.
-        let at = match draw {
-            Draw::Opaque => self.count + i,
-            Draw::Comets => 2 * self.count + i,
-            Draw::Rows | Draw::Lit | Draw::Depth | Draw::Top | Draw::Cover | Draw::Second => i,
+        // The draw code selects both its uniform block and the shader's coverage test.
+        let block = match draw {
+            Draw::Opaque => wgsl::DRAW_OPAQUE,
+            Draw::Coverage => wgsl::DRAW_COVERAGE,
+            Draw::Comets => wgsl::DRAW_COMETS,
+            _ => wgsl::DRAW_ROWS,
         };
+        let at = block as usize * self.count + i;
         self.bind(pass, &pipeline, shader, at);
         // A recorded mark's instances are numbered from its first record for the draw, which they
         // read. Other marks place their own instances, from 0.
@@ -1143,7 +1152,7 @@ impl View {
                 lists: resources.lists(),
                 view: &groups.view,
                 mark: &groups.mark,
-                offset: offset(2 * count + i),
+                offset: offset(wgsl::DRAW_COMETS as usize * count + i),
                 path: shown.path(),
                 projection: Projection::of(&self.scene.space),
                 measured: shown.measures_paths(),
@@ -1165,20 +1174,35 @@ impl View {
     ) -> PreparedFrame {
         let gpu = self.gpu.clone();
         let device = &gpu.0.device;
-        let samples = self.samples(frame.pixel_ratio);
+        let plan = Samples::new(&self.scene, self.samples(frame.pixel_ratio));
         let (unplaced, layered) = (self.unplaced(), self.layered());
-        let from = self.still.from.filter(|_| !unplaced);
+        // A still can only keep the entire resolved background. Record the cut actually used
+        // so a full redraw also invalidates any depth held by the previous still.
+        self.still.from = self.still.from.filter(|cut| !unplaced && cut.rows >= plan.areas);
+        let from = self.still.from;
         let held = self.still.held();
         let resources = self.resources.as_mut().expect("created before passes");
         let read = depth.map(|area| scissor(area, frame));
-        let (color, depth) = resources.targets(device, frame.size, frame.format, samples);
+        let (color, ground_depth, depth) = resources.targets(device, frame.size, frame.format, plan);
         let still = resources.still(device, from.is_some() || held.is_some());
-        let pick_targets = read.filter(|_| samples > 1).map(|read| (resources.pick_targets(device), read));
+        let pick_targets = read.filter(|_| resources.samples() > 1).map(|read| (resources.pick_targets(device), read));
         // The still is drawn first when it does not hold the cut yet.
         let made = from.filter(|&cut| still.as_ref().is_some_and(|(_, fresh)| *fresh || held != Some(cut)));
         let (firsts, reads) =
             self.place(encoder, inner, &self.drawn_marks(from, made, pick_targets.is_some() && layered), demand);
-        PreparedFrame { color, depth, still, from, made, keep_depth: read.is_some(), pick_targets, firsts, reads }
+        PreparedFrame {
+            color,
+            ground_depth,
+            plan,
+            depth,
+            still,
+            from,
+            made,
+            keep_depth: read.is_some(),
+            pick_targets,
+            firsts,
+            reads,
+        }
     }
 
     /// The scissor rectangle a plot that draws nothing ahead draws its marks within: where marks
@@ -1223,7 +1247,7 @@ impl View {
         // A plot whose marks all lie ahead draws its ground alone.
         let until = self.drawn_until(frame);
         let hidden = until.is_some_and(|[_, _, w, h]| w == 0 || h == 0);
-        let samples = self.samples(frame.pixel_ratio);
+        let Samples { ground: ground_samples, marks: samples, areas } = prepared.plan;
         let (unplaced, layered) = (self.unplaced(), self.layered());
         let PreparedFrame { still, pick_targets, firsts, from, made, keep_depth, .. } = prepared;
         let (from, made) = (*from, *made);
@@ -1241,6 +1265,7 @@ impl View {
             device,
             format: frame.format,
             samples,
+            areas,
             groups: &groups,
             passes: &passes,
             count: self.marks.len(),
@@ -1262,8 +1287,21 @@ impl View {
         // The still holds what its cut's frames draw first, with its depth: the first frame from a cut
         // draws it in a pass of its own. Until a fit places the camera, frames show only the
         // background.
+        // Resolve directly into the destination. A cached still already contains the ground.
+        let mut clear = Some(background);
+        if let Some(depth) = &prepared.ground_depth
+            && !unplaced
+            && (from.is_none() || made.is_some())
+        {
+            let target = if made.is_some() { &still.as_ref().expect("making a still").0 } else { frame.target };
+            let color = prepared.color.as_ref().expect("multisampled ground");
+            let mut pass = main_pass(encoder, color, Some(target), depth, clear.take(), depth_ops(false, false));
+            let ground = Marks { samples: ground_samples, areas: 0, ..marks };
+            ground.start(&mut pass, drawn, inner, &self.marks, [areas, areas], false);
+        }
         if let (Some(cut), Some((still, _))) = (made, still) {
-            let mut pass = prepared.pass(encoder, still, background, depth_ops(false, true));
+            let mut pass = prepared.pass(encoder, still, clear, depth_ops(false, true));
+            clear = Some(background);
             // The still holds no comets: frames draw those over it.
             let rows = [if cut.opaque { count } else { cut.rows }, cut.rows];
             // The still holds its marks whole, however far the frames after it draw them.
@@ -1273,7 +1311,7 @@ impl View {
         // A still holding every opaque pixel keeps its depth for the frames after it, as it does for
         // probes.
         let keeps = from.is_some_and(|cut| cut.opaque);
-        let mut pass = prepared.pass(encoder, frame.target, background, depth_ops(keeps, keeps || *keep_depth));
+        let mut pass = prepared.pass(encoder, frame.target, clear, depth_ops(keeps, keeps || *keep_depth));
         if unplaced {
             return;
         }

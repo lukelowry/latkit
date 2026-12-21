@@ -600,6 +600,16 @@ impl Mark {
         !matches!(self, Mark::Vertices(vertices) if vertices.marker == super::Marker::None)
     }
 
+    /// Strokes, shapes and symbols can cover part of a pixel at full material opacity.
+    /// Icons and composite markers carry their own alpha. Areas use multisampling.
+    pub(crate) fn draws_coverage(&self) -> bool {
+        match self {
+            Mark::Edges(_) | Mark::Lines(_) => true,
+            Mark::Vertices(v) => matches!(v.marker, super::Marker::Shape(_) | super::Marker::Symbol { .. }),
+            Mark::Areas(_) => false,
+        }
+    }
+
     /// Whether it is a line whose color its pipelines map at each sample (see
     /// [`Lines::maps_samples`]).
     pub(crate) fn maps_samples(&self) -> bool {
@@ -706,7 +716,6 @@ impl Mark {
     /// Vertices have no path and use `PATH_ENDS`.
     pub(crate) fn path(&self, space: &Space) -> u32 {
         match self {
-            Mark::Edges(e) if e.poles => wgsl::PATH_POLES,
             Mark::Edges(e) if e.joins.is_some() => wgsl::PATH_GEOMETRY,
             Mark::Edges(e) if e.bends.is_some() => wgsl::PATH_BENDS,
             Mark::Lines(_) if matches!(space, Space::Plot(_)) => wgsl::PATH_TRACE,

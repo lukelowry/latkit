@@ -241,12 +241,10 @@ fn tick(frames: &Rc<RefCell<Frames>>, now: f64) {
     for playhead in &playheads {
         playhead.play_to(now / 1000.0);
     }
-    // A read of the GPU's results waits behind every command given the GPU before it. So while
-    // one waits and the GPU has not finished the frame shown last, canvases draw nothing: the
-    // read then answers at once, rather than behind a frame given meanwhile, holding the page. A
-    // harness that steps frames waits for the GPU itself.
+    // Let outstanding reads finish without queueing more GPU work ahead of a synchronous
+    // query. A harness that steps frames waits for the GPU itself.
     let reading = gpu.0.lock().readbacks.mapping() > 0;
-    if reading && !frames.borrow().stepped && crate::gpu::gl::behind(gpu.device()) {
+    if !frames.borrow().stepped && crate::gpu::gl::hold_frame(gpu.device(), reading) {
         for view in &views {
             view.dispatch();
         }

@@ -975,7 +975,14 @@ impl View {
                 !d.idle.is_empty() && (d.scene != scene || d.idle.iter().any(|&page| written.holds(page)))
             });
             if latest.map(|d| d.laid) != Some(stamp) || stale {
-                drawn.next = Some(Arc::new(Drawing::lay(current.as_deref(), &lay, fades)));
+                // Vector tiles keep a decoded parent or its children until their replacements
+                // are ready. Crossfading the two polygon covers exposes the ground between them.
+                let fills = self.derived.tiles.vector(&key.0)
+                    && self.marks.iter().any(|m| {
+                        let style = m.mark.style();
+                        matches!(m.mark, crate::Mark::Areas(_)) && style.data == key.0 && style.table == key.1
+                    });
+                drawn.next = Some(Arc::new(Drawing::lay(current.as_deref(), &lay, fades && !fills)));
             } else if drawn.next.is_none()
                 && let Some(current) = current.filter(|c| c.fades && self.clock.done(drawn.since, ease))
             {

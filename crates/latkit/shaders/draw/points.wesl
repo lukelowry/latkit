@@ -6,7 +6,7 @@
 // pixel blends, keeping their depth, so the nearest marker shows.
 
 import package::lib::types::{
-    STATUS, MARKER_SHAPE, MARKER_GAUGE, MARKER_PIE, MARKER_ICON, MARKER_SYMBOL, DRAW_OPAQUE, ICON_SIZE,
+    STATUS, MARKER_SHAPE, MARKER_GAUGE, MARKER_PIE, MARKER_ICON, MARKER_SYMBOL, DRAW_OPAQUE, DRAW_COVERAGE, ICON_SIZE,
     SYMBOL_MARGIN, SYMBOL_SPREAD, MISSING_COLOR, ALONG_COLOR_ROW, ALONG_COLOR_OWN,
 };
 import package::lib::bind::{frame, mark, eye, ramp, program, focused, word};
@@ -265,20 +265,20 @@ fn colored(v: Varyings) -> MarkerColor {
     return m;
 }
 
-// Where depth varies, a mark draws twice with this one program: first its opaque pixels, keeping
-// their depth, through the copy of its uniform whose `opaque` is set, then every pixel. Its
-// antialiased edge, any part too small to cover a pixel, an icon's clear pixels, and translucent rows (dimmed by a selection, fading, or of a translucent color) draw in
-// the second pass, over the opaque pixels. That pass writes no depth, so the discard it never takes
-// leaves early depth tests on.
 @if(!focused)
 @fragment
 fn fragment(v: Varyings) -> @location(0) vec4f {
     let m = colored(v);
-    var c = premultiplied(m);
-    if GLOW { c = exterior_glow(c, m.distance, v.color, bitcast<f32>(v.focus)); }
-    if !GLOW & (mark.draw == DRAW_OPAQUE) & (c.a < OPAQUE) {
+    if (mark.draw == DRAW_OPAQUE) & (m.color.a < OPAQUE) {
         discard;
     }
+    // Only shapes and symbols use this pass. Their material opacity is independent of
+    // how much of the pixel they cover. Outer fringes still blend in the rows pass.
+    if (mark.draw == DRAW_COVERAGE) & ((v.color.a < OPAQUE) | (m.color.a <= 0.5) | (m.color.a >= OPAQUE)) {
+        discard;
+    }
+    var c = premultiplied(m);
+    if GLOW { c = exterior_glow(c, m.distance, v.color, bitcast<f32>(v.focus)); }
     return output(c);
 }
 

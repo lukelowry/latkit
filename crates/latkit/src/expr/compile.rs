@@ -129,7 +129,7 @@ impl ColumnUse {
 pub(crate) type JoinUse<'a> = (&'a (Name, Name), Option<u32>);
 
 /// One end of each row of a mark: the vertex table it references, and the program column of the
-/// reference field. The column is `NONE` when the end is the row's own vertex, as for a pole.
+/// reference field.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct EndUse {
     pub(crate) table: Name,
@@ -481,12 +481,6 @@ impl<'a> Compiler<'a> {
         let column = self.column(ColumnUse::own(name, Words::Bits));
         self.program.ends.push(EndUse { table, column });
         Ok(())
-    }
-
-    /// Adds the next end of each row: the row's own vertex, where the vertex mark of `table` (the
-    /// mark's own table) places it. A pole stands on it.
-    pub(crate) fn own_end(&mut self, table: &Name) {
-        self.program.ends.push(EndUse { table: table.clone(), column: wgsl::NONE });
     }
 
     /// The text field that label text `expr` (of channel `name`) shows: the field itself, or the

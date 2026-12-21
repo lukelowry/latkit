@@ -111,6 +111,20 @@ pub async fn loss() -> Result<JsValue, JsValue> {
 pub async fn scopes() -> Result<JsValue, JsValue> {
     let gpu = latkit::Gpu::new().await.map_err(|e| JsValue::from_str(&e.to_string()))?;
     let device = gpu.device();
+    // Allocation alone queues GPU work. Coalesced scopes must both finish without a frame.
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let nested = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let _buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 496,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let first = nested.pop();
+    let second = allocation.pop();
+    if first.await.is_some() || second.await.is_some() {
+        return Err(JsValue::from_str("a small allocation failed"));
+    }
     let outer = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let inner = device.push_error_scope(wgpu::ErrorFilter::Validation);
     // Each entry is valid on its own. Their incompatible varyings fail when the browser

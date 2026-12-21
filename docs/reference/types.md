@@ -888,7 +888,7 @@ Defaults for edges, and how parallel edges look.
 {#edgetheme-color .member}
 **`color`**`?:` [`Color`](#color) `| null` [¶](#edgetheme-color){.headerlink}
 : The edge color. `null` blends the colors of each edge's two vertices, also for rows whose own
-  color is missing. With `null`, edges without `ends` (nets and poles) use the text color.
+  color is missing. With `null`, nets use the text color.
 
 {#edgetheme-width .member}
 **`width`**`?: number` [¶](#edgetheme-width){.headerlink}
@@ -1340,7 +1340,7 @@ Rows drawn as markers: points of a map, nodes of a graph.
 `interface Edges extends` [`MarkOptions`](#markoptions)`,` [`StrokeOptions`](#strokeoptions)
 
 Rows drawn as strokes between two vertices named by reference fields: branches, links, wires. A
-row can instead stand as a pole on its own vertex, or join many vertices as a net.
+row can instead join many vertices as a net.
 
 {#edges-edges .member}
 **`edges`**`: string |` [`TableInput`](#tableinput) [¶](#edges-edges){.headerlink}
@@ -1365,11 +1365,6 @@ row can instead stand as a pole on its own vertex, or join many vertices as a ne
 {#edges-meet .member}
 **`meet`**`?:` [`Meet`](#meet) [¶](#edges-meet){.headerlink}
 : Where each row's ends lie on their vertices. Defaults to `center`.
-
-{#edges-poles .member}
-**`poles`**`?: boolean` [¶](#edges-poles){.headerlink}
-: Draws each row as a pole from its own vertex down to the ground, on a plane or the earth. Poles
-  take no `ends`, `bends`, or `joins`. Defaults to `false`.
 
 {#edges-joins .member}
 **`joins`**`?: [table: string, reference: string] | null` [¶](#edges-joins){.headerlink}

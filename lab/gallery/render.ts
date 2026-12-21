@@ -110,6 +110,7 @@ if (unknown.length)
   throw new Error(`no piece ${unknown.join(', ')}; there are ${names.join(', ')}`);
 await load({
   wasm: new WebAssembly.Module(fs.readFileSync(new URL(import.meta.resolve('latkit/wasm')))),
+  jobs: new WebAssembly.Module(fs.readFileSync(new URL(import.meta.resolve('latkit/jobs')))),
 });
 fs.mkdirSync(work, { recursive: true });
 for (const name of only.length ? only : names) await render(name);

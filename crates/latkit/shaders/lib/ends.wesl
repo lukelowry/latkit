@@ -5,10 +5,8 @@
 // end step resolves it for the rows whose ends changed, and for every row once the vertices moved.
 // It writes end `k` into the row's kind word `k`, which draws and probes read.
 
-import package::lib::types::{NONE, PAGE_BITS, PAGE_MASK, END_WORDS, END_STATE, END_SLOTS, END_COLUMN};
-import package::lib::bind::{program, mark, pages};
-import package::lib::state::record_at;
-import package::lib::read::bits_value;
+import package::lib::types::{NONE, PAGE_BITS, PAGE_MASK};
+import package::lib::bind::program;
 
 // The held row of place `place`, from the end table at `slots`. The end table holds the page
 // count, then each page's slot (NONE when not resident), then the kept-row hash table: the bucket
