@@ -142,45 +142,77 @@ export function localJobs(module: () => Promise<WebAssembly.Module>) {
 }
 
 /**
- * Returns the function latkit hands its jobs to, given `module`, which resolves to the compiled
- * jobs module. It runs each job on a pooled worker that `worker` creates, one job per worker at a
- * time. latkit queues jobs itself and hands one over only when it can run, so the pool grows only
- * to the number of jobs running at once and nothing queues here. Idle workers are terminated after
- * 30 seconds. A job times out after one minute, counting the module's load and a new worker's
- * startup. A failure rejects that job and terminates its worker. Later jobs start a new one.
- * Without `worker`, where a browser has no workers to start, each job runs on the calling thread.
+ * How many jobs latkit runs at once, each on a worker of its own: one fewer than the number of
+ * cores, from 1 to 4.
  */
-export function jobs(
-  module: () => Promise<WebAssembly.Module>,
-  worker?: () => Worker,
-): (bytes: Uint8Array) => Promise<Uint8Array> {
-  if (!worker) return async (bytes) => (await localJobs(module)).job(bytes);
+export const WORKERS = Math.max(
+  1,
+  Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 2) - 1),
+);
+
+/** The workers that run latkit's jobs. */
+export interface Jobs {
+  /** Runs the job in `bytes` on a worker, and resolves with its answer's bytes. */
+  run(bytes: Uint8Array): Promise<Uint8Array>;
+  /** Starts workers until `count` are running, so the jobs that follow find them ready. */
+  start(count: number): void;
+}
+
+/**
+ * Returns the workers latkit hands its jobs to, given `module`, which resolves to the compiled
+ * jobs module. Each job runs on a pooled worker that `worker` creates, one job per worker at a
+ * time. latkit queues jobs itself and hands one over only when it can run, so the pool grows only
+ * to the number of jobs running at once and nothing queues here. A worker starts when a job needs
+ * one, or ahead of the jobs when asked to. Idle workers are terminated after 30 seconds. A job
+ * times out after one minute, counting the module's load and a new worker's startup. A failure
+ * rejects that job and terminates its worker. Later jobs start a new one. Without `worker`, where
+ * a browser has no workers to start, each job runs on the calling thread.
+ */
+export function jobs(module: () => Promise<WebAssembly.Module>, worker?: () => Worker): Jobs {
+  if (!worker) return { run: async (bytes) => (await localJobs(module)).job(bytes), start() {} };
   const idle = new Map<JobWorker<Answer>, ReturnType<typeof setTimeout>>();
-  return async (bytes) => {
-    let slot = idle.keys().next().value;
-    if (slot) {
+  let busy = 0;
+  const started = () => {
+    const slot = new JobWorker<Answer>(worker, module, () => {
       clearTimeout(idle.get(slot));
       idle.delete(slot);
-    } else {
-      const started = new JobWorker<Answer>(worker, module, () => {
-        clearTimeout(idle.get(started));
-        idle.delete(started);
-      });
-      slot = started;
-    }
-    try {
-      const answer = await slot.request(bytes, [bytes.buffer as ArrayBuffer]);
-      if (!(answer?.bytes instanceof Uint8Array))
-        throw failure(answer?.error ?? 'invalid worker answer');
-      const released = slot;
-      idle.set(
-        slot,
-        setTimeout(() => released.close(), 30_000),
-      );
-      return answer.bytes;
-    } catch (error) {
-      slot.close();
-      throw failure(error);
-    }
+    });
+    return slot;
+  };
+  /** Keeps `slot` for the next job. */
+  const kept = (slot: JobWorker<Answer>) =>
+    idle.set(
+      slot,
+      setTimeout(() => slot.close(), 30_000),
+    );
+  return {
+    start(count) {
+      try {
+        while (idle.size + busy < count) kept(started());
+      } catch {
+        // A job says why workers do not start.
+      }
+    },
+    async run(bytes) {
+      let slot = idle.keys().next().value;
+      if (slot) {
+        clearTimeout(idle.get(slot));
+        idle.delete(slot);
+      } else slot = started();
+      busy++;
+      try {
+        // A worker that is still starting takes the job once it is ready.
+        const answer = await slot.request(bytes, [bytes.buffer as ArrayBuffer]);
+        if (!(answer?.bytes instanceof Uint8Array))
+          throw failure(answer?.error ?? 'invalid worker answer');
+        kept(slot);
+        return answer.bytes;
+      } catch (error) {
+        slot.close();
+        throw failure(error);
+      } finally {
+        busy--;
+      }
+    },
   };
 }

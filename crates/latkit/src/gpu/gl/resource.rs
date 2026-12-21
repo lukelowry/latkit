@@ -443,7 +443,10 @@ impl Group {
                 )
             })
             .collect();
-        bindings.sort_unstable_by_key(|(binding, _)| *binding);
+        // Entries usually come in binding order.
+        if !bindings.is_sorted_by_key(|(binding, _)| *binding) {
+            crate::order::by_key(&mut bindings, |(binding, _)| u64::from(*binding));
+        }
         Self(Rc::new(bindings))
     }
 }

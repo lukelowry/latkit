@@ -392,7 +392,7 @@ impl Layer {
             .map(|s| s.start.max(held.start)..s.end.min(held.end))
             .filter(|s| s.end > s.start)
             .collect();
-        stale.sort_unstable_by_key(|s| s.start);
+        crate::order::by_key(&mut stale, |s| crate::order::signed(s.start));
         let mut merged: Vec<Range<i64>> = Vec::new();
         for span in stale {
             match merged.last_mut() {

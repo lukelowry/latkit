@@ -533,7 +533,7 @@ pub(crate) struct Pipelines {
     /// Sort once before dispatch, after all the views have queued their requests.
     reorder: bool,
     /// Compiles started and not finished, by urgency. A browser compiles them on the same threads,
-    /// so less urgent ones wait until these finish.
+    /// so text and interaction wait until the more urgent ones finish.
     #[cfg(target_arch = "wasm32")]
     started: Vec<(Urgency, Arc<Ahead>)>,
     /// The least urgent compiles that may start without first waiting for the GPU to settle.
@@ -723,8 +723,10 @@ impl Pipelines {
         });
     }
 
-    /// Compile the backdrop and guides before the marks. Text and interaction wait for more
-    /// urgent passes and their first draws (see [`SETTLE`]). Returns whether a pipeline waits.
+    /// Compile the backdrop and guides before the marks, and the marks with them: a view draws its
+    /// marks, and measures a fit, once theirs land, so they do not wait for the backdrop's. Text and
+    /// interaction wait for more urgent passes and their first draws (see [`SETTLE`]). Returns
+    /// whether a pipeline waits.
     fn pump(&mut self, device: &wgpu::Device) -> bool {
         let started = web_time::Instant::now();
         #[cfg(target_arch = "wasm32")]
@@ -737,7 +739,7 @@ impl Pipelines {
         while let Some(&(urgency, _)) = self.queue.last() {
             #[cfg(target_arch = "wasm32")]
             {
-                if self.started.iter().any(|&(before, _)| before < urgency) {
+                if urgency > Urgency::Draw && self.started.iter().any(|&(before, _)| before < urgency) {
                     return true;
                 }
                 if urgency > self.opened {

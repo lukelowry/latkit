@@ -958,11 +958,21 @@ impl View {
         true
     }
 
+    /// The row the keys point at, as a hit at the point where the row lies now.
+    fn pointed(&self) -> Option<Hit> {
+        let mut hit = self.gestures.keys.at.clone()?;
+        let view = self.projected();
+        if let Some(screen) = view.screen(view.world(hit.position)) {
+            hit.point = [screen[0] as f32, screen[1] as f32];
+        }
+        Some(hit)
+    }
+
     fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
         let controls = self.scene.controls;
-        let stepped = self.gestures.keys.at.clone();
-        let point =
-            stepped.as_ref().map(|hit| hit.point).or(self.pointer.map(|p| p.point)).unwrap_or_else(|| self.middle());
+        // The keys act on the row they point at, wherever the pointer is.
+        let stepped = self.pointed();
+        let point = stepped.as_ref().map_or_else(|| self.middle(), |hit| hit.point);
         let trigger = Trigger { point, modifiers, device: Device::Keyboard };
         if controls.keyboard {
             match (key, &stepped) {
@@ -994,7 +1004,9 @@ impl View {
                 return true;
             }
             Key::Menu => {
-                self.menu(trigger);
+                // The keys' menu is for the row they point at. Without one it lists no row, so the
+                // page offers what it does for the selection or the view.
+                self.events.tell(Event::Menu { hits: stepped.into_iter().collect(), trigger });
                 return true;
             }
             _ => {}
@@ -1071,13 +1083,11 @@ impl View {
         }
         // An arrow starts where the row the keys point at lies now, which its position gives, and
         // passes over it. Tab starts from the middle of the view.
-        let step = match &self.gestures.keys.at {
+        let step = match self.pointed() {
             Some(hit) => {
-                let view = self.projected();
-                let now = view.screen(view.world(hit.position)).map_or(hit.point, |s| [s[0] as f32, s[1] as f32]);
                 let held = self.held_of(hit.index, &hit.row);
                 let skip = held.map_or([wgsl::NONE; 2], |held| [hit.index as u32, held]);
-                Step { start: now, way: way.unwrap_or_default(), skip }
+                Step { start: hit.point, way: way.unwrap_or_default(), skip }
             }
             None => Step { start: self.middle(), way: [0.0; 2], skip: [wgsl::NONE; 2] },
         };
@@ -1097,7 +1107,7 @@ impl View {
                 self.hover(Some(hit.clone()), Trigger { point: hit.point, modifiers, device: Device::Keyboard });
             }
             None if key != Key::Tab => {
-                let point = self.gestures.keys.at.as_ref().map_or_else(|| self.middle(), |hit| hit.point);
+                let point = self.pointed().map_or_else(|| self.middle(), |hit| hit.point);
                 self.camera_by_key(key, Trigger { point, modifiers, device: Device::Keyboard });
             }
             None => {}

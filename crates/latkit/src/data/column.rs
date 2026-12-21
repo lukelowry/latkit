@@ -95,10 +95,12 @@ fn runs(mut rows: Vec<u32>) -> Vec<Range<u32>> {
 }
 
 /// `runs` in ascending order, with those that overlap or touch made one.
-fn joined(mut runs: Vec<Range<u32>>) -> Vec<Range<u32>> {
-    runs.sort_unstable_by_key(|run| run.start);
-    let mut joined: Vec<Range<u32>> = Vec::with_capacity(runs.len());
-    for run in runs {
+fn joined(runs: Vec<Range<u32>>) -> Vec<Range<u32>> {
+    // A run sorts as one word, its start above its end.
+    let mut words: Vec<u64> = runs.iter().map(|run| crate::order::pair(run.start, run.end)).collect();
+    words.sort_unstable();
+    let mut joined: Vec<Range<u32>> = Vec::with_capacity(words.len());
+    for run in words.into_iter().map(|word| (word >> 32) as u32..word as u32) {
         match joined.last_mut() {
             Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
             _ => joined.push(run),

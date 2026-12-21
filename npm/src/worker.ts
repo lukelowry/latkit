@@ -3,7 +3,7 @@
  * write to a store in the origin private file system.
  */
 import { initSync, job } from '../pkg/latkit_jobs.js';
-import { write } from './opfs.js';
+import { writeAll, type FileWrite } from './opfs.js';
 import { RecordingSession, type Command } from './recording-session.js';
 
 const sessions = new Map<number, RecordingSession>();
@@ -13,7 +13,7 @@ const scope = globalThis as unknown as {
       | WebAssembly.Module
       | Uint8Array
       | { session: number; command: Command }
-      | { write: string; bytes: Uint8Array<ArrayBuffer>; replace: boolean }
+      | { write: FileWrite[] }
     >,
   ) => void;
   postMessage(value: unknown, transfer?: Transferable[]): void;
@@ -28,8 +28,8 @@ scope.onmessage = ({ data }) => {
       const bytes = job(data);
       scope.postMessage({ bytes }, [bytes.buffer]);
     } else if ('write' in data) {
-      write(data.write, data.bytes, data.replace).then(
-        () => scope.postMessage({ written: true }),
+      writeAll(data.write).then(
+        (failures) => scope.postMessage({ failures }),
         (error: unknown) => scope.postMessage({ error: String(error) }),
       );
     } else {

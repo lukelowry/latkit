@@ -390,9 +390,20 @@ try {
       try {
         // Opening writes a file, replaces it, and reads it back through the worker.
         const store = await TileStore.opfs(name);
-        await store.put('spans/0.latk', Uint8Array.of(1, 2, 3));
-        const span = (await store.read('spans/0.latk')) as Blob;
-        return { span: [...new Uint8Array(await span.arrayBuffer())] };
+        // Writes asked for together reach the worker together. One path keeps its last write.
+        const bytes = Uint8Array.of(1, 2, 3);
+        const writes = [
+          store.put('spans/0.latk', bytes),
+          store.put('spans/1.latk', Uint8Array.of(4)),
+          store.publish('index.json', Uint8Array.of(7, 7)),
+          store.publish('index.json', Uint8Array.of(8)),
+        ];
+        bytes.fill(0);
+        await Promise.all(writes);
+        const read = async (path: string) => [
+          ...new Uint8Array(await ((await store.read(path)) as Blob).arrayBuffer()),
+        ];
+        return { span: [...(await read('spans/0.latk')), ...(await read('index.json'))] };
       } catch (error) {
         // Playwright's WebKit refuses the file system, as a private window does.
         if ((error as LatkitError).code !== 'unsupported') throw error;
@@ -408,7 +419,7 @@ try {
     'a store in the origin private file system',
   );
   console.log(JSON.stringify({ store }, null, 2));
-  if (store.span && store.span.join() !== '1,2,3')
+  if (store.span && store.span.join() !== '1,2,3,8')
     throw new Error(`the store read back ${store.span.join()}`);
   if (errors.length) throw new Error(errors.join('\n'));
 } finally {

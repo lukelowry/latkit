@@ -12,7 +12,7 @@
 //! while kept.
 
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
 
@@ -536,16 +536,18 @@ fn moved(before: &Drawing, now: &Drawing, ends: &Ending, pinned: &[u32]) -> Vec<
 /// `held` and returns them ascending.
 fn linger(before: &Drawing, asked: &[bool], room: u32, written: &Written, held: &mut [bool]) -> Vec<u32> {
     let wanted = asked.iter().filter(|&&a| a).count() as u32;
-    let mut idle: Vec<(u64, u32)> = (0..before.slots.len())
+    // An idle page sorts as one word: when it was last asked for, above the page.
+    let mut idle: Vec<u128> = (0..before.slots.len())
         .filter_map(|s| match before.holds(s) {
             Holds::Page(page) if !asked.get(page as usize).copied().unwrap_or(true) && !written.holds(page) => {
-                Some((before.asked[s], page))
+                Some(crate::order::wide(before.asked[s], u64::from(page)))
             }
             _ => None,
         })
         .collect();
-    idle.sort_unstable_by(|a, b| b.cmp(a));
-    let mut kept: Vec<u32> = idle.iter().take(room.saturating_sub(wanted) as usize).map(|&(_, page)| page).collect();
+    idle.sort_unstable();
+    let mut kept: Vec<u32> =
+        idle.iter().rev().take(room.saturating_sub(wanted) as usize).map(|&word| word as u32).collect();
     for &page in &kept {
         held[page as usize] = true;
     }
@@ -647,7 +649,9 @@ struct Places {
 impl Ends {
     /// What the edges resident in `drawing` need from the vertex table they reference through
     /// `ends`, which draws in `target`: dense pages, sparse endpoint rows, and the endpoints of
-    /// kept edges. Recomputed only when the drawing's layout or the vertex table's length changes.
+    /// kept edges. Recomputed only when the drawing's layout changes. Rows appended to the vertex
+    /// table change nothing here: no placed row moves, and an edge that named a row before it
+    /// arrived resolves its reference again, which is another input.
     /// Each edge page counts its distinct endpoints once toward their vertex page, so a vertex page
     /// that many edge pages share may be made resident as a whole with fewer than `DENSE` distinct
     /// rows in use.
@@ -657,7 +661,7 @@ impl Ends {
             self.inputs = inputs;
             self.pages.clear();
         }
-        let asked = stamp_of((&self.inputs, drawing.layout(), target.len()));
+        let asked = stamp_of((&self.inputs, drawing.layout()));
         if asked == self.asked.0 {
             return self.asked.1.clone();
         }
@@ -781,7 +785,15 @@ pub(crate) struct Drawn {
     pinned: Pinned,
     /// The table as of the last frame, to find which rows were written since.
     table: Option<Table>,
+    /// The edge rows last found to end at a vertex (see [`Drawn::light_edges`]): the reference's
+    /// version, the drawing they were found in, the vertex, and the rows. While none of those
+    /// changes, as when rows are only appended to the vertex table, lighting the vertex reads no
+    /// page again.
+    lit: Mutex<Vec<(Version, Version, u32, Arc<[u32]>)>>,
 }
+
+/// The most vertices and references whose lit edges a table remembers.
+const LIT: usize = 4;
 
 impl Drawn {
     /// The drawing marks sync to: `next` if any, else `current`.
@@ -820,16 +832,30 @@ impl Drawn {
         {
             return false;
         }
+        let mut lit = self.lit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = (reference.version, drawing.made, index);
+        if let Some((.., rows)) = lit.iter().find(|(version, made, vertex, _)| (*version, *made, *vertex) == found) {
+            rows.iter().for_each(|&r| light(r));
+            return true;
+        }
+        let mut rows = Vec::new();
         for slot in self.naming(drawing, &[target.rank(index)]) {
             let first = slot * PAGE_ROWS;
             for h in first..first + drawing.filled(slot as usize) {
                 if let Some(r) = drawing.source(h)
                     && reference.target_row(r as usize) == index
                 {
-                    light(r);
+                    rows.push(r);
                 }
             }
         }
+        rows.iter().for_each(|&r| light(r));
+        // An edge has two ends, each a reference. Rows found in another drawing no longer serve.
+        lit.retain(|(_, made, ..)| *made == drawing.made);
+        if lit.len() == LIT {
+            lit.remove(0);
+        }
+        lit.push((reference.version, drawing.made, index, rows.into()));
         true
     }
 
@@ -1258,6 +1284,41 @@ mod tests {
         assert_eq!(drawn.naming(&edges, &[9]), [0], "the page of edges ending at place 9");
         assert_eq!(drawn.naming(&edges, &[7, PAGE_ROWS + 1]), [1, 2]);
         assert!(drawn.naming(&edges, &[5]).is_empty(), "no resident edge ends at place 5");
+    }
+
+    #[test]
+    fn appended_vertices_keep_what_resident_edges_need_and_light() {
+        let (vertices, edges) = (order(4 * PAGE_ROWS), order(2));
+        let data = crate::data::Data::new("d");
+        let rows = vertices.len();
+        data.apply(Table::new("V", crate::data::Ids::count(rows)).field("v", vec![0.0; rows as usize])).expect("valid");
+        let to = vec![5_u64, 2 * u64::from(PAGE_ROWS)];
+        data.apply(Table::new("E", crate::data::Ids::count(2)).reference("to", "V", to)).expect("valid");
+        let snapshot = data.snapshot();
+        let reference = snapshot.table("E").expect("a table").references().next().expect("a reference");
+        let lay = Lay {
+            chosen: &one(&edges, 0..2),
+            pinned: &Pinned::default(),
+            ends: &Ending::default(),
+            room: 0,
+            scene: 0,
+            written: &Written::Nothing,
+        };
+        let drawing = Drawing::lay(None, &lay, false);
+        let mut found = Ends::default();
+        let needs = found.ending(&drawing, &vertices, &[reference]);
+        assert_eq!(needs.rows, [5, 2 * PAGE_ROWS], "two scattered endpoints");
+        let Order::Pyramid { pyramid, .. } = &vertices else { unreachable!("a pyramid") };
+        let grown = Order::Pyramid { pyramid: pyramid.clone(), rows: rows + 1 };
+        assert!(Arc::ptr_eq(&needs, &found.ending(&drawing, &grown, &[reference])), "the needs are not found again");
+        // A vertex lights the edges ending at it, the second time from the rows found the first.
+        let drawn = Drawn { ends: found, ..Drawn::default() };
+        let lit = |vertex: u32| {
+            let mut rows = Vec::new();
+            assert!(drawn.light_edges(&drawing, &grown, reference, vertex, |r| rows.push(r)));
+            rows
+        };
+        assert_eq!((lit(5), lit(5), lit(2 * PAGE_ROWS), lit(7)), (vec![0], vec![0], vec![1], Vec::new()));
     }
 
     #[test]

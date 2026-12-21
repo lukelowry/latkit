@@ -4872,7 +4872,7 @@
               "type": "object",
               "properties": {
                 "hits": {
-                  "description": "The rows under the point, nearest first.",
+                  "description": "The rows under the pointer, nearest first, or the row the keys point at.",
                   "type": "array",
                   "items": {
                     "$ref": "#/outputs/Hit"
@@ -4893,7 +4893,7 @@
             "type",
             "detail"
           ],
-          "description": "A context menu was requested: by a secondary click (or a Control-click on Apple platforms),\nthe menu key or Shift+F10, or a touch or pen held still. Lists the rows under the trigger's\npoint, for a menu of actions on them."
+          "description": "A context menu was requested: by a secondary click (or a Control-click on Apple platforms),\nthe menu key or Shift+F10, or a touch or pen held still. Lists the rows under the pointer,\nfor a menu of actions on them. The keys list the row they point at, or no row, when the\nmenu is for the selection or the view."
         },
         {
           "type": "object",
@@ -5423,7 +5423,7 @@
         "modifiers",
         "device"
       ],
-      "description": "Where the user acted, with which modifier keys and device. For keyboard input, the point is the\nrow the keys point at, or else the pointer, or else the view's middle."
+      "description": "Where the user acted, with which modifier keys and device. For keyboard input, the point is\nwhere the row the keys point at lies, or else the view's middle."
     },
     "Modifiers": {
       "type": "object",

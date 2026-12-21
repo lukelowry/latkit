@@ -11,7 +11,9 @@
 //! triangulated, any layout has placed the rows, and vertices have eased to their places. Until
 //! then it asks for no frames, since the work it waits on wakes the view. A fit with nothing to
 //! frame waits the same way, and frames the rows that arrive later. A newer fit replaces one being
-//! read back, and extents measured for another scene are measured again.
+//! read back, and extents measured for another scene are measured again. A fit waits for the
+//! pipelines of the marks it measures. Edges between vertices are not measured, so a view is framed
+//! and fetches its tiles while their pipelines compile.
 
 use super::View;
 use super::camera::Bounds;
@@ -264,10 +266,13 @@ impl View {
         let all = matches!(self.fitting.wanted, Some(Fit::All | Fit::Tables(_)));
         // Fitting everything uses a paged table's row bounds, regardless of what is drawn. A mark
         // with no rows has nothing to frame. It only delays a fit while no mark has rows. Marks of
-        // vector tiles count toward no fit.
+        // vector tiles count toward no fit. A mark the fit measures has joined the frames, which
+        // evaluate the rows it measures. One it does not measure adds only its reach, so the fit
+        // waits for its rows and not for its pipelines.
         let compiled = || self.marks.iter().filter(|m| m.compiled.is_some() && self.counts(m));
         let staged = |m: &Shown| self.staged.get(&m.mark.style().data).is_some_and(|s| !s.is_empty());
-        let drawn = |m: &Shown| (m.drawable() && !staged(m)) || (all && self.tiled_bounds(m).is_some());
+        let held = |m: &Shown| if m.measured() { m.drawable() } else { m.loaded() };
+        let drawn = |m: &Shown| (held(m) && !staged(m)) || (all && self.tiled_bounds(m).is_some());
         let empty = |m: &Shown| m.tables.synced() && m.held() == 0;
         let ready = compiled().any(&drawn) && compiled().all(|m| drawn(m) || empty(m)) && settled;
         if let Some(fit) = self.fitting.wanted.clone().filter(|f| !matches!(f, Fit::Bounds { .. })) {
@@ -406,8 +411,8 @@ impl View {
                 continue;
             }
             // A stroke reaches half its width from its path, its halo beyond that, and its markers
-            // half their size, whether or not the fit measures its rows.
-            if shown.drawable() {
+            // half their size, whether or not the fit measures its rows, or it has joined the frames.
+            if shown.loaded() {
                 margin = margin.max(self.visual_reach(&shown.mark));
             }
             if !shown.measured() {

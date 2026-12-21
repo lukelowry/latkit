@@ -236,7 +236,11 @@ pub struct View {
     planning: plan::Planning,
     /// The most entries a trace may hold, set by the plan.
     trace_entries: u64,
+    /// Whether a trace reads other frames than the tiles last updated for. The next frame updates
+    /// them.
     trace_tiles_changed: bool,
+    /// The camera the tiles last updated for, and whether it waited for a fit to place it.
+    sighted: Option<(Camera, bool)>,
     stats: Stats,
 }
 
@@ -365,6 +369,7 @@ impl View {
             planning: plan::Planning::default(),
             trace_entries: u64::MAX,
             trace_tiles_changed: false,
+            sighted: None,
             stats: Stats::default(),
         };
         view.set_scene(scene);
@@ -801,6 +806,7 @@ impl View {
     /// keeps the view's data unchanged, `Data` sources stay at the versions taken when it began,
     /// but tiles still arrive.
     fn refresh(&mut self, inner: &mut crate::gpu::Inner) {
+        self.trace_tiles_changed = false;
         self.update_tiles(inner);
         let mut compiled = false;
         for data in self.derived.tiles.take_changed() {

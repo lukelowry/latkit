@@ -143,7 +143,7 @@ impl Quiet {
         }
         if self.tiled {
             self.needed.extend(runs.iter().cloned());
-            self.needed.sort_unstable_by_key(|r| (r.level, r.entries.start));
+            crate::order::by_wide_key(&mut self.needed, |r| crate::order::wide(u64::from(r.level), r.entries.start));
             let mut requests: Vec<Run> = Vec::new();
             for r in self.needed.drain(..) {
                 if let Some(last) = requests.last_mut()

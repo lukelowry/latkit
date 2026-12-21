@@ -3,7 +3,7 @@
 import init, * as bindings from '../pkg/latkit.js';
 import { encoder } from './encoder.js';
 import { asset, loaded, sharedLoad, stop, thrown, waited, type Wait } from './internal.js';
-import { compiled, jobs } from './jobs.js';
+import { compiled, jobs, WORKERS } from './jobs.js';
 
 interface Configured {
   wasm?: string | WebAssembly.Module;
@@ -24,10 +24,12 @@ function jobsRuntime(options: Configured) {
     options.jobs ?? new URL('../pkg/latkit_jobs_bg.wasm', import.meta.url).href,
   );
   const worker = sharedLoad(() => prepareWorker(options.worker));
+  /** The workers that run views' jobs. */
+  const pool = sharedLoad(async () => jobs(module, await worker()));
   const ready = sharedLoad(async () => {
     await Promise.all([module(), worker()]);
   });
-  return { module, worker, ready };
+  return { module, worker, pool, ready };
 }
 
 /** @internal The jobs runtime, initialized independently of the renderer. */
@@ -77,6 +79,13 @@ export function load(
      * resources, and starts it from a blob. Defaults to the bundled worker.
      */
     worker?: string | URL | (() => Worker);
+    /**
+     * Set to start the workers that run views' jobs now, so a view made soon after finds them
+     * running. Defaults to starting each worker when a job first needs one. The call does not wait
+     * for them. Workers stop 30 seconds after their last job, and each call with this set starts
+     * the stopped ones again.
+     */
+    workers?: boolean;
   } & Wait = {},
 ): Promise<void> {
   // Store a URL as text, so the caller cannot change the configuration while it loads.
@@ -116,6 +125,14 @@ export function load(
       );
   }
   configured = next;
+  // A worker that cannot start fails the load, or the job that needs it.
+  if (options.workers)
+    recordingRuntime()
+      .pool()
+      .then(
+        (pool) => pool.start(WORKERS),
+        () => {},
+      );
   if (options.rendering === false) return within(recordingRuntime().ready(), options);
   if (loading) return within(loading, options);
   loading = initialize(configured).catch((cause: unknown) => {
@@ -134,8 +151,8 @@ function within(shared: Promise<void>, { signal }: Wait): Promise<void> {
 
 /**
  * Instantiates the bindings, installs the jobs and the video encoder where
- * the browser has one. The jobs module and its workers load when there is a first job. A worker
- * on another origin is fetched meanwhile.
+ * the browser has one. The jobs module loads when there is a first job, and its workers start
+ * then unless the page started them ahead. A worker on another origin is fetched meanwhile.
  */
 async function initialize(options: Configured) {
   const instantiated = init(
@@ -147,8 +164,8 @@ async function initialize(options: Configured) {
   // wasm-bindgen keeps this instance even if the subsequent worker download fails.
   rendererInstantiated = true;
   bindings.onStop(stop);
-  const { module, worker } = recordingRuntime();
-  bindings.setJobs(jobs(module, await worker()));
+  const { run } = await recordingRuntime().pool();
+  bindings.setJobs(run, WORKERS);
   if (typeof VideoEncoder === 'function') bindings.setEncoder(encoder);
   loaded(bindings);
 }

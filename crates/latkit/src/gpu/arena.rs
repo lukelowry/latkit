@@ -385,7 +385,7 @@ pub(crate) struct Arena {
     tick: u64,
     uploads: VecDeque<PageKey>,
     contents: HashMap<PageKey, Content, FxBuildHasher>,
-    /// Bytes of allocated blocks.
+    /// Bytes of the blocks in use: those allocated and not freed since.
     resident: u64,
     /// Per-row blocks handed out and not yet cleared. `freed` holds released ones, freed when the
     /// next frame begins.
@@ -440,7 +440,7 @@ impl Arena {
     /// writes the pages.
     pub(crate) fn begin_frame(&mut self, device: &wgpu::Device, queue: &Queue) {
         for (offset, class) in std::mem::take(&mut self.freed) {
-            self.release(offset, class);
+            self.vacate(offset, class);
         }
         self.sweep();
         self.writing = false;
@@ -575,7 +575,7 @@ impl Arena {
     /// counted as `pages` pages. Tails that lie side by side, such as the pages of a column, upload
     /// in one write, and each page's words are converted straight into it.
     fn upload(&self, queue: &Queue, mut tails: Vec<(u32, &Content, Range<usize>, u64)>) {
-        tails.sort_unstable_by_key(|&(at, ..)| at);
+        crate::order::by_key(&mut tails, |&(at, ..)| u64::from(at));
         for group in tails.chunk_by(|a, b| a.0 + a.2.len() as u32 == b.0) {
             let (start, content, range, count) = &group[0];
             if group.len() == 1 {
@@ -616,10 +616,12 @@ impl Arena {
         Some(offset)
     }
 
-    /// Releases block `offset` of `words` from [`block`](Arena::block). It is freed when the next
-    /// frame begins, once this frame is done with it.
+    /// Releases block `offset` of `words` from [`block`](Arena::block). It is resident no longer,
+    /// and its space is free when the next frame begins, once this frame is done with it.
     pub(crate) fn free(&mut self, offset: u32, words: u32) {
-        self.freed.push((offset, class_of(words)));
+        let class = class_of(words);
+        self.resident -= u64::from(class_words(class)) * 4;
+        self.freed.push((offset, class));
     }
 
     /// Clears the blocks handed out since the last clear, immediately, before anything this frame
@@ -830,7 +832,14 @@ impl Arena {
         self.release(block.offset, block.class);
     }
 
+    /// Frees a resident block's space.
     fn release(&mut self, offset: u32, class: usize) {
+        self.resident -= u64::from(class_words(class)) * 4;
+        self.vacate(offset, class);
+    }
+
+    /// Frees the space of a block that is resident no longer.
+    fn vacate(&mut self, offset: u32, class: usize) {
         let k = offset / CHUNK_WORDS;
         let slot = (offset % CHUNK_WORDS) / class_words(class);
         let chunk = &mut self.chunks[k as usize];
@@ -843,7 +852,6 @@ impl Arena {
         } else {
             self.partial[class].insert(k);
         }
-        self.resident -= u64::from(class_words(class)) * 4;
     }
 
     /// Allocates a block of `class`. Tries, in order: a free block of that class, a newly carved
@@ -1008,6 +1016,7 @@ mod tests {
         assert!(zero(&arena));
         arena.words.write(queue, first, &[u32::MAX; 128]);
         arena.free(first, 128);
+        assert_eq!(arena.resident(), 0, "a freed block is resident no longer, before its space is free");
         arena.begin_frame(device, queue);
         // Recarving must retain the dirty extent, including when the new class is smaller.
         let blocks: Vec<u32> = (0..3).map(|_| arena.block(device, queue, 64, true).unwrap()).collect();

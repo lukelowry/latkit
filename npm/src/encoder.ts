@@ -81,6 +81,7 @@ export function prepareEncoder(): Promise<void> {
 export function encoder(width: number, height: number, fps: number, bitrate: number) {
   if (typeof VideoEncoder !== 'function')
     throw thrown({ code: 'unsupported', message: 'this browser has no WebCodecs VideoEncoder' });
+  let crop: OffscreenCanvasRenderingContext2D | null = null;
   const units: Unit[] = [];
   const times: { timestamp: number; time: number }[] = [];
   let failure: LatkitError | undefined;
@@ -108,6 +109,7 @@ export function encoder(width: number, height: number, fps: number, bitrate: num
   });
   video.addEventListener('dequeue', wake);
   function close() {
+    crop = null;
     if (video.state !== 'closed') video.close();
     video.removeEventListener('dequeue', wake);
     wake();
@@ -166,13 +168,25 @@ export function encoder(width: number, height: number, fps: number, bitrate: num
      * Encodes the picture at the top left of `canvas`, latkit's GPU canvas, where it was just
      * drawn. The frame is taken before this returns, since the canvas draws other things after.
      */
-    encodeCanvas(canvas: CanvasImageSource, time: number, key: boolean): Promise<Unit[]> {
-      const visibleRect = { x: 0, y: 0, width, height };
-      const frame = new VideoFrame(canvas, {
-        timestamp: timestampOf(time),
-        visibleRect,
-        alpha: 'discard',
-      });
+    encodeCanvas(
+      canvas: HTMLCanvasElement | OffscreenCanvas,
+      time: number,
+      key: boolean,
+    ): Promise<Unit[]> {
+      // Some hardware encoders scale the entire backing canvas despite VideoFrame.visibleRect.
+      // Hand the encoder exactly the requested pixels. Reuse the crop surface for the whole video.
+      if (canvas.width !== width || canvas.height !== height) {
+        if (canvas.width < width || canvas.height < height)
+          throw thrown({ code: 'io', message: 'the video frame exceeds the drawing surface' });
+        crop ??= new OffscreenCanvas(width, height).getContext('2d', { alpha: false });
+        if (!crop)
+          throw thrown({ code: 'unsupported', message: 'cannot create a video frame surface' });
+        if (crop.isContextLost())
+          throw thrown({ code: 'io', message: 'the video frame surface was lost' });
+        crop.drawImage(canvas, 0, 0, width, height, 0, 0, width, height);
+        canvas = crop.canvas;
+      }
+      const frame = new VideoFrame(canvas, { timestamp: timestampOf(time), alpha: 'discard' });
       return submit(frame, time, key);
     },
     async finish(): Promise<Unit[]> {

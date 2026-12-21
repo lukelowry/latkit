@@ -186,6 +186,9 @@ impl View {
             self.probing(probe, readback);
         }
         self.run_query(encoder, &mut inner, &prepared.reads);
+        if self.rests_unsighted() {
+            self.update_tiles(&mut inner);
+        }
         if let Some(timer) = &mut self.timer {
             timer.end(encoder, device);
         }
@@ -606,7 +609,7 @@ impl View {
         let projected = self.projected();
         let earth = matches!(self.scene.space, crate::Space::Earth(_));
         let sight = derive::sight::Sight { projected: &projected, size: self.size, earth };
-        self.trace_tiles_changed = false;
+        self.sighted = Some((self.camera, self.unplaced()));
         let reading = self.reading();
         let asked = crate::tiles::Asked { sight: (earth && !self.unplaced()).then_some(&sight), reading: &reading };
         let (waker, counters) = (self.waker.clone(), self.gpu.0.counters.clone());
@@ -615,6 +618,16 @@ impl View {
         let mut tiles = std::mem::take(&mut self.derived.tiles);
         tiles.update(&self.derive_input(), &asked, &mut inner.tiles, &jobs);
         self.derived.tiles = tiles;
+    }
+
+    /// Whether the camera rests where the tiles did not update for. A frame updates them before it
+    /// moves the camera, so a fit that places it, a flight that lands, and the last of the pending
+    /// motion leave them a frame behind with no frame to follow. The frame then updates them again
+    /// as it ends: the pieces the camera needs are fetched at once, and the view waits for them.
+    /// While the camera still moves, the next frame's update follows it.
+    fn rests_unsighted(&self) -> bool {
+        let moving = self.rig.easing() || (self.rig.orbit != 0.0 && self.moves());
+        !moving && !self.derived.tiles.is_empty() && self.sighted != Some((self.camera, self.unplaced()))
     }
 
     /// The input derivations read this frame.
@@ -890,7 +903,7 @@ impl View {
         let gpu = self.gpu.clone();
         let mut datasets: Vec<Name> =
             self.marks.iter().filter(|m| m.compiled.is_some()).map(|m| m.mark.style().data.clone()).collect();
-        datasets.sort();
+        crate::order::by_name(&mut datasets, Name::as_str);
         datasets.dedup();
         let now = self.clock.now();
         let mut published = false;

@@ -18,7 +18,7 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
+`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker); workers?: boolean } &` [`Wait`](#wait)`): Promise<void>`
 
 Loads the rendering bindings once per page. While the WebAssembly loads, it makes the WebGL2
 context of the first GPU, which opens sooner for it. Concurrent calls share the load. Later calls can omit options or repeat the original values.
@@ -59,6 +59,13 @@ await load({ signal: AbortSignal.timeout(10_000) });
   a function that creates a worker running it. A browser starts workers only from the page's
   origin, so the page fetches a worker on another origin, such as a CDN or a webview's
   resources, and starts it from a blob. Defaults to the bundled worker.
+
+{#load-workers .member}
+**`workers`**`?: boolean` [¶](#load-workers){.headerlink}
+: Set to start the workers that run views' jobs now, so a view made soon after finds them
+  running. Defaults to starting each worker when a job first needs one. The call does not wait
+  for them. Workers stop 30 seconds after their last job, and each call with this set starts
+  the stopped ones again.
 
 (handle)=
 

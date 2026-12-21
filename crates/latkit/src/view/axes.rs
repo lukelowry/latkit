@@ -58,7 +58,7 @@ fn written(axis: &Axis) -> Vec<String> {
     let unit = axis.unit.as_deref().unwrap_or_default();
     let Some(given) = &axis.ticks else { return vec![format!("{}{unit}", label(-88.888, 0.001, axis))] };
     let mut values: Vec<f64> = given.iter().map(|&(v, _)| v).collect();
-    values.sort_unstable_by(f64::total_cmp);
+    crate::order::numbers(&mut values);
     let step = values.windows(2).map(|w| w[1] - w[0]).filter(|&d| d > 0.0).fold(f64::INFINITY, f64::min);
     let step = if step.is_finite() { step } else { 1.0 };
     let mut texts: Vec<(f64, String)> =

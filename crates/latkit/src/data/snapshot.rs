@@ -63,7 +63,7 @@ impl Snapshot {
     /// Builds one immutable dataset in table-name order and resolves forward references once.
     #[cfg(feature = "gpu")]
     pub(crate) fn from_tables(name: &str, mut tables: Vec<Table>) -> Result<Snapshot> {
-        tables.sort_unstable_by(|a, b| a.name().cmp(b.name()));
+        crate::order::by_name(&mut tables, |table| table.name().as_str());
         let mut previous = None;
         for table in &tables {
             if previous == Some(table.name()) {

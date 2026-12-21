@@ -38,7 +38,8 @@ For an archive-only producer, call `await load({ rendering: false, jobs: jobsUrl
 and pass serialized base bytes to `TileWriter.create`. This compiles the jobs module. A later
 `await load({ wasm: wasmUrl })` reuses those jobs assets and adds the rendering bindings.
 Missing assets cause an `invalid` error. Workers start on demand and stop after 30 idle
-seconds. Without workers, jobs run on the calling thread.
+seconds. Call `load({ workers: true })` when a view is about to be made to start them ahead of
+its jobs. Without workers, jobs run on the calling thread.
 
 A worker hosted on another origin is fetched and started from a Blob URL. Your Content
 Security Policy must allow the asset and data origins in `connect-src`, package modules and

@@ -30,6 +30,7 @@ use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::Job;
 use crate::stamp::stamp_of;
 use crate::tiles::TileSets;
+use crate::view::Projected;
 
 /// The most rows a table samples before its pyramid arrives: enough for a first look at all of it.
 const SAMPLE: u32 = 1 << 16;
@@ -236,6 +237,8 @@ struct Set {
     lifted: Named<(u64, Lifted, u32)>,
     /// Whether any table draws its sample because no pyramid serves it yet.
     sampling: bool,
+    /// What each table's pyramid last gave the camera.
+    seen: Named<Seen>,
 }
 
 impl Set {
@@ -248,6 +251,7 @@ impl Set {
             read: Named::default(),
             lifted: Named::default(),
             sampling: false,
+            seen: Named::default(),
         }
     }
 
@@ -325,13 +329,10 @@ impl Set {
                         // The rows that matter most are last in the order. Appended rows draw too.
                         Draw::First { rows } => (std::iter::once(made - rows.min(made)..len).collect(), rows < made),
                         Draw::Tiles { rows } => {
-                            let (mut wanted, capped) =
-                                ask.sight.map(|s| pyramid.wanted(s, &placed.domain, rows)).unwrap_or_default();
-                            // Finest first, so more important rows draw last, on top.
-                            crate::order::by_key(&mut wanted, |(z, range)| {
-                                !crate::order::pair(u32::from(*z), !range.start)
-                            });
-                            let mut ranges: Vec<Range<u32>> = wanted.into_iter().map(|(_, range)| range).collect();
+                            let (mut ranges, capped) = ask
+                                .sight
+                                .map(|sight| wanted(&mut self.seen, &table.name, pyramid, &placed.domain, rows, sight))
+                                .unwrap_or_default();
                             if len > made {
                                 ranges.push(made..len);
                             }
@@ -397,6 +398,53 @@ impl Set {
         self.working.start(self.stamp, jobs.spawn(Job::pyramid(&leveling)), Pyramids { tables, domain });
         self.land();
     }
+}
+
+/// The ranges a table's pyramid last gave the camera, with what they were chosen from: the
+/// pyramid, the square it tiles, the row budget, and the camera's view.
+struct Seen {
+    pyramid: Version,
+    domain: Domain,
+    rows: u32,
+    projected: Projected,
+    size: [f64; 2],
+    earth: bool,
+    ranges: Vec<Range<u32>>,
+    capped: bool,
+}
+
+/// The ranges of `pyramid`'s order that `sight` needs of table `name`, at most `rows` rows, and whether
+/// that budget dropped any. Finest first, so more important rows draw last, on top. A frame that
+/// moves no camera, as when only the data changes, needs the ranges the last one did, so they are
+/// read from `seen` and the pyramid is not searched again.
+fn wanted(
+    seen: &mut Named<Seen>,
+    name: &Name,
+    pyramid: &Pyramid,
+    domain: &Domain,
+    rows: u32,
+    sight: &Sight<'_>,
+) -> (Vec<Range<u32>>, bool) {
+    let same = |s: &&Seen| {
+        s.pyramid == pyramid.made
+            && s.domain == *domain
+            && s.rows == rows
+            && s.size == sight.size
+            && s.earth == sight.earth
+            && s.projected == *sight.projected
+    };
+    if let Some(seen) = seen.get(name).filter(same) {
+        return (seen.ranges.clone(), seen.capped);
+    }
+    let (mut wanted, capped) = pyramid.wanted(sight, domain, rows);
+    crate::order::by_key(&mut wanted, |(z, range)| !crate::order::pair(u32::from(*z), !range.start));
+    let ranges: Vec<Range<u32>> = wanted.into_iter().map(|(_, range)| range).collect();
+    let projected = sight.projected.clone();
+    let (size, earth) = (sight.size, sight.earth);
+    let found =
+        Seen { pyramid: pyramid.made, domain: *domain, rows, projected, size, earth, ranges: ranges.clone(), capped };
+    seen.insert(name.clone(), found);
+    (ranges, capped)
 }
 
 /// Each table's sample size until its pyramid arrives (its plan's row budget, at most `SAMPLE`),

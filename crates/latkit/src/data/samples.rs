@@ -172,7 +172,7 @@ pub(crate) fn join(runs: &mut Vec<Run>, run: Run) {
 
 /// The union of occupied frame ranges from different levels, in increasing order.
 pub(super) fn merged_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
-    ranges.sort_unstable_by_key(|r| r.start);
+    crate::order::by_key(&mut ranges, |r| r.start);
     merge_sorted(&mut ranges);
     ranges
 }

@@ -277,7 +277,7 @@ impl Raster<'_> {
         if parts.is_empty() {
             return;
         }
-        parts.sort_unstable_by_key(|part| part[1]);
+        crate::order::by_key(&mut parts, |part| u64::from(part[1]));
         let shader = Shader::WordsGather;
         let layout = self.pipelines.pass_layout(self.device, shader);
         let pipeline = self.pipelines.render(self.device, Variant::raster(shader, "gather"));

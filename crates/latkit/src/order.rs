@@ -24,6 +24,9 @@ fn sort_names(keys: &mut [(&str, u32)]) {
 
 /// Sorts `items` by `key`, ascending. Ties keep their input order.
 pub(crate) fn by_key<T>(items: &mut [T], mut key: impl FnMut(&T) -> u64) {
+    if items.len() < 2 {
+        return;
+    }
     let mut keys: Vec<u128> =
         items.iter().zip(0u32..).map(|(item, i)| u128::from(key(item)) << 32 | u128::from(i)).collect();
     sort_narrow(&mut keys);
@@ -32,6 +35,9 @@ pub(crate) fn by_key<T>(items: &mut [T], mut key: impl FnMut(&T) -> u64) {
 
 /// Sorts `items` by a 128-bit `key`, ascending. Ties keep their input order.
 pub(crate) fn by_wide_key<T>(items: &mut [T], mut key: impl FnMut(&T) -> u128) {
+    if items.len() < 2 {
+        return;
+    }
     let mut keys: Vec<(u128, u32)> = items.iter().zip(0u32..).map(|(item, i)| (key(item), i)).collect();
     sort_wide(&mut keys);
     permute(items, keys.into_iter().map(|(_, i)| i as usize).collect());
@@ -39,6 +45,9 @@ pub(crate) fn by_wide_key<T>(items: &mut [T], mut key: impl FnMut(&T) -> u128) {
 
 /// Sorts `items` by `name`. Ties keep their input order.
 pub(crate) fn by_name<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+    if items.len() < 2 {
+        return;
+    }
     let mut keys: Vec<(&str, u32)> = items.iter().zip(0u32..).map(|(item, i)| (name(item), i)).collect();
     sort_names(&mut keys);
     let from = keys.into_iter().map(|(_, i)| i as usize).collect();
@@ -55,6 +64,11 @@ pub(crate) fn numbers(values: &mut [f64]) {
 pub(crate) fn number(x: f64) -> u64 {
     let bits = x.to_bits();
     if bits >> 63 == 1 { !bits } else { bits | 1 << 63 }
+}
+
+/// Maps `x` to a key that orders as `x` does.
+pub(crate) fn signed(x: i64) -> u64 {
+    x as u64 ^ 1 << 63
 }
 
 /// Maps `x` to a key that orders as `f32::total_cmp` does: the words `lib/reduce.wesl` reduces
@@ -98,7 +112,7 @@ fn permute<T>(items: &mut [T], mut from: Vec<usize>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{by_key, by_name, by_wide_key, number, wide};
+    use super::{by_key, by_name, by_wide_key, number, signed, wide};
 
     #[test]
     fn keys_order_as_the_standard_sorts_do() {
@@ -116,6 +130,7 @@ mod tests {
         let mut names = vec!["b", "a", "c", "a"];
         by_name(&mut names, |n| n);
         assert_eq!(names, ["a", "a", "b", "c"]);
+        assert!([i64::MIN, -3, -1, 0, 1, i64::MAX].windows(2).all(|pair| signed(pair[0]) < signed(pair[1])));
     }
 
     #[cfg(feature = "gpu")]

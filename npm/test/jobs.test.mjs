@@ -316,10 +316,10 @@ class Worker {
   }
 }
 
-test('workers start on demand, handshake, retire when idle, and restart', async (t) => {
+test('workers start on demand or ahead, handshake, retire when idle, and restart', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const workers = [];
-  const run = jobs(loaded, () => {
+  const { run, start } = jobs(loaded, () => {
     const worker = new Worker();
     workers.push(worker);
     return worker;
@@ -340,13 +340,25 @@ test('workers start on demand, handshake, retire when idle, and restart', async 
   workers[1].answer({ ready: true });
   workers[1].answer({ bytes: new Uint8Array([4]) });
   await next;
+  // Started ahead, workers wait for jobs, and the one already running counts.
+  start(3);
+  assert.equal(workers.length, 4);
+  const ahead = [run(new Uint8Array([5])), run(new Uint8Array([6])), run(new Uint8Array([7]))];
+  assert.equal(workers.length, 4, 'the jobs take the workers started for them');
+  await settled();
+  for (const worker of workers.slice(1)) {
+    if (worker.sent.length === 1) worker.answer({ ready: true });
+    worker.answer({ bytes: new Uint8Array([8]) });
+  }
+  await Promise.all(ahead);
   t.mock.timers.tick(30_000);
+  assert(workers.every((worker) => worker.terminated));
 });
 
 test('failed startup, malformed messages, and timeouts reject instead of hanging', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const workers = [];
-  const run = jobs(loaded, () => {
+  const { run } = jobs(loaded, () => {
     const worker = new Worker();
     workers.push(worker);
     return worker;
@@ -365,7 +377,7 @@ test('failed startup, malformed messages, and timeouts reject instead of hanging
     () => Promise.reject(new Error('no module')),
     () => workers[workers.push(new Worker()) - 1],
   );
-  await assert.rejects(unloaded(new Uint8Array()), /no module/);
+  await assert.rejects(unloaded.run(new Uint8Array()), /no module/);
   assert(workers.every((worker) => worker.terminated));
 });
 
@@ -373,7 +385,7 @@ test('worker construction failure rejects, and later calls can recover', async (
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const worker = new Worker();
   let failed = false;
-  const run = jobs(loaded, () => {
+  const { run } = jobs(loaded, () => {
     if (!failed) {
       failed = true;
       throw new Error('blocked by CSP');
@@ -391,7 +403,7 @@ test('worker construction failure rejects, and later calls can recover', async (
 test('concurrent jobs run on separate workers, fail alone, and reuse idle ones', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const workers = [];
-  const run = jobs(loaded, () => {
+  const { run } = jobs(loaded, () => {
     const worker = new Worker();
     workers.push(worker);
     return worker;

@@ -1115,4 +1115,62 @@ mod tests {
         assert!(view.needs_render(), "which, landing, draws the next frame");
         assert!(view.ready_for(format, 1.0, true) && view.marks[0].joined && !view.waiting().compiling);
     }
+
+    #[test]
+    fn a_fit_frames_the_view_while_edges_it_does_not_measure_compile() {
+        use crate::{Data, Frame, Ids, Patch, Table, field};
+        let gpu = crate::gpu::testing::gpu();
+        let format = crate::gpu::FORMAT;
+        let nodes = Table::new("V", vec![0_u64, 1]).field("x", vec![-4.0, 4.0]).field("y", vec![0.0, 0.0]);
+        let links = Table::new("E", Ids::count(1)).reference("a", "V", vec![0_u64]).reference("b", "V", vec![1_u64]);
+        let data = Data::new("g");
+        data.apply(Patch::new().set(nodes).set(links)).unwrap();
+        let scene = Scene::new(Plane::default())
+            .ease(std::time::Duration::ZERO)
+            .draw(Vertices::of("g", "V").position(field("x"), field("y")))
+            .draw(Edges::of("g", "E").ends("a", "b"));
+        let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut time = 0.0;
+        let mut frames = |view: &mut View| {
+            for _ in 0..6 {
+                time += 1.0 / 60.0;
+                let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                view.render(&mut encoder, &Frame { target: &target, format, size: [64, 64], pixel_ratio: 1.0, time });
+                gpu.queue().submit([encoder.finish()]);
+                let timeout = Some(std::time::Duration::from_secs(10));
+                gpu.device().poll(wgpu::PollType::Wait { submission_index: None, timeout }).unwrap();
+            }
+        };
+        let fitted = |view: &mut View| {
+            view.set_sources([&data]).unwrap();
+            view.fit(crate::Fit::All);
+        };
+        // A first view asks for every pipeline, so the edges' own can be held as if compiling.
+        let mut whole = View::new(&gpu, scene.clone());
+        fitted(&mut whole);
+        frames(&mut whole);
+        assert!(whole.marks[1].joined && whole.bounds().is_some());
+        let own = stages(&scene, format, 1);
+        let edges: Vec<Asked> = own.marks[1].iter().filter(|need| !own.marks[0].contains(need)).cloned().collect();
+        assert_ne!(edges, Vec::new(), "edges draw with pipelines of their own");
+        edges.iter().for_each(|need| gpu.0.lock().pipelines.hold(need));
+        let mut view = View::new(&gpu, scene);
+        fitted(&mut view);
+        frames(&mut view);
+        assert!(!view.marks[1].joined && view.waiting().compiling, "the edges wait for their pipelines");
+        assert_eq!(view.camera, whole.camera, "and the fit frames the view as it will once they join");
+        edges.iter().for_each(|need| gpu.0.lock().pipelines.release(need));
+        frames(&mut view);
+        assert!(view.marks[1].joined && !view.waiting().compiling && view.camera == whole.camera);
+    }
 }

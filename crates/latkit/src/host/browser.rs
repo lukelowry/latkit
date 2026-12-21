@@ -20,24 +20,9 @@ pub struct Browser;
 
 thread_local! {
     static CANVAS: RefCell<Option<Canvas2d>> = const { RefCell::new(None) };
-    static JOBS: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+    static JOBS: RefCell<Option<(js_sys::Function, usize)>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Queue> = RefCell::new(Queue::default());
     static ENCODERS: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
-}
-
-/// How many jobs the page's workers run at once: one fewer than the number of cores, from 1 to 4.
-/// The page keeps a worker for each, so it never queues.
-fn workers() -> usize {
-    let cores = web_sys::window()
-        .map(|window| window.navigator().hardware_concurrency())
-        .or_else(|| {
-            js_sys::global()
-                .dyn_into::<web_sys::WorkerGlobalScope>()
-                .ok()
-                .map(|scope| scope.navigator().hardware_concurrency())
-        })
-        .unwrap_or(2.0) as usize;
-    cores.saturating_sub(1).clamp(1, 4)
 }
 
 /// The latkit error for a value the page's script threw or rejected with. An error whose `code` is
@@ -53,10 +38,10 @@ fn failure(error: &JsValue, what: &str) -> Error {
     }
 }
 
-/// Hands waiting jobs to the page's workers while any is free, skipping cancelled jobs.
-fn pump(run: &js_sys::Function) {
+/// Hands waiting jobs to the page's `workers` while any is free, skipping cancelled jobs.
+fn pump(run: &js_sys::Function, workers: usize) {
     loop {
-        let next = QUEUE.with(|queue| queue.borrow_mut().next(workers()));
+        let next = QUEUE.with(|queue| queue.borrow_mut().next(workers));
         let Some((job, resolver)) = next else { return };
         let bytes = js_sys::Uint8Array::from(&job.into_bytes()[..]);
         let promise = run.call1(&JsValue::NULL, &bytes).map(js_sys::Promise::from);
@@ -71,7 +56,7 @@ fn pump(run: &js_sys::Function) {
             };
             resolver.resolve(answer);
             QUEUE.with(|queue| queue.borrow_mut().done());
-            pump(&run);
+            pump(&run, workers);
         });
     }
 }
@@ -81,9 +66,9 @@ impl Browser {
     /// promise of its answer's bytes: those of [`Job::answer`] on the job rebuilt from them, which
     /// carry the job's result or its failure. `run` should pass jobs to workers that each hold a
     /// module built to run them, as the npm package's do. Jobs queue here, and `run` gets one only
-    /// when a worker is free.
-    pub fn set_jobs(run: js_sys::Function) {
-        JOBS.with(|jobs| *jobs.borrow_mut() = Some(run));
+    /// while fewer than `workers` are running, so a page with that many workers never queues one.
+    pub fn set_jobs(run: js_sys::Function, workers: usize) {
+        JOBS.with(|jobs| *jobs.borrow_mut() = Some((run, workers.max(1))));
     }
 
     /// Encodes videos with encoders made by `create(width, height, fps, bitrate)`. An encoder's
@@ -404,12 +389,12 @@ async fn file(blob: Result<js_sys::Promise, JsValue>, kind: &str, format: ImageF
 
 impl Host for Browser {
     fn spawn(&self, job: Job) -> Pending<Vec<u8>> {
-        let Some(run) = JOBS.with(|jobs| jobs.borrow().clone()) else {
+        let Some((run, workers)) = JOBS.with(|jobs| jobs.borrow().clone()) else {
             return Pending::ready(Err(Error::Unsupported("the page gave latkit no way to run jobs".into())));
         };
         let (pending, resolver) = Pending::new();
         QUEUE.with(|queue| queue.borrow_mut().push(job, resolver));
-        pump(&run);
+        pump(&run, workers);
         pending
     }
 

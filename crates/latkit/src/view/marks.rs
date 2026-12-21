@@ -373,11 +373,16 @@ impl Shown {
         }
     }
 
-    /// Whether the mark can evaluate and draw: it joined the view's frames, has a program, held rows
-    /// with pages of words for them, and columns synced at least once. A mark holding only the rows
-    /// that drawn edges end at evaluates them but draws none.
+    /// Whether the mark holds its rows: it has a program, held rows with pages of words for them,
+    /// and columns synced at least once. Its pipelines may still be compiling.
+    pub(crate) fn loaded(&self) -> bool {
+        self.compiled.is_some() && self.held() > 0 && self.tables.synced() && self.pages_held()
+    }
+
+    /// Whether the mark can evaluate and draw: it joined the view's frames and holds its rows. A
+    /// mark holding only the rows that drawn edges end at evaluates them but draws none.
     pub(crate) fn drawable(&self) -> bool {
-        self.joined && self.compiled.is_some() && self.held() > 0 && self.tables.synced() && self.pages_held()
+        self.joined && self.loaded()
     }
 
     /// Whether its state pages have the current row width and cover every held row.

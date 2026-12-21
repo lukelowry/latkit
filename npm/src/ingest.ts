@@ -1,7 +1,7 @@
 /** Stateful recording sessions share a bounded set of jobs workers. Each worker executes one
  * command at a time; separate sessions keep independent heads and recovery checkpoints. */
 import { thrown } from './internal.js';
-import { JobWorker, localJobs } from './jobs.js';
+import { JobWorker, localJobs, WORKERS } from './jobs.js';
 import { recordingRuntime } from './load.js';
 import type { Answer, Batch, Command, Open, Release } from './recording-session.js';
 
@@ -146,9 +146,8 @@ async function endpoint(): Promise<Endpoint> {
       close: () => session.close(),
     };
   }
-  const cap = Math.max(1, Math.min(4, globalThis.navigator?.hardwareConcurrency ?? 2));
   let slot = Array.from(pool).sort((a, b) => a.users - b.users)[0];
-  if (!slot || (slot.users > 0 && pool.size < cap)) {
+  if (!slot || (slot.users > 0 && pool.size < WORKERS)) {
     slot = new Slot(create, runtime.module);
     pool.add(slot);
   }
