@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::task::Waker;
 
 use super::Shared;
-use super::shaders::{Binding, MARK_GROUP, PATH_ENDS, Shader, VIEW_GROUP};
 use super::work::{Count, Counters};
+use crate::shader::{Binding, MARK_GROUP, PATH_ENDS, Shader, VIEW_GROUP};
 use crate::view::DEPTH;
 use crate::{Error, Space};
 
@@ -79,7 +79,7 @@ impl Projection {
     }
 
     fn code(self) -> u32 {
-        use super::shaders::{PROJECTION_DYNAMIC, PROJECTION_PLANAR};
+        use crate::shader::{PROJECTION_DYNAMIC, PROJECTION_PLANAR};
         match self {
             Self::Planar => PROJECTION_PLANAR,
             Self::Dynamic => PROJECTION_DYNAMIC,
@@ -240,7 +240,8 @@ impl Variant {
         Variant::raster(shader, "probe").primitive(primitive)
     }
 
-    pub(crate) fn state(shader: Shader, entry: &'static str, reads: Reads) -> Variant {
+    /// A raster operation built for what `reads` says its mark reads.
+    pub(crate) const fn state(shader: Shader, entry: &'static str, reads: Reads) -> Variant {
         Variant { reads, ..Variant::raster(shader, entry) }
     }
 
@@ -264,8 +265,8 @@ impl Variant {
         if self.reads_constant("PATH") {
             let drawn = matches!(self.shader, Strokes | StrokesFocus);
             let stored =
-                matches!(self.shader, Shader::Probe | Shader::Metadata) && self.primitive == super::shaders::STROKES;
-            self.path = if (drawn || stored) && path != super::shaders::PATH_TRACE { PATH_ENDS } else { path };
+                matches!(self.shader, Shader::Probe | Shader::Metadata) && self.primitive == crate::shader::STROKES;
+            self.path = if (drawn || stored) && path != crate::shader::PATH_TRACE { PATH_ENDS } else { path };
         }
         self
     }
@@ -275,9 +276,9 @@ impl Variant {
     pub(crate) fn projection(mut self, projection: Projection) -> Self {
         if self.reads_constant("PROJECTION") {
             self.projection = match self.shader {
-                _ if self.path == super::shaders::PATH_TRACE => Projection::Planar,
+                _ if self.path == crate::shader::PATH_TRACE => Projection::Planar,
                 Shader::Probe | Shader::Metadata
-                    if self.primitive == super::shaders::STROKES && self.path != super::shaders::PATH_TRACE =>
+                    if self.primitive == crate::shader::STROKES && self.path != crate::shader::PATH_TRACE =>
                 {
                     Projection::Planar
                 }
@@ -299,7 +300,7 @@ impl Variant {
     /// Compile only the marker family the scene draws. Blocks use the shape program, and so does a
     /// marker that draws nothing, which no draw runs for.
     pub(crate) fn marker(mut self, marker: u32) -> Self {
-        use super::shaders::{MARKER_BLOCK, MARKER_NONE, MARKER_SHAPE};
+        use crate::shader::{MARKER_BLOCK, MARKER_NONE, MARKER_SHAPE};
         if self.reads_constant("MARKER") {
             self.marker = if marker == MARKER_BLOCK || marker == MARKER_NONE { MARKER_SHAPE } else { marker };
         }
@@ -311,9 +312,9 @@ impl Variant {
     /// first. A trace has no records, so its strokes carry no markers.
     #[must_use]
     pub(crate) fn options(mut self, options: Options) -> Self {
-        let edges = matches!(self.path, PATH_ENDS | super::shaders::PATH_BENDS);
+        let edges = matches!(self.path, PATH_ENDS | crate::shader::PATH_BENDS);
         let placing = edges && self.entry != "vertex" && !matches!(self.shader, Shader::Metadata | Shader::Probe);
-        let recorded = self.path != super::shaders::PATH_TRACE;
+        let recorded = self.path != crate::shader::PATH_TRACE;
         let held = Options::NAMES.iter().enumerate().filter(|(_, name)| self.reads_constant(name));
         let held = held.fold(0, |bits, (bit, _)| bits | 1 << bit);
         let refused = Options::MEET.when(!placing) | Options::ALONG.when(!recorded) | Options::SAMPLED.when(recorded);
@@ -429,7 +430,7 @@ impl Specialized {
         if appended.is_empty() {
             source
         } else {
-            super::specialize::portable(&super::specialize::evaluator(&source, appended))
+            crate::shader::specialize::portable(&crate::shader::specialize::evaluator(&source, appended))
         }
     }
 
@@ -438,10 +439,7 @@ impl Specialized {
     #[cfg(target_arch = "wasm32")]
     fn key(&self, entry: &str, rows: Option<u32>) -> String {
         let values = self.shader.source().values(|name| self.value(name));
-        match rows {
-            Some(rows) => format!("{:?} {entry} {values:?} rows {rows}", self.shader),
-            None => format!("{:?} {entry} {values:?}", self.shader),
-        }
+        crate::shader::specialize::key(&format!("{:?}", self.shader), entry, &values, rows)
     }
 }
 
@@ -920,13 +918,13 @@ impl Pipelines {
     #[cfg(target_arch = "wasm32")]
     fn glsl(specialized: Specialized, appended: Option<&Arc<str>>, entry: &str) -> String {
         let stored = |key: String| {
-            super::store::text(&key)
+            crate::shader::store::text(&key)
                 .unwrap_or_else(|| format!("#version 300 es\n#error latkit's build translated no shader for {key}\n"))
         };
         match appended {
             Some(kernel) if specialized.shader == Shader::State && entry != "vertex" => {
-                let rows = super::kernel::glsl_row_words(kernel).expect("a GLSL kernel names its registers");
-                super::kernel::linked(&stored(specialized.key(entry, Some(rows))), kernel)
+                let rows = crate::shader::kernel::glsl_row_words(kernel).expect("a GLSL kernel names its registers");
+                crate::shader::kernel::linked(&stored(specialized.key(entry, Some(rows))), kernel)
             }
             _ => stored(specialized.key(entry, None)),
         }
@@ -1089,10 +1087,9 @@ impl Modules {
             .entry(entry)
             .or_insert_with(|| {
                 let source = match &self.source {
-                    Source::Parsed(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(super::prune::entry(
-                        (**module).clone(),
-                        entry,
-                    ))),
+                    Source::Parsed(module) => wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(
+                        crate::shader::prune::entry((**module).clone(), entry),
+                    )),
                     Source::Invalid(source) => wgpu::ShaderSource::Wgsl(source.as_str().into()),
                 };
                 device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
@@ -1106,7 +1103,8 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::gpu::shaders::{PATH_GEOMETRY, STROKES};
+    use crate::gpu::state::Step;
+    use crate::shader::{PATH_GEOMETRY, STROKES};
 
     #[test]
     fn labels_name_each_pipeline_exactly() {
@@ -1118,8 +1116,8 @@ mod tests {
             Variant::draw(Shader::Backdrop, format, 1),
             Variant::raster(Shader::Probe, "nearest"),
             Variant::raster(Shader::Probe, "describe"),
-            Variant::state(Shader::State, "evaluate", Reads::ALL),
-            Variant::state(Shader::State, "evaluate", Reads::NONE),
+            Step::Evaluate.variant(Reads::ALL),
+            Step::Evaluate.variant(Reads::NONE),
         ];
         let labels: HashSet<String> = variants.iter().map(|&variant| Asked::Shader(variant).label()).collect();
         assert_eq!(labels.len(), variants.len(), "variants that differ have labels that differ: {labels:?}");
@@ -1128,8 +1126,7 @@ mod tests {
     #[test]
     fn modules_declare_their_values_and_pipelines_pass_no_constants() {
         let wgsl = |variant: Variant| variant.specialized().wgsl("");
-        let evaluate =
-            wgsl(Variant::state(Shader::State, "evaluate", Reads { joined: true, timed: false, viewed: true }));
+        let evaluate = wgsl(Step::Evaluate.variant(Reads { joined: true, timed: false, viewed: true }));
         for declared in ["const JOINED: bool = true;", "const TIMED: bool = false;", "const VIEWED: bool = true;"] {
             assert!(evaluate.contains(declared), "{declared}");
         }
@@ -1145,17 +1142,17 @@ mod tests {
         // A stroke's draw reads its segments' records, so every path shares the module of edges
         // between their ends, except a trace, whose draw places its own segments.
         assert_eq!(strokes.specialized(), strokes.path(PATH_GEOMETRY).specialized());
-        assert_ne!(strokes.specialized(), strokes.path(super::super::shaders::PATH_TRACE).specialized());
+        assert_ne!(strokes.specialized(), strokes.path(crate::shader::PATH_TRACE).specialized());
     }
 
     #[test]
     fn geometry_free_entries_share_one_pipeline_across_mark_kinds_and_projections() {
-        let finish = Variant::probe(Shader::Probe, super::super::shaders::POINTS).entry("finish");
+        let finish = Variant::probe(Shader::Probe, crate::shader::POINTS).entry("finish");
         let edge = Variant::probe(Shader::Probe, STROKES).path(PATH_GEOMETRY).projection(Projection::Dynamic);
         assert_eq!(finish, edge.entry("finish"));
         assert_eq!(finish, finish.primitive(STROKES).path(PATH_GEOMETRY).projection(Projection::Dynamic));
         assert_eq!(edge, edge.projection(Projection::Planar), "stroke queries read projected records");
-        let point = Variant::probe(Shader::Probe, super::super::shaders::POINTS);
+        let point = Variant::probe(Shader::Probe, crate::shader::POINTS);
         assert_ne!(point, point.projection(Projection::Dynamic), "point queries still project their vertices");
     }
 }

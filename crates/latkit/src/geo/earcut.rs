@@ -81,7 +81,7 @@ impl Rings<'_> {
     /// `clockwise`. Drops a closing point equal to the first. Returns the last node, or `NIL`.
     fn linked(&mut self, start: usize, end: usize, clockwise: bool) -> u32 {
         let mut last = NIL;
-        if clockwise == (signed_area(&self.points[start..end]) > 0.0) {
+        if clockwise == (super::ring_area(&self.points[start..end]) > 0.0) {
             for i in start..end {
                 last = self.insert(i as u32, last);
             }
@@ -638,18 +638,6 @@ impl Rings<'_> {
     }
 }
 
-/// Twice the signed area of a ring by the shoelace formula, with earcut's sign convention.
-fn signed_area(points: &[[f64; 2]]) -> f64 {
-    let Some(&last) = points.last() else { return 0.0 };
-    let mut sum = 0.0;
-    let mut j = last;
-    for &p in points {
-        sum += (j[0] - p[0]) * (p[1] + j[1]);
-        j = p;
-    }
-    sum
-}
-
 /// The z-order (Morton) code of `(x, y)`, offset by `min` and scaled by `size` to 15 bits per axis.
 fn z_order(x: f64, y: f64, min: [f64; 2], size: f64) -> u32 {
     let spread = |v: f64| {
@@ -748,7 +736,7 @@ mod tests {
             .collect();
         let triangles = earcut(&points, &[]);
         assert_eq!(triangles.len(), 198);
-        let area = signed_area(&points).abs();
+        let area = crate::geo::ring_area(&points).abs();
         assert!((covered(&points, &triangles) - area).abs() < 1e-6 * area);
     }
 

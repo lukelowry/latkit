@@ -252,7 +252,7 @@ fn finish_channels(row: u32) {
     }
 }
 
-// What expression kernels call. `src/gpu/kernel.rs` writes a mark's program as straight-line code,
+// What expression kernels call. `src/shader/kernel.rs` writes a mark's program as straight-line code,
 // in WGSL or in GLSL for WebGL2, that calls only these `k_` functions. Their names survive
 // translation to GLSL unchanged, which the build checks, so a kernel written in GLSL links against
 // a shader translated ahead of time.

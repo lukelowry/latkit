@@ -298,7 +298,7 @@ impl DeviceInterface for Device {
         DispatchShaderModule::custom(shader)
     }
     /// GLSL ES 3.00 for one entry point, starting with the header of its bindings that
-    /// `src/gpu/glsl.rs` writes. The device compiles it as is when a pipeline links it.
+    /// `src/shader/glsl.rs` writes. The device compiles it as is when a pipeline links it.
     unsafe fn create_shader_module_passthrough(
         &self,
         desc: &wgpu::ShaderModuleDescriptorPassthrough<'_>,

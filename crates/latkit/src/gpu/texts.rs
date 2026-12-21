@@ -5,10 +5,10 @@ use super::{
     pipelines::Variant,
     raster::{At, Draw, Raster, Render, Scan, Shared},
     retired::Retired,
-    shaders::{NUMBER_CODES, Shader, WANTED, WordStep},
     texture::Texture,
     words::{LAYER_WORDS, Words},
 };
+use crate::shader::{NUMBER_CODES, Shader, WANTED, WordStep};
 
 /// The dictionary and its two packed result regions in the label table.
 #[derive(Clone, Copy)]

@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use super::layers::Layers;
-use super::shaders::{ICON_SIZE, SYMBOL_MARGIN, SYMBOL_SPREAD};
 use crate::gpu::work::Queue;
+use crate::shader::{ICON_SIZE, SYMBOL_MARGIN, SYMBOL_SPREAD};
 use crate::{Error, Result};
 
 /// Texels across a layer.

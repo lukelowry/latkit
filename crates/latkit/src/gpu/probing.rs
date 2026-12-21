@@ -7,9 +7,9 @@ use super::{
     raster::{At, Draw, Raster, Render, Scan, Shared},
     reduce::Maximum,
     retired::Retired,
-    shaders::{HIT_WORDS, PROBE_LOCATE_X, PROBE_WORDS, Shader, WordStep},
     words::{LAYER_WORDS, Words},
 };
+use crate::shader::{HIT_WORDS, PROBE_LOCATE_X, PROBE_WORDS, Shader, WordStep};
 
 pub(crate) struct ProbeInputs<'a> {
     pub(crate) geometry: Inputs<'a>,

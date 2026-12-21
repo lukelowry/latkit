@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::shaders::{
+use super::{
     MISSING, MISSING_COLOR, NONE, OP_ABS, OP_ADD, OP_AND, OP_BRIGHTNESS, OP_COLORMAP, OP_CONST, OP_COS, OP_DIV,
     OP_ELAPSED, OP_EQ, OP_EXP, OP_FALLBACK, OP_FIELD, OP_FILL_POSITION, OP_FLOOR, OP_GE, OP_GT, OP_HOVERED, OP_LE,
     OP_LOG, OP_LT, OP_MAX, OP_MIN, OP_MISSING, OP_MOD, OP_MUL, OP_NE, OP_NEG, OP_NOT, OP_OR, OP_POINTER, OP_POSITION,
@@ -185,7 +185,7 @@ fn identifiers_called(body: &str) -> Vec<&str> {
 }
 
 fn written(program: &Program, width: u32, syntax: Syntax) -> String {
-    assert!(width > 0 && width.is_multiple_of(4) && width <= super::shaders::STATE_WORDS);
+    assert!(width > 0 && width.is_multiple_of(4) && width <= super::STATE_WORDS);
     let mut out = match syntax {
         Syntax::Wgsl => format!("const ROW_WORDS: u32 = {}u;\n", row_words(width)),
         Syntax::Glsl => format!("// ROW_WORDS {}\n", row_words(width)),

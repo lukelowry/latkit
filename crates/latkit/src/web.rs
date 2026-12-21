@@ -104,6 +104,9 @@ fn frames_of(gpu: &Gpu) -> Rc<RefCell<Frames>> {
         if let Some(frames) = all.iter().find(|f| Arc::ptr_eq(&f.borrow().gpu.0, &gpu.0)) {
             return frames.clone();
         }
+        // Work that arrives outside a frame asks this loop for one.
+        gpu.0.wake.set(waker(gpu));
+        crate::host::wake_on_fonts(std::task::Waker::from(Arc::new(WakesAll)));
         let frames = Rc::new(RefCell::new(Frames {
             gpu: gpu.clone(),
             canvases: Vec::new(),
@@ -180,10 +183,14 @@ fn schedule(frames: &Rc<RefCell<Frames>>) {
 
 /// Requests a frame of every `Gpu`, as when fonts finish loading and every view sets its text
 /// again.
-pub(crate) fn wake_all() {
-    let all = FRAMES.with(|all| all.borrow().clone());
-    for frames in &all {
-        schedule(frames);
+struct WakesAll;
+
+impl std::task::Wake for WakesAll {
+    fn wake(self: Arc<Self>) {
+        let all = FRAMES.with(|all| all.borrow().clone());
+        for frames in &all {
+            schedule(frames);
+        }
     }
 }
 
@@ -307,7 +314,7 @@ struct Wakes {
 }
 
 /// A waker that, when work arrives, requests a frame of `gpu` and wakes its [`landed`] futures.
-pub(crate) fn waker(gpu: &Gpu) -> std::task::Waker {
+fn waker(gpu: &Gpu) -> std::task::Waker {
     std::task::Waker::from(Arc::new(Wakes { gpu: Arc::as_ptr(&gpu.0) as usize }))
 }
 

@@ -473,9 +473,9 @@ fn wanted(
                 wanted.push(Span { level: 0, index: window.end / chunk });
             }
         }
-        // A trace draws from one level: the one whose entries fit a pixel column, or a coarser one
-        // when the trace may not hold that many. Fine spans between coarse placeholders would
-        // break the line where they overlap.
+        // A trace draws first from one level: the one whose entries fit a pixel column, or a
+        // coarser one when the trace may not hold that many. The finer spans its plan then asks
+        // for come with `reading.requests`.
         let level = if reading.until.is_some() {
             top
         } else {

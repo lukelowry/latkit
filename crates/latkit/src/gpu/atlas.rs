@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::gpu::pipelines::{Pipelines, Variant};
-use crate::gpu::shaders::{Shader, TEXT_BASE, TEXT_SPREAD};
 use crate::gpu::texture::Texture;
 use crate::gpu::words::Words;
 use crate::gpu::work::{Count, Counters, Queue};
 use crate::host::{Host, Raster, TextRun};
+use crate::shader::{Shader, TEXT_BASE, TEXT_SPREAD};
 
 /// The passes building distance fields: along columns, then along rows.
 pub(crate) const FIELDS: [Variant; 2] = [

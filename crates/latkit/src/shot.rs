@@ -17,9 +17,9 @@ use web_time::Instant;
 
 use crate::gpu::pipelines::{Asked, Variant};
 use crate::gpu::readback::{ImagePlane, Readback};
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::gpu::{FORMAT, Gpu};
 use crate::panels::Rect;
+use crate::shader::{self as wgsl, Shader};
 use crate::time::Notify;
 use crate::view::Signal;
 use crate::{Error, Frame, Image, Panels, Pixels, Result, View};
@@ -338,8 +338,7 @@ impl Drop for Picture {
             retired.retire(uniform);
         }
         // In a page, the next animation frame destroys them, even when no view draws then.
-        #[cfg(target_arch = "wasm32")]
-        crate::web::waker(&self.gpu).wake();
+        self.gpu.wake();
     }
 }
 

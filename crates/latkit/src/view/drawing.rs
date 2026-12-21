@@ -21,8 +21,8 @@ use super::kept::KeptTable;
 use crate::data::{Field, Name, Reference, Runs, Table, UNWIRED, Version};
 use crate::derive::order::{Order, Written};
 use crate::derive::tiled::{Chosen, Draw, Place};
-use crate::gpu::shaders as wgsl;
-use crate::gpu::shaders::PAGE_ROWS;
+use crate::shader as wgsl;
+use crate::shader::PAGE_ROWS;
 use crate::stamp::stamp_of;
 
 /// Flag bit of a slot holding a page of kept rows. The low bits are that page's number.
@@ -789,8 +789,12 @@ pub(crate) struct Drawn {
     /// version, the drawing they were found in, the vertex, and the rows. While none of those
     /// changes, as when rows are only appended to the vertex table, lighting the vertex reads no
     /// page again.
-    lit: Mutex<Vec<(Version, Version, u32, Arc<[u32]>)>>,
+    lit: Mutex<Vec<Lit>>,
 }
+
+/// The edge rows found to end at a vertex: the reference's version, the drawing they were found
+/// in, the vertex, and the rows.
+type Lit = (Version, Version, u32, Arc<[u32]>);
 
 /// The most vertices and references whose lit edges a table remembers.
 const LIT: usize = 4;
@@ -849,7 +853,9 @@ impl Drawn {
                 }
             }
         }
-        rows.iter().for_each(|&r| light(r));
+        for &r in &rows {
+            light(r);
+        }
         // An edge has two ends, each a reference. Rows found in another drawing no longer serve.
         lit.retain(|(_, made, ..)| *made == drawing.made);
         if lit.len() == LIT {

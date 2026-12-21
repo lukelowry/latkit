@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::Browser;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use browser::wake_on_fonts;
 pub use job::Job;
 pub(crate) use job::Placement;
 #[cfg(test)]

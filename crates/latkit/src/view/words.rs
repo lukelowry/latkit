@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Weak};
 
-use super::marks::{Blocks, Shown};
+use super::marks::Shown;
 use crate::data::Version;
 use crate::expr::compile::Deps;
 use crate::{Mark, Scene, Space, Theme};
@@ -77,7 +77,7 @@ impl Key {
             || !matches!(scene.layout, crate::Layout::None)
             || !matches!(shown.mark, Mark::Vertices(_) | Mark::Edges(_))
             || !shown.drawable()
-            || shown.rows < crate::gpu::shaders::PAGE_ROWS
+            || shown.rows < crate::shader::PAGE_ROWS
             || holding.drawing.is_some()
             || shown.exits != 0
             || shown.transition.is_some()
@@ -124,7 +124,7 @@ impl SharedRows {
         let mut moved = false;
         for i in 0..marks.len() {
             let shown = &marks[i];
-            if shown.dirty == 0 || self.0.is_empty() || shown.words.shared.is_some() {
+            if shown.pending.dirty == 0 || self.0.is_empty() || shown.words.shared.is_some() {
                 continue;
             }
             let Some(key) = Key::of(scene, marks, shown) else { continue };
@@ -137,10 +137,7 @@ impl SharedRows {
             *state = shared.pages.clone();
             shown.words.shared = Some(shared);
             shown.packed = false;
-            shown.fresh.clear();
-            shown.dirty = 0;
-            shown.blocks = Blocks::default();
-            shown.unresolved = Blocks::default();
+            shown.pending.shared();
             shown.version += 1;
             shown.place_version += 1;
             moved |= matches!(shown.mark, Mark::Vertices(_));
@@ -152,9 +149,9 @@ impl SharedRows {
         for i in 0..marks.len() {
             let shown = &marks[i];
             if shown.block_count == 0
-                || shown.dirty != 0
+                || shown.pending.dirty != 0
                 || shown.words.shared.is_some()
-                || shown.unresolved.listed() != Some(&[])
+                || shown.pending.unresolved.listed() != Some(&[])
             {
                 continue;
             }

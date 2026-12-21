@@ -13,9 +13,9 @@ use crate::data::{Column, Name, PageId, Reference, Samples, Table, UNWIRED, Vers
 use crate::derive::order::{Order, Written};
 use crate::expr::compile::Words;
 use crate::gpu::arena::page_words;
-use crate::gpu::shaders::PAGE_ROWS;
-use crate::gpu::shaders::{MISSING, NONE};
 use crate::gpu::work::{Count, Counters};
+use crate::shader::PAGE_ROWS;
+use crate::shader::{MISSING, NONE};
 
 /// Most packed columns kept. Past this, the least recently used half is forgotten.
 const KEPT: usize = 4096;

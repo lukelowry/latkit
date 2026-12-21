@@ -3,9 +3,9 @@
 //! submits, polls, maps, or waits. Scans retain their small hierarchy between frames.
 
 use super::pipelines::{Pipelines, Variant};
-use super::shaders::{GATHER_PAGES, Pages, SCAN_BLOCK, Shader, WordStep};
 use super::words::{LAYER_WORDS, Span, Words, origin, spans};
 use super::work::Queue;
+use crate::shader::{GATHER_PAGES, Pages, SCAN_BLOCK, Shader, WordStep};
 
 /// A texture and a word offset. Operation inputs/outputs start at whole texels.
 #[derive(Clone, Copy)]

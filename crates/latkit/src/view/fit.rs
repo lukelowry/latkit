@@ -23,8 +23,8 @@ use super::trace_fit::PlotExtent;
 use super::variants::Stage;
 use crate::derive::Working;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
+use crate::shader as wgsl;
 use crate::{Camera, Pending, Resolver, Rows, Space};
 
 #[derive(Default)]

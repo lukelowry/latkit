@@ -7,8 +7,8 @@
 
 use super::raster::{At, Raster, Scan};
 use super::retired::Retired;
-use super::shaders::{RADIX_BITS, RADIX_BLOCK, Shader, WordStep};
 use super::words::Words;
+use crate::shader::{RADIX_BITS, RADIX_BLOCK, Shader, WordStep};
 
 /// Passes each digit takes: block histograms, counts by digit, their scan, ranks, and the scatter.
 pub(crate) const PASSES: u32 = 5;

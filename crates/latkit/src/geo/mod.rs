@@ -24,6 +24,26 @@ pub(crate) use geojson::geojson_patch;
 
 use crate::{Error, Result};
 
+/// Twice the signed area of closed `ring`: positive when it turns from +x toward +y.
+#[cfg(feature = "gpu")]
+fn ring_area(ring: &[[f64; 2]]) -> f64 {
+    let Some(&last) = ring.last() else { return 0.0 };
+    let mut sum = 0.0;
+    let mut a = last;
+    for &b in ring {
+        sum += (a[0] - b[0]) * (b[1] + a[1]);
+        a = b;
+    }
+    sum
+}
+
+/// Whether a ray from `p` toward +x crosses the edge from `a` to `b`. A point is inside a closed
+/// ring when the ray crosses an odd number of its edges.
+#[cfg(feature = "gpu")]
+fn crosses(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+}
+
 /// Decompresses `bytes` if they start with the gzip magic number, else returns them unchanged.
 /// Errors if the gzip stream is corrupt.
 pub(crate) fn gunzipped(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {

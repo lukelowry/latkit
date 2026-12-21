@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::Color;
 use super::ramp::{self, Spread};
 #[cfg(feature = "gpu")]
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Error, Result};
 
 /// Colors for a range of values: a catalog colormap or a custom one.

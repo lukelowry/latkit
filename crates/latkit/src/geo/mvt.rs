@@ -195,7 +195,8 @@ impl Frame {
     fn polygons(&self, geometry: &[u32]) -> Option<Shape> {
         let mut groups: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
         for ring in paths(geometry) {
-            let area = surveyor(&ring);
+            // In tile coordinates (y down) an exterior ring's area is positive.
+            let area = super::ring_area(&ring);
             if area > 0.0 {
                 groups.push(vec![ring]);
             } else if let Some(group) = groups.last_mut().filter(|_| area < 0.0) {
@@ -372,7 +373,7 @@ fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
     let mut a = ring[ring.len() - 1];
     for &b in ring {
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
+        if super::crosses(a, b, p) {
             inside = !inside;
         }
         a = b;
@@ -415,19 +416,6 @@ fn paths(geometry: &[u32]) -> Vec<Vec<[f64; 2]>> {
     }
     paths.retain(|p| !p.is_empty());
     paths
-}
-
-/// Twice a ring's signed area by the surveyor's formula in tile coordinates (y down). Positive for
-/// an exterior ring.
-fn surveyor(ring: &[[f64; 2]]) -> f64 {
-    let Some(&last) = ring.last() else { return 0.0 };
-    let mut sum = 0.0;
-    let mut a = last;
-    for &b in ring {
-        sum += a[0] * b[1] - b[0] * a[1];
-        a = b;
-    }
-    sum
 }
 
 /// Clips `line` to the square `0..extent`, returning the parts inside.

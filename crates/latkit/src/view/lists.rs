@@ -26,8 +26,8 @@ use crate::gpu::listing::Background;
 use crate::gpu::order::PASSES;
 use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::scene::mark::MarkKind;
+use crate::shader::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::stamp::stamp_of;
 use crate::{Mark, Space};
 

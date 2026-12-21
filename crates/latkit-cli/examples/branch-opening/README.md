@@ -46,7 +46,7 @@ MP4 output requires Windows.
 
 ## Data and display
 
-The study used `ghcr.io/lukelowry/gridkit:develop-perf`, image ID
+The study used the simulator image with ID
 `sha256:befba9e16edce341888e73c05b9d2c35aedf1357fa18b54c56114dbe25ccd565`, and the original
 ACTIVSg70k case, SHA-256 `8c3d1edd9deaf409436b1f38e55f41c963d08eae7709474bcfb2c1dffadbdb15`. The
 full simulation manifest is stored beside the recording.

@@ -9,7 +9,7 @@ use rustc_hash::FxBuildHasher;
 
 use crate::Name;
 use crate::data::{Column, Keyed, Page, PageId, Values};
-use crate::gpu::shaders::MISSING;
+use crate::shader::MISSING;
 
 /// Most pages a dictionary keeps codes for. Past this, it forgets all of them.
 const PAGES: usize = 256;

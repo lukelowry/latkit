@@ -14,7 +14,7 @@ use crate::expr::FieldRef;
 use crate::expr::compile::{Compiler, Sampled, Store};
 use crate::expr::linear::{Linear, Read, Terms, linear, number};
 use crate::expr::{Colormap, ColormapKind, Curve, Domain, Mapping, Node};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Error, Expr, Kind, Name, Result, Space};
 
 mark!(

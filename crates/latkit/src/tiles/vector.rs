@@ -36,8 +36,8 @@ use crate::expr::cpu::Rows;
 use crate::geo::mvt::Kind as Geometry;
 use crate::geo::pmtiles::{self, Directory, Entry, Header};
 use crate::geo::tiles::{Decoded, Template, shapes_field};
-use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::{Job, Request};
+use crate::shader::PAGE_ROWS;
 use crate::stamp::stamp_of;
 use crate::{Error, Expr, Kind, Mark, Pending, Scene};
 

@@ -31,9 +31,10 @@ use super::View;
 use super::marks::Shown;
 use crate::gpu::Inner;
 use crate::gpu::atlas::FIELDS;
-use crate::gpu::pipelines::{Asked, Options, Projection, Urgency, Variant};
-use crate::gpu::shaders::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
+use crate::gpu::pipelines::{Asked, Options, Projection, Reads, Urgency, Variant};
+use crate::gpu::state::Step;
 use crate::scene::mark::{MarkKind, Primitive};
+use crate::shader::{NONE, PATH_BENDS, PATH_ENDS, PATH_GEOMETRY, PATH_POLES, PATH_TRACE, STROKE_MARKERS, Shader};
 use crate::{Action, Mark, Marker, Scene, Space};
 
 /// Writes the word of each drawn row of a paged mark from its runs.
@@ -59,17 +60,17 @@ pub(super) const COMET_SLOTS: [Variant; 2] =
     [Variant::raster(Shader::Comets, "count_slots"), Variant::raster(Shader::Comets, "slots")];
 
 /// Eases a mark in transition from its frozen words toward its settled ones.
-pub(super) const EASE: Variant = Variant::raster(Shader::State, "ease");
+pub(super) const EASE: Variant = Step::Ease.variant(Reads::ALL);
 
 /// Writes how far comets have traveled into their rows, before their flows change or their rows
 /// move, and every so often (see `View::comets_travel`).
-pub(super) const TRAVEL: Variant = Variant::raster(Shader::State, "travel");
+pub(super) const TRAVEL: Variant = Step::Travel.variant(Reads::ALL);
 
 /// Carries comets' travel over to the rows a transition moved.
-pub(super) const CARRY: Variant = Variant::raster(Shader::State, "carry");
+pub(super) const CARRY: Variant = Step::Carry.variant(Reads::ALL);
 
 /// Freezes the words a transition eases from.
-pub(super) const GATHER: Variant = Variant::raster(Shader::State, "freeze");
+pub(super) const GATHER: Variant = Step::Freeze.variant(Reads::ALL);
 
 /// Copies the pages the state passes wrote from their scratch into the arena.
 pub(super) const PAGES: Variant = Variant::raster(Shader::WordsGather, "gather");
@@ -572,11 +573,11 @@ pub(super) fn channels<'a>(marks: impl Iterator<Item = &'a Shown> + Clone) -> Ve
     let mut channels: Vec<Asked> = Vec::new();
     for shown in marks.clone() {
         let Some(compiled) = &shown.compiled else { continue };
-        for entry in ["evaluate", "reduce"] {
-            if entry == "reduce" && shown.reductions() == 0 {
+        for step in [Step::Evaluate, Step::Reduce] {
+            if step == Step::Reduce && shown.reductions() == 0 {
                 continue;
             }
-            let need = Asked::Kernel(compiled.kernel.clone(), Variant::state(Shader::State, entry, shown.reads()));
+            let need = Asked::Kernel(compiled.kernel.clone(), step.variant(shown.reads()));
             if !channels.contains(&need) {
                 channels.push(need);
             }
@@ -688,7 +689,7 @@ fn mark_stages(mark: &Mark, scene: &Scene, format: wgpu::TextureFormat, samples:
     let variants = MarkVariants::of(mark, scene);
     let mut own = vec![Asked::Shader(PAGES)];
     if matches!(mark, Mark::Edges(_)) {
-        own.push(Asked::Shader(Variant::raster(Shader::State, "ends")));
+        own.push(Asked::Shader(Step::Ends.variant(Reads::ALL)));
     }
     if mark.draws_rows() {
         own.push(Asked::Shader(variants.draw(Draw::Rows, format, samples)));
@@ -1163,13 +1164,17 @@ mod tests {
         let own = stages(&scene, format, 1);
         let edges: Vec<Asked> = own.marks[1].iter().filter(|need| !own.marks[0].contains(need)).cloned().collect();
         assert_ne!(edges, Vec::new(), "edges draw with pipelines of their own");
-        edges.iter().for_each(|need| gpu.0.lock().pipelines.hold(need));
+        for need in &edges {
+            gpu.0.lock().pipelines.hold(need);
+        }
         let mut view = View::new(&gpu, scene);
         fitted(&mut view);
         frames(&mut view);
         assert!(!view.marks[1].joined && view.waiting().compiling, "the edges wait for their pipelines");
         assert_eq!(view.camera, whole.camera, "and the fit frames the view as it will once they join");
-        edges.iter().for_each(|need| gpu.0.lock().pipelines.release(need));
+        for need in &edges {
+            gpu.0.lock().pipelines.release(need);
+        }
         frames(&mut view);
         assert!(view.marks[1].joined && !view.waiting().compiling && view.camera == whole.camera);
     }

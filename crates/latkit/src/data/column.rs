@@ -71,7 +71,7 @@ impl Page {
             rows.extend_from_slice(&written.rows);
             if written.from == before {
                 // One write's runs are joined already. Several writes' runs may meet.
-                return Some(if std::ptr::eq(written, self.written.as_deref()?) { rows } else { joined(rows) });
+                return Some(if std::ptr::eq(written, self.written.as_deref()?) { rows } else { joined(&rows) });
             }
             at = written.before.as_deref();
         }
@@ -95,7 +95,7 @@ fn runs(mut rows: Vec<u32>) -> Vec<Range<u32>> {
 }
 
 /// `runs` in ascending order, with those that overlap or touch made one.
-fn joined(runs: Vec<Range<u32>>) -> Vec<Range<u32>> {
+fn joined(runs: &[Range<u32>]) -> Vec<Range<u32>> {
     // A run sorts as one word, its start above its end.
     let mut words: Vec<u64> = runs.iter().map(|run| crate::order::pair(run.start, run.end)).collect();
     words.sort_unstable();
@@ -160,7 +160,8 @@ impl Runs {
     /// Adds the rows of `other`.
     pub(crate) fn extend(&mut self, other: &Runs) {
         if !other.is_empty() {
-            self.0 = joined(std::mem::take(&mut self.0).into_iter().chain(other.0.iter().cloned()).collect());
+            self.0.extend(other.0.iter().cloned());
+            self.0 = joined(&self.0);
         }
     }
 }

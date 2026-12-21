@@ -7,6 +7,21 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::fmt::Write as _;
 
+/// The key of one entry point's GLSL in the browser's store (see `shader/store.rs`): the name of
+/// its shader, the entry, the values of the shader's constants in order, and for a kernel's entry,
+/// the register count `rows` it was translated for. The build writes the store under these keys
+/// and the browser reads it by them.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(dead_code, reason = "used by the build, which shares this file, and by the browser")
+)]
+pub(crate) fn key(shader: &str, entry: &str, values: &[u32], rows: Option<u32>) -> String {
+    match rows {
+        Some(rows) => format!("{shader} {entry} {values:?} rows {rows}"),
+        None => format!("{shader} {entry} {values:?}"),
+    }
+}
+
 /// A constant pipelines specialize a shader with: its name, the index of the declaration that
 /// declares it, and whether it is a `bool` (else a `u32`).
 #[derive(Clone, Copy, Debug)]

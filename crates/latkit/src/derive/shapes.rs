@@ -22,8 +22,8 @@ use super::{Input, Jobs, Paged, Tables, Working, beside};
 use crate::data::{
     Column, Field, Geometry, GeometryBuilder, Id, Keyed, Name, Page, PageId, RowIds, Table, Values, Version,
 };
-use crate::gpu::shaders::PAGE_ROWS;
 use crate::host::{Job, Shaping, shapes_answer};
+use crate::shader::PAGE_ROWS;
 use crate::stamp::stamp_of;
 use crate::tiles::TileSets;
 use crate::{Mark, Scene, Space};

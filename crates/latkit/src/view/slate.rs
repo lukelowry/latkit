@@ -32,7 +32,7 @@ use std::sync::Arc;
 use super::camera::{Area, Camera, Projected};
 use super::passes::{Drawn, Work, offset};
 use super::resources::{MARK_STRIDE, Resources};
-use super::sync::{Course, Plan};
+use super::trace::{Course, Plan};
 use super::variants::{Draw, MarkVariants};
 use super::{Frame, View};
 use crate::Space;
@@ -40,8 +40,8 @@ use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
 use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::retired::Retired;
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::Mark;
+use crate::shader::{self as wgsl, Shader};
 use crate::stamp::stamp_of;
 
 /// How many of a plan's first points may start the run it shares with the plan before it.

@@ -5,9 +5,9 @@ use super::{
     pipelines::{Projection, Variant},
     raster::{At, Lengths, Raster, Render, Scan, Shared},
     retired::Retired,
-    shaders::{Shader, WordStep},
     words::Words,
 };
+use crate::shader::{Shader, WordStep};
 
 pub(crate) struct Inputs<'a> {
     pub(crate) pages: &'a Words,
@@ -155,7 +155,7 @@ impl Listing {
         self.packed.ensure(raster.device, u64::from(kept.next_multiple_of(4)));
         render(raster, input, "height_keys", &self.scanned, &self.work, count, count * 4);
         let sides = (At::new(&self.work, 0), At::new(&self.scanned, 0));
-        self.order.record(raster, sides, count, kept, super::shaders::HEIGHT_BITS);
+        self.order.record(raster, sides, count, kept, crate::shader::HEIGHT_BITS);
         render(raster, input, "pack_order", &self.scanned, &self.packed, count, count.next_multiple_of(4));
         self.packed.copy_to(raster.encoder, 0, input.lists, destination, count.next_multiple_of(4));
     }
@@ -189,7 +189,7 @@ impl Background {
         self.keys.ensure(raster.device, u64::from(kept) * 4);
         self.sorted.ensure(raster.device, u64::from(kept) * 4);
         render(raster, input, "height_keys", &self.sorted, &self.keys, count, count * 4);
-        self.sorting = Some(self.order.begin(raster, count, kept, super::shaders::HEIGHT_BITS));
+        self.sorting = Some(self.order.begin(raster, count, kept, crate::shader::HEIGHT_BITS));
     }
 
     /// Runs at most `passes` of the sort's passes, at least one.
@@ -222,7 +222,7 @@ fn render(
     let geometry = matches!(entry, "count_segments" | "segments" | "height_keys");
     raster.render(Render {
         variant: Variant::raster(Shader::Lists, entry)
-            .path(if geometry { input.path } else { super::shaders::PATH_ENDS })
+            .path(if geometry { input.path } else { crate::shader::PATH_ENDS })
             .projection(if geometry { input.projection } else { Projection::Dynamic }),
         shared: Some(Shared { view: input.view, mark: input.mark, offset: input.offset }),
         bindings: &[

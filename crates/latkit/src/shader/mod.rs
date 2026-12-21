@@ -3,9 +3,16 @@
 
 #![expect(clippy::unreadable_literal, reason = "the shaders' constants, as they write them")]
 
-use super::specialize::Constant;
+pub(crate) mod kernel;
 #[cfg(not(target_arch = "wasm32"))]
-use super::specialize::specialize;
+pub(crate) mod prune;
+pub(crate) mod specialize;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod store;
+
+use specialize::Constant;
+#[cfg(not(target_arch = "wasm32"))]
+use specialize::specialize;
 
 /// A binding's resource type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,7 +55,7 @@ impl ShaderSource {
                     &WGSL[start as usize..end as usize]
                 })
                 .collect::<Vec<_>>()
-                .join(super::specialize::SEPARATOR);
+                .join(specialize::SEPARATOR);
         }
         let pieces = self.pieces.iter().map(|&piece| {
             let (start, end) = PIECES[piece as usize];

@@ -4,15 +4,16 @@ use std::sync::Arc;
 
 use super::drawing::Drawing;
 use super::ends::End;
+use super::pending::{Blocks, Pending};
 use super::sync::Tables;
-use super::transition::{Begin, Transition};
+use super::transition::{Begin, Freeze, Transition};
 use super::words::{Kept, Words};
 use crate::data::{Table, Version};
 use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
-use crate::gpu::shaders as wgsl;
 use crate::scene::compile::{self, Compiled};
 use crate::scene::mark::{Context, Key, MarkKind, Primitive};
+use crate::shader as wgsl;
 use crate::{Error, Mark, Snapshot};
 
 /// Where each part of a mark's region lies in the program buffer, as absolute word offsets.
@@ -104,34 +105,19 @@ pub(crate) struct Shown {
     pub(crate) words: Words,
     /// The index of its first fitted domain in the domains buffer.
     pub(crate) domains: u32,
-    /// The channels to evaluate next frame, as a bit mask. `blocks` holds the row blocks to
-    /// evaluate them over, and `reduce` whether fitted domains reduce. Set only through
-    /// `dirty_rows` and `all_dirty`, so every dirty channel has row blocks.
-    pub(crate) dirty: u32,
-    pub(crate) blocks: Blocks,
-    pub(crate) reduce: bool,
-    /// Row blocks whose state words start over in newly allocated pages. Evaluation writes every
-    /// word of their rows before any channel runs.
-    pub(crate) fresh: Vec<u32>,
+    /// What it owes its next frame: channels to evaluate and endpoints to resolve.
+    pub(crate) pending: Pending,
     /// Where this frame's evaluation lists its row blocks in the blocks buffer, and how many.
     pub(crate) block: u32,
     pub(crate) block_count: u32,
-    /// The row blocks whose endpoints the end pass resolves next frame: blocks whose rows or
-    /// endpoint references changed, and blocks whose rows end at vertices that moved.
-    /// `end_block` and `end_block_count` locate this frame's list in the blocks buffer.
-    pub(crate) unresolved: Blocks,
+    /// Where this frame's end step lists its row blocks in the blocks buffer, and how many.
     pub(crate) end_block: u32,
     pub(crate) end_block_count: u32,
     /// Whether this frame's ease pass writes the mark's shown state from its frozen and settled
     /// words.
     pub(crate) easing: bool,
-    /// The row blocks frozen this frame, when a transition starts: every block of a transition
-    /// that finds none running, otherwise the blocks the transition eases. With `settles`, the
-    /// frozen rows are written to the settled words too, so those hold every row's state and
-    /// channels evaluate only what changed. `freeze_block` and `ease_block` locate the frozen and
-    /// the eased blocks in the blocks buffer, or are `NONE` for every block.
-    pub(crate) frozen: Blocks,
-    pub(crate) settles: bool,
+    /// Where this frame lists the frozen and the eased blocks in the blocks buffer, or `NONE` for
+    /// every block.
     pub(crate) freeze_block: u32,
     pub(crate) ease_block: u32,
     /// The program's code and constants, with colormap layers, text codes, and the domains spanning
@@ -149,14 +135,10 @@ pub(crate) struct Shown {
     pub(crate) packed: bool,
     pub(crate) written: Vec<u32>,
     pub(crate) packed_generation: u64,
-    /// A transition waiting to start. `transition` is the running one. `remap` is where its remap
-    /// words start in the frame it starts, which a raster pass freezes it from (`NONE` in other
-    /// frames). `carry` is whether this frame froze rows at new places, so their comets follow
-    /// them.
+    /// A transition waiting to start, the running one, and what the frame one starts in freezes.
     pub(crate) begin: Option<Begin>,
     pub(crate) transition: Option<Transition>,
-    pub(crate) remap: u32,
-    pub(crate) carry: bool,
+    pub(crate) freeze: Freeze,
     /// The probe-buffer word where this frame's query writes its result for this mark.
     pub(crate) query: u32,
     /// The list that numbers a stroke mark's segments when rows have different segment counts.
@@ -232,18 +214,12 @@ impl Shown {
             fitted: Vec::new(),
             words: Words::default(),
             domains: 0,
-            dirty: 0,
-            blocks: Blocks::default(),
-            reduce: false,
-            fresh: Vec::new(),
+            pending: Pending::default(),
             block: 0,
             block_count: 0,
-            unresolved: Blocks::default(),
             end_block: 0,
             end_block_count: 0,
             easing: false,
-            frozen: Blocks::default(),
-            settles: false,
             freeze_block: wgsl::NONE,
             ease_block: wgsl::NONE,
             code: Vec::new(),
@@ -257,8 +233,7 @@ impl Shown {
             packed_generation: 0,
             begin: None,
             transition: None,
-            remap: wgsl::NONE,
-            carry: false,
+            freeze: Freeze::default(),
             query: wgsl::NONE,
             segments: super::lists::Segments::default(),
             comets: super::lists::CometSlots::default(),
@@ -540,8 +515,8 @@ impl Shown {
     /// Whether this frame rewrites the rows its comets ride: their flow evaluates, or a transition
     /// moves them. Their travel catches up first, at the flows it was made at.
     pub(crate) fn rewrites_comets(&self) -> bool {
-        let flows = self.dirty & self.channels_named(&["flow"]) != 0;
-        self.mark.flows() && (flows || self.remap != wgsl::NONE || self.carry)
+        let flows = self.pending.dirty & self.channels_named(&["flow"]) != 0;
+        self.mark.flows() && (flows || self.freeze.remap != wgsl::NONE || self.freeze.carry)
     }
 
     /// A version of where its rows are drawn: `place_version`, or while a transition runs,
@@ -585,9 +560,9 @@ impl Shown {
             .iter()
             .any(|end| end.column != wgsl::NONE && columns & Reads::column(end.column as usize) != 0);
         self.dirty_rows(channels, blocks.filter(|_| !reduce));
-        self.reduce |= reduce;
+        self.pending.reduce |= reduce;
         if ends {
-            self.unresolved.add(blocks);
+            self.pending.unresolved.add(blocks);
         }
         self.packed = false;
     }
@@ -596,8 +571,8 @@ impl Shown {
     /// `None`. An empty block list marks nothing.
     pub(crate) fn dirty_rows(&mut self, channels: u32, blocks: Option<&[u32]>) {
         if channels != 0 && blocks.is_none_or(|b| !b.is_empty()) {
-            self.dirty |= channels;
-            self.blocks.add(blocks);
+            self.pending.dirty |= channels;
+            self.pending.blocks.add(blocks);
         }
     }
 
@@ -632,7 +607,7 @@ impl Shown {
         let ends = !compiled.program.ends.is_empty() && !blocks.is_empty();
         self.dirty_rows(self.every_channel(), Some(blocks));
         if ends {
-            self.unresolved.add(Some(blocks));
+            self.pending.unresolved.add(Some(blocks));
         }
     }
 
@@ -645,11 +620,11 @@ impl Shown {
     /// Marks every channel dirty over every row, and every row's endpoints unresolved.
     pub(crate) fn all_dirty(&mut self) {
         if let Some(compiled) = &self.compiled {
-            self.dirty = self.every_channel();
-            self.blocks = Blocks::All;
-            self.reduce = !compiled.program.domains.is_empty();
+            self.pending.dirty = self.every_channel();
+            self.pending.blocks = Blocks::All;
+            self.pending.reduce = !compiled.program.domains.is_empty();
             if !compiled.program.ends.is_empty() {
-                self.unresolved = Blocks::All;
+                self.pending.unresolved = Blocks::All;
             }
         }
     }
@@ -794,65 +769,6 @@ impl Shown {
             out.extend(blocks);
         }
         self.offsets = Offsets { columns, ranges, code, constants, ends, palette, blends, runs, pages };
-    }
-}
-
-/// The row blocks (pages of held rows) to process next: all of them, or a list of those that
-/// changed.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum Blocks {
-    All,
-    Listed(Vec<u32>),
-}
-
-impl Default for Blocks {
-    fn default() -> Blocks {
-        Blocks::Listed(Vec::new())
-    }
-}
-
-impl Blocks {
-    /// Adds the blocks `blocks` names, or every block for `None`.
-    pub(crate) fn add(&mut self, blocks: Option<&[u32]>) {
-        match (&mut *self, blocks) {
-            (Blocks::All, _) => {}
-            (Blocks::Listed(listed), Some(more)) => listed.extend_from_slice(more),
-            (Blocks::Listed(_), None) => *self = Blocks::All,
-        }
-    }
-
-    /// Adds every block of `other`, keeping each listed block once.
-    pub(crate) fn merge(&mut self, other: &Blocks) {
-        match other {
-            Blocks::All => *self = Blocks::All,
-            Blocks::Listed(more) => self.add(Some(more)),
-        }
-        if let Blocks::Listed(listed) = self {
-            listed.sort_unstable();
-            listed.dedup();
-        }
-    }
-
-    /// The listed blocks, or `None` for every block.
-    pub(crate) fn listed(&self) -> Option<&[u32]> {
-        match self {
-            Blocks::All => None,
-            Blocks::Listed(listed) => Some(listed),
-        }
-    }
-
-    /// The blocks within a mark's `rows` held rows, ascending and without repeats.
-    pub(crate) fn of(&self, rows: u32) -> Vec<u32> {
-        let count = rows.div_ceil(wgsl::PAGE_ROWS);
-        match self {
-            Blocks::All => (0..count).collect(),
-            Blocks::Listed(listed) => {
-                let mut blocks: Vec<u32> = listed.iter().copied().filter(|&b| b < count).collect();
-                blocks.sort_unstable();
-                blocks.dedup();
-                blocks
-            }
-        }
     }
 }
 

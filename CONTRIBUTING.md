@@ -49,11 +49,7 @@ The site builds with Python from checked-in files. Regenerate the reference afte
 
 ```sh
 uv run --project docs --group docs sphinx-build -W -b html docs target/docs   # the site
-LATKIT_BLESS=1 cargo test -p latkit-cli --bin latkit cli_reference_matches_help    # docs/reference/cli.json
-LATKIT_BLESS=1 cargo test --workspace --test contracts schema::  # schema, colormaps, and themes
-node npm/build.mjs schema                             # regenerate the npm types
-node npm/build.mjs compile npm                        # rebuild declarations, page modules, and worker
-node npm/docs.mjs                                    # regenerate the three reference pages
+cargo xtask generate                                 # the CLI's command tree, the schema, colormaps and themes, the npm types, and the three reference pages
 cargo build --locked -p latkit-cli --profile cli
 node docs/gallery/render.ts [name...]                # the pictures, drawn by the latkit CLI
 node benchmark/docs.ts                               # the performance table, from a baseline

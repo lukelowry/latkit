@@ -22,7 +22,7 @@ use super::axes::{GAP as LABEL_GAP, Gutters, TICK, Writer, gutters, label, line,
 use super::camera::Area;
 use crate::expr::Domain;
 use crate::gpu::Inner;
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::stamp::stamp_of;
 use crate::{Axis, Category, Color, ColormapKind, Expr, Mark, Marker, Place, Shape, Space, Theme};
 

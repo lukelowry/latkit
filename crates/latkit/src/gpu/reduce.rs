@@ -3,9 +3,9 @@
 use super::{
     raster::{At, Raster},
     retired::Retired,
-    shaders::SCAN_BLOCK,
     words::Words,
 };
+use crate::shader::SCAN_BLOCK;
 
 pub(crate) struct Maximum {
     a: Words,
@@ -55,14 +55,14 @@ impl Maximum {
 
 fn reduce(raster: &mut Raster<'_>, input: At<'_>, output: At<'_>, records: u32, entry: &'static str) {
     raster.run(
-        (super::shaders::Shader::Words, entry),
+        (crate::shader::Shader::Words, entry),
         input.words,
         input.words,
         output.words,
-        super::shaders::WordStep {
+        crate::shader::WordStep {
             source: input.at,
             destination: output.at,
-            ..super::shaders::WordStep::of(records * 4)
+            ..crate::shader::WordStep::of(records * 4)
         },
         records.div_ceil(SCAN_BLOCK) * 4,
     );

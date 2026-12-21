@@ -373,7 +373,7 @@ fn a_trace_colors_each_sample_where_its_color_maps_a_sampled_field_of_its_table_
 #[cfg(feature = "gpu")]
 #[test]
 fn a_line_of_x_and_y_traces_two_sides_straight_and_unfilled_beside_no_other_trace() {
-    use crate::gpu::shaders::{NONE, TRACE_ACROSS_COORDINATE, TRACE_UP_COORDINATE};
+    use crate::shader::{NONE, TRACE_ACROSS_COORDINATE, TRACE_UP_COORDINATE};
     use crate::{Data, Ids, Patch, Table, coordinate};
     let data = Data::new("d");
     let table = Table::new("T", Ids::count(1)).field("x", vec![2.]);
@@ -423,7 +423,7 @@ fn a_row_reads_the_coordinate_shown_from_a_constant_of_its_own() {
     assert!(compiled.failures.is_empty(), "{:?}", compiled.failures);
     let program = &compiled.program;
     let at = program.coordinate.expect("a constant the view fills") as usize;
-    assert_eq!(program.constants[at], crate::gpu::shaders::MISSING, "missing until a frame shows one");
+    assert_eq!(program.constants[at], crate::shader::MISSING, "missing until a frame shows one");
     let reading = program.channels.iter().filter(|c| c.reads.deps.intersects(Deps::COORDINATE)).count();
     assert_eq!(reading, 2, "both channels read the one constant");
 }

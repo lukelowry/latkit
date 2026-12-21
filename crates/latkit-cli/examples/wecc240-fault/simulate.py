@@ -1,4 +1,4 @@
-"""Simulate the reference WECC240 fault with GridKit; compact the monitors for Latkit."""
+"""Simulate the reference WECC240 fault; compact the monitors for latkit."""
 
 import argparse
 import csv
@@ -13,7 +13,6 @@ from pathlib import Path
 
 EXAMPLE = Path(__file__).resolve().parent
 REPO = EXAMPLE.parents[3]
-IMAGE = "ghcr.io/lukelowry/gridkit:develop-perf"
 TAU = 0.02
 EVENTS = [
     {"time": 1.0, "type": "fault_on", "bus": 4005, "R": 0.0, "X": 0.01},
@@ -65,8 +64,8 @@ def simulate(work, image):
     with (work / "solver.log").open("wb") as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
     metadata = {
-        "image": image, "image_id": info["Id"], "image_labels": info["Config"]["Labels"],
-        "source": "ORNL/GridKit/cases/PhasorDynamics/WECC240/WECC240.case.json",
+        "image_id": info["Id"],
+        "source": "source.case.json",
         "source_sha256": sha(source), "prepared_case_sha256": sha(work / "case.json"),
         "study": study, "exit_code": result.returncode,
         "simulation_wall_seconds": time.perf_counter() - started,
@@ -163,10 +162,12 @@ def compact(work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=REPO / "target/wecc240-fault")
-    parser.add_argument("--image", default=IMAGE)
+    parser.add_argument("--image", help="the simulator's Docker image, by tag or ID")
     parser.add_argument("--reuse", action="store_true", help="compact an existing successful run")
     args = parser.parse_args()
     work = args.work.resolve()
     if not args.reuse:
+        if not args.image:
+            parser.error("--image is required without --reuse")
         simulate(work, args.image)
     compact(work)

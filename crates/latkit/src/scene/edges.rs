@@ -1,7 +1,7 @@
 use super::Route;
 use super::mark::{Context, Drawing, MarkKind, Stroke, StrokeWords, Style, mark, stroke_methods, style_methods};
 use crate::expr::compile::{Compiler, Store};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Error, Kind, Name, Result};
 
 /// Where an edge's end lies on its vertex.

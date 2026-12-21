@@ -22,7 +22,7 @@
       "bus": 4005
     }
   ],
-  "gridkit_image_id": "sha256:befba9e16edce341888e73c05b9d2c35aedf1357fa18b54c56114dbe25ccd565",
+  "simulator_image_id": "sha256:befba9e16edce341888e73c05b9d2c35aedf1357fa18b54c56114dbe25ccd565",
   "recording_hashes": {
     "frequency.f32": {
       "bytes": 2335716,

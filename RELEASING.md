@@ -4,7 +4,8 @@ npm `latkit`, Cargo `latkit`, and Cargo `latkit-cli` (binary `latkit`) share one
 Changesets records changes and opens the version PR. `cargo xtask version` copies the npm version
 into the Cargo workspace (its package version and its `latkit` dependency) and updates `Cargo.lock`.
 
-1. Merge the version PR and let CI pass on that commit.
+1. CI packs the tarball on the version PR and tests it as step 2 does, so packaging fails there
+   and not in the release. Merge the version PR.
 2. The release workflow builds the npm tarball with `cargo xtask package` and tests that exact
    tarball with `cargo xtask package-test`. This installs it offline, checks the consumer's
    TypeScript types, runs the Node API tests, and bundles the app. To exercise rendering locally,
@@ -17,9 +18,10 @@ into the Cargo workspace (its package version and its `latkit` dependency) and u
    the release, and a registry error never counts as a missing artifact. Once a version is tagged,
    later commits at that version publish nothing.
 
-To recover, rerun the failed workflow or dispatch **Release** on `main`. A manual dispatch needs a
-successful CI run for the exact commit. Do not bump versions just to recover a partial release.
-Rebuild and retest after changing or committing source files.
+To recover, rerun the failed workflow or dispatch **Release** on `main`. A dispatch releases only
+`main`, where branch protection admits only trees that passed CI, so it checks nothing a push does
+not. Do not bump versions just to recover a partial release. Rebuild and retest after changing or
+committing source files.
 
 The workflow needs an npm trusted publisher for repository `lukelowry/latkit` and workflow
 `release.yml`, and a `CARGO_REGISTRY_TOKEN` allowed to publish both crates. These are registry and

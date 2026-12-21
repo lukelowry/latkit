@@ -5368,7 +5368,11 @@
       "properties": {
         "frame": {
           "$ref": "#/outputs/Id",
-          "description": "The frame nearest the hit, numbered from the first ever recorded, or where the line draws\nbuckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1."
+          "description": "The frame hit, numbered from the first ever recorded, or the first of the frames hit where\nthe line draws a bucket of them. JSON uses a decimal string above 2^53 - 1."
+        },
+        "frames": {
+          "$ref": "#/outputs/Id",
+          "description": "How many frames the hit stands for: 1 on a frame. On more, `value` is the least or the\ngreatest among them. JSON uses a decimal string above 2^53 - 1."
         },
         "at": {
           "type": "number",
@@ -5391,10 +5395,11 @@
       },
       "required": [
         "frame",
+        "frames",
         "at",
         "value"
       ],
-      "description": "Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis\ncoordinate and values the line draws at the hit itself."
+      "description": "Where a hit lies on a line tracing a sampled field: the frames it stands for, and the axis\ncoordinate and values the line draws at the hit itself."
     },
     "Trigger": {
       "type": "object",

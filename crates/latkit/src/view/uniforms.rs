@@ -5,8 +5,8 @@ use glam::{DMat4, DVec3};
 use super::camera::{Projected, split};
 use super::marks::Shown;
 use super::words::Kept;
-use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
+use crate::shader as wgsl;
 use crate::{Color, Converge, Grid, Length, Scene, Space, Theme};
 
 fn matrix(m: DMat4) -> [[f32; 4]; 4] {
@@ -334,8 +334,8 @@ pub(crate) fn mark(
     [mark.from_state, mark.from_stride] = shown.end_layout(0);
     [mark.to_state, mark.to_stride] = shown.end_layout(1);
     mark.palette = shown.offsets.palette;
-    mark.mask = shown.dirty;
-    mark.remap = shown.remap;
+    mark.mask = shown.pending.dirty;
+    mark.remap = shown.freeze.remap;
     mark.focused = shown.lit.at;
     mark.pieces = shown.lit.pieces;
     (mark.trace, mark.trace_x) = (wgsl::NONE, wgsl::NONE);

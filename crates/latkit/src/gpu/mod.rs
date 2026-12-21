@@ -12,25 +12,18 @@ pub(crate) mod dictionary;
 pub(crate) mod gl;
 pub(crate) mod grown;
 pub(crate) mod icons;
-pub(crate) mod kernel;
 mod layers;
 pub(crate) mod listing;
 pub(crate) mod order;
 pub(crate) mod packed;
 pub(crate) mod pipelines;
 pub(crate) mod probing;
-#[cfg(not(target_arch = "wasm32"))]
-mod prune;
 pub(crate) mod raster;
 pub(crate) mod readback;
 pub(crate) mod reduce;
 pub(crate) mod retired;
 pub(crate) mod screen;
-pub(crate) mod shaders;
-mod specialize;
 pub(crate) mod state;
-#[cfg(target_arch = "wasm32")]
-pub(crate) mod store;
 pub(crate) mod texts;
 pub(crate) mod texture;
 pub(crate) mod words;
@@ -119,6 +112,26 @@ impl Raised {
     }
 }
 
+/// What asks for a frame of a GPU's views when work arrives outside one. Whatever draws the views
+/// on demand sets it, as a page's frame loop does. Until then, and where frames are drawn in a
+/// loop of the caller's, waking does nothing.
+#[derive(Clone, Default)]
+pub(crate) struct Wake(Arc<std::sync::OnceLock<std::task::Waker>>);
+
+impl Wake {
+    /// Sets the waker, once. A later one is ignored.
+    #[cfg_attr(not(target_arch = "wasm32"), expect(dead_code, reason = "only a page's frame loop wakes on demand"))]
+    pub(crate) fn set(&self, waker: std::task::Waker) {
+        let _ = self.0.set(waker);
+    }
+
+    pub(crate) fn wake(&self) {
+        if let Some(waker) = self.0.get() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
 pub(crate) struct Shared {
     /// The instance and adapter `Gpu::new` created the device from, for creating surfaces.
     pub(crate) instance: Option<wgpu::Instance>,
@@ -135,6 +148,8 @@ pub(crate) struct Shared {
     pub(crate) lost: Arc<AtomicBool>,
     /// Errors the device raised outside any error scope, for every view to report.
     pub(crate) raised: Arc<Mutex<Raised>>,
+    /// What asks for a frame when work arrives outside one.
+    pub(crate) wake: Wake,
     /// The most samples a pixel takes in frames drawn with this GPU. A scene that draws areas takes
     /// them, and any other draws one. It is set once from the screen's pixel ratio, so a later
     /// change (browser zoom, a window moved to another screen) never rebuilds a scene's pipelines.
@@ -470,12 +485,16 @@ impl Gpu {
         DeviceEvents { lost: self.0.lost.clone(), raised: self.0.raised.clone() }
     }
 
-    /// Raises `error` for every view of this GPU to report once. In a page it wakes the views, so
+    /// Raises `error` for every view of this GPU to report once. It wakes the views, so in a page
     /// they report it even when nothing else would draw a frame.
     pub(crate) fn raise(&self, error: Error) {
         self.device_events().raise(error);
-        #[cfg(target_arch = "wasm32")]
-        crate::web::waker(self).wake();
+        self.wake();
+    }
+
+    /// Asks for a frame of this GPU's views, where frames are drawn on demand (see [`Wake`]).
+    pub(crate) fn wake(&self) {
+        self.0.wake.wake();
     }
 
     /// Gives up the device once the page pool moved into a buffer the device then refused for lack
@@ -558,6 +577,7 @@ impl Gpu {
                 browser: Mutex::new(None),
                 lost,
                 raised,
+                wake: Wake::default(),
                 samples: std::sync::OnceLock::new(),
                 inner: Mutex::new(inner),
             }
@@ -572,19 +592,16 @@ impl Gpu {
         if gpu.0.instance.is_some() {
             let events = gpu.device_events();
             let loss = events.clone();
-            // In a page, a lost device or an error wakes the views, so they report it even when
+            // A lost device or an error wakes the views, so in a page they report it even when
             // nothing else would draw a frame.
-            #[cfg(target_arch = "wasm32")]
-            let (wake, wake_on_error) = (crate::web::waker(&gpu), crate::web::waker(&gpu));
+            let (wake, wake_on_error) = (gpu.0.wake.clone(), gpu.0.wake.clone());
             gpu.0.device.set_device_lost_callback(move |_, _| {
                 loss.lost();
-                #[cfg(target_arch = "wasm32")]
-                wake.wake_by_ref();
+                wake.wake();
             });
             gpu.0.device.on_uncaptured_error(Arc::new(move |error| {
                 events.error(&error);
-                #[cfg(target_arch = "wasm32")]
-                wake_on_error.wake_by_ref();
+                wake_on_error.wake();
             }));
         }
         gpu
@@ -679,12 +696,10 @@ impl Gpu {
     /// latkit's WebGL2 context is lost, as the browser loses it. Otherwise the device is destroyed.
     pub fn lose(&self) {
         self.device_events().lost();
+        self.wake();
         #[cfg(target_arch = "wasm32")]
-        {
-            crate::web::waker(self).wake();
-            if gl::lose(&self.0.device) {
-                return;
-            }
+        if gl::lose(&self.0.device) {
+            return;
         }
         self.0.device.destroy();
     }

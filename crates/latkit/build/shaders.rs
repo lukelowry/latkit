@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use naga::{AddressSpace, ArraySize, ImageClass, ImageDimension, ScalarKind, TypeInner, VectorSize};
 
-use crate::specialize::{Constant, SEPARATOR, evaluator, specialize};
+use crate::specialize::{Constant, SEPARATOR, evaluator, key, specialize};
 
 /// A shader module and its variants. Each variant enables its listed WESL features.
 struct Entry {
@@ -83,7 +83,7 @@ const ENTRIES: &[Entry] = &[
 /// The channel shader's entry points that run a mark's kernel.
 const KERNEL_ENTRIES: [&str; 2] = ["evaluate", "reduce"];
 
-/// The register counts kernels compile with (see `src/gpu/kernel.rs`).
+/// The register counts kernels compile with (see `src/shader/kernel.rs`).
 const KERNEL_ROWS: [u32; 2] = [16, 32];
 
 /// The functions of `lib/evaluate.wesl` that kernels call, which translation must not rename.
@@ -428,24 +428,25 @@ impl Specializing<'_> {
                     for (name, value) in &values {
                         write!(label, ".{name}={value}").unwrap();
                     }
-                    let key = |entry: &str| format!("{} {entry} {numbers:?}", self.name);
+                    let key = |entry: &str, rows: Option<u32>| key(self.name, entry, &numbers, rows);
                     if self.shader == "raster::state" {
                         browser.translate(&label, &specialized, |store, entry, glsl| {
                             if !KERNEL_ENTRIES.contains(&entry) {
-                                store.add(&key(entry), glsl);
+                                store.add(&key(entry, None), glsl);
                             }
                         });
                         for rows in KERNEL_ROWS {
                             let source = evaluator(&specialized, &reference_kernel(rows));
                             browser.translate(&format!("{label}.ROW_WORDS={rows}"), &source, |store, entry, glsl| {
                                 if KERNEL_ENTRIES.contains(&entry) {
-                                    store.add(&format!("{} rows {rows}", key(entry)), &template(glsl));
+                                    store.add(&key(entry, Some(rows)), &template(glsl));
                                 }
                             });
                         }
                     } else {
-                        browser
-                            .translate(&label, &prune(&specialized), |store, entry, glsl| store.add(&key(entry), glsl));
+                        browser.translate(&label, &prune(&specialized), |store, entry, glsl| {
+                            store.add(&key(entry, None), glsl);
+                        });
                     }
                 }
             }

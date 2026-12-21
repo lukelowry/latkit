@@ -31,13 +31,14 @@ use std::sync::Arc;
 use super::View;
 use super::clock::Clock;
 use super::drawing::{Drawing, Holds};
-use super::marks::{Blocks, Holding, Shown};
+use super::marks::{Holding, Shown};
+use super::pending::Blocks;
 use super::variants::Stage;
 use super::words::Kept;
 use crate::data::{RowIds, Table};
 use crate::gpu::Inner;
-use crate::gpu::shaders::{self as wgsl, PAGE_ROWS};
 use crate::scene::mark::MarkKind;
+use crate::shader::{self as wgsl, PAGE_ROWS};
 
 /// A running transition: its start on the view's clock, its length in seconds, and the row blocks
 /// it eases. Rows of other blocks show their state, which nothing changed.
@@ -45,6 +46,27 @@ pub(crate) struct Transition {
     start: f64,
     seconds: f64,
     pub(crate) blocks: Blocks,
+}
+
+/// What the frame a transition starts in freezes. Every frame begins with none.
+pub(crate) struct Freeze {
+    /// Where the transition's remap words start, which a raster pass freezes it from, or `NONE`
+    /// in a frame that starts none.
+    pub(crate) remap: u32,
+    /// Whether rows froze at new places, so their comets follow them.
+    pub(crate) carry: bool,
+    /// The row blocks frozen: every block of a transition that finds none running, otherwise the
+    /// blocks the transition eases.
+    pub(crate) blocks: Blocks,
+    /// Whether the frozen rows are written to the settled words too, so those hold every row's
+    /// state and channels evaluate only what changed.
+    pub(crate) settles: bool,
+}
+
+impl Default for Freeze {
+    fn default() -> Freeze {
+        Freeze { remap: wgsl::NONE, carry: false, blocks: Blocks::default(), settles: false }
+    }
 }
 
 /// A transition waiting for the frame that freezes it.
@@ -331,11 +353,11 @@ impl View {
                 // and unless every row evaluates, written to the settled words as well. A running
                 // transition goes on easing its blocks, frozen again from where they are now.
                 let running = shown.transition.take();
-                shown.settles = running.is_none() && blocks != Blocks::All;
+                shown.freeze.settles = running.is_none() && blocks != Blocks::All;
                 if let Some(running) = &running {
                     blocks.merge(&running.blocks);
                 }
-                shown.frozen = if running.is_some() { blocks.clone() } else { Blocks::All };
+                shown.freeze.blocks = if running.is_some() { blocks.clone() } else { Blocks::All };
                 shown.transition = Some(Transition { start, seconds, blocks });
             }
         }
@@ -398,7 +420,7 @@ impl View {
             // If the row width changed, there is nothing to ease from: every row enters, fading in.
             let sources =
                 if before.width == width { begin.sources } else { Some(vec![wgsl::NONE; shown.held() as usize]) };
-            shown.carry = sources.is_some();
+            shown.freeze.carry = sources.is_some();
             begun.push(if sources.is_some() { Blocks::All } else { begin.blocks });
             let header = words.len();
             words.extend([0; 4]);
@@ -429,7 +451,7 @@ impl View {
                 }
                 at as u32
             };
-            shown.remap = header as u32;
+            shown.freeze.remap = header as u32;
         }
         let resources = self.resources.as_mut().expect("created before transitions");
         resources.write_remap(device, queue, &words);

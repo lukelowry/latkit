@@ -3,7 +3,7 @@ use std::f64::consts::{PI, TAU};
 use glam::{DMat4, DVec3, DVec4};
 
 use crate::geo::mercator::{self, MAX_LATITUDE, latitude};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Reach, Space};
 
 /// Where a view looks.

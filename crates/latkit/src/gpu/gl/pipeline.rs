@@ -40,7 +40,7 @@ pub(super) struct SourceKey {
 
 impl Shader {
     /// The GLSL of entry point `entry`, with its bindings named in its header (see
-    /// `src/gpu/glsl.rs`).
+    /// `src/shader/glsl.rs`).
     pub(super) fn glsl(entry: String, text: &str) -> Self {
         let slot =
             |words: &[&str]| -> Option<Slot> { Some((words.first()?.parse().ok()?, words.get(1)?.parse().ok()?)) };

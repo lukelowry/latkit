@@ -7,8 +7,8 @@
 use super::retired::Retired;
 use super::work::{Count, Queue};
 
-pub(crate) const WIDTH: u32 = super::shaders::WORD_WIDTH;
-pub(crate) const HEIGHT: u32 = super::shaders::WORD_HEIGHT;
+pub(crate) const WIDTH: u32 = crate::shader::WORD_WIDTH;
+pub(crate) const HEIGHT: u32 = crate::shader::WORD_HEIGHT;
 pub(crate) const ROW_WORDS: u32 = WIDTH * 4;
 pub(crate) const LAYER_WORDS: u32 = ROW_WORDS * HEIGHT;
 

@@ -24,9 +24,9 @@ use super::sync::Source;
 use super::words::Kept;
 use crate::data::{Field, PAGE_ROWS};
 use crate::expr::compile::Deps;
-use crate::gpu::shaders as wgsl;
 use crate::gpu::work::Queue;
 use crate::scene::mark::Primitive;
+use crate::shader as wgsl;
 use crate::{Name, Row, Rows};
 
 /// The row gap at which two changed words of a page are written separately. Closer ones share one

@@ -159,10 +159,17 @@ static FONTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 thread_local! {
     /// Whether a listener counts finished font loads.
     static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a finished font load wakes.
+    static FONTS_WAKE: RefCell<Option<std::task::Waker>> = const { RefCell::new(None) };
+}
+
+/// Sets what a finished font load wakes: every view, which then sets its text again.
+pub(crate) fn wake_on_fonts(waker: std::task::Waker) {
+    FONTS_WAKE.with(|wake| *wake.borrow_mut() = Some(waker));
 }
 
 /// How many times fonts finished loading. The first call starts counting, and each load after it
-/// requests a frame of every view, which sets its text again.
+/// wakes what [`wake_on_fonts`] set.
 pub(super) fn fonts() -> u64 {
     if !LISTENING.replace(true) {
         let fonts = js_sys::Reflect::get(&js_sys::global(), &"fonts".into())
@@ -171,7 +178,10 @@ pub(super) fn fonts() -> u64 {
         if let Some(fonts) = fonts {
             let loaded = Closure::<dyn FnMut()>::new(|| {
                 FONTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                crate::web::wake_all();
+                let wake = FONTS_WAKE.with(|wake| wake.borrow().clone());
+                if let Some(wake) = wake {
+                    wake.wake();
+                }
             });
             let _ = fonts.add_event_listener_with_callback("loadingdone", loaded.as_ref().unchecked_ref());
             loaded.forget();

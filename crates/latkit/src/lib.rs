@@ -41,6 +41,8 @@ mod room;
 mod scene;
 mod schema;
 #[cfg(feature = "gpu")]
+mod shader;
+#[cfg(feature = "gpu")]
 mod shot;
 mod stamp;
 #[cfg(feature = "gpu")]

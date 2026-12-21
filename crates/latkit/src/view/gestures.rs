@@ -38,9 +38,9 @@ use super::event::{Awaited, Cursor, End, Event, Fit, Hit, Phase, Trigger};
 use super::input::{Button, Device, Input, Key, Modifiers};
 use super::marks::Shown;
 use super::probe::{Answer, Probed, Step, near};
-use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
 use crate::scene::{Action, Control, Gestures as Inputs};
+use crate::shader as wgsl;
 use crate::{Camera, Pending, Row, Rows, Scene, Value};
 
 /// CSS pixels a press moves before it drags or pans.

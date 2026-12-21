@@ -5,8 +5,8 @@ use super::listing::Inputs;
 use super::pipelines::Variant;
 use super::raster::{Draw, Raster, Shared};
 use super::retired::Retired;
-use super::shaders::{self, WORD_HEIGHT, WORD_WIDTH, WordStep};
 use super::words::Words;
+use crate::shader::{self as shaders, WORD_HEIGHT, WORD_WIDTH, WordStep};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum StrokeRead {

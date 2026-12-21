@@ -50,8 +50,8 @@ use rustc_hash::{FxBuildHasher, FxHasher};
 
 use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Value, Values};
 use crate::expr::compile::Words;
-use crate::gpu::shaders::{MISSING, NONE, POINT_BITS};
 use crate::gpu::work::Queue;
+use crate::shader::{MISSING, NONE, POINT_BITS};
 
 /// A pending answer from an error scope, resolving to its error if any. It is `Send` natively, and
 /// stays on the page's single thread in browsers.

@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::sight::{Domain, Region, SPLIT_PX, Sight, meets};
 use crate::data::{UNWIRED, Version};
-use crate::gpu::shaders::PAGE_ROWS;
+use crate::shader::PAGE_ROWS;
 use crate::tiles::TileKey;
 
 /// Log2 of the cells across a tile's grid. A tile holds at most `4^GRID_BITS` rows of its level,

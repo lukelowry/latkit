@@ -14,10 +14,10 @@ use std::num::NonZeroU64;
 
 use crate::gpu::grown::{self, Grown};
 use crate::gpu::retired::Retired;
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::gpu::words::Words;
 use crate::gpu::work::Queue;
 use crate::gpu::{Inner, Shared};
+use crate::shader::{self as wgsl, Shader};
 
 /// One uniform per mark, shared by every pass at the supported dynamic-offset alignment.
 pub(crate) const MARK_STRIDE: u64 = 768;

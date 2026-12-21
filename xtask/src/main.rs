@@ -27,6 +27,9 @@
 //! - `wasm [--dev]`: builds `latkit-js` and the on-demand worker module `latkit-jobs`,
 //!   binds them with the `wasm-bindgen` CLI version in `Cargo.lock`, and compiles
 //!   the npm wrapper. `--dev` builds faster, without link-time optimization.
+//! - `generate`: writes every checked-in file made from another: the CLI's command tree, the npm
+//!   schema, colormap catalog and default themes, the npm types, and the reference pages. Run it
+//!   after editing API comments, schemas, or CLI help.
 //! - `bindgen-version`: prints the `wasm-bindgen` version in `Cargo.lock`. CI installs that version
 //!   of the CLI.
 //! - `version`: sets the crates' version to the npm package's, as changesets set it.
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
             run("node", &args)
         }),
         "wasm" => build_wasm(dev, "npm", ShaderGate::Skip).map(drop),
+        "generate" => generate(),
         "bindgen-version" => bindgen_version().map(|version| println!("{version}")),
         "version" => version(),
         "package" => in_scratch(package),
@@ -71,7 +75,7 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|bindgen-version|version|package|package-test|package-browser|release|examples [--open]>"
+                "usage: cargo xtask <check|ci <job>|browser|bench [flags]|wasm [--dev]|generate|bindgen-version|version|package|package-test|package-browser|release|examples [--open]>"
             );
             return ExitCode::FAILURE;
         }
@@ -179,6 +183,19 @@ fn npm_checks(gate: ShaderGate) -> Result<String> {
     pnpm(&["typecheck"])?;
     pnpm(&["test"])?;
     Ok(shaders)
+}
+
+/// Writes each checked-in file made from another, in the order they depend on each other. The
+/// tests that hold these files to their sources write them when `LATKIT_BLESS` is set. The
+/// reference pages read the declarations the npm build writes, so it runs before them.
+fn generate() -> Result {
+    let bless = [("LATKIT_BLESS", "1")];
+    let cli = ["test", "--locked", "-p", "latkit-cli", "--bin", "latkit", "cli_reference_matches_help"];
+    run_with(env!("CARGO"), &cli, &bless)?;
+    run_with(env!("CARGO"), &["test", "--locked", "-p", "latkit", "--test", "contracts", "schema::"], &bless)?;
+    run("node", &["npm/build.mjs", "schema"])?;
+    build_wasm(true, "npm", ShaderGate::Skip)?;
+    run("node", &["npm/docs.mjs"])
 }
 
 /// Builds the wasm package, then runs the browser gate over the shaders the build linked.

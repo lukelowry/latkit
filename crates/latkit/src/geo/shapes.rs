@@ -50,7 +50,7 @@ pub(crate) fn triangles(polygons: &[Vec<Vec<Point>>], earth: bool) -> Vec<Point>
     for polygon in polygons {
         let rings: Vec<Vec<Point>> = if earth { unwrapped(polygon) } else { polygon.clone() };
         let Some(outer) = rings.first().filter(|r| r.len() >= 3) else { continue };
-        let area = ring_area(outer).abs();
+        let area = super::ring_area(outer).abs();
         let mut points: Vec<Point> = Vec::with_capacity(rings.iter().map(Vec::len).sum());
         let mut holes = Vec::with_capacity(rings.len().saturating_sub(1));
         for (k, ring) in rings.iter().enumerate() {
@@ -252,18 +252,6 @@ fn crossing(p: Point, q: Point, axis: usize, at: f64) -> Point {
     out
 }
 
-/// Twice the signed area of a ring.
-fn ring_area(ring: &[Point]) -> f64 {
-    let Some(&last) = ring.last() else { return 0.0 };
-    let mut sum = 0.0;
-    let mut j = last;
-    for &p in ring {
-        sum += (j[0] - p[0]) * (p[1] + j[1]);
-        j = p;
-    }
-    sum
-}
-
 /// A polygon's label anchor: the interior point farthest from its edges, found to within 1/50 of
 /// its longer side by polylabel's method.
 fn label_point(rings: &[Vec<Point>]) -> Point {
@@ -360,7 +348,7 @@ fn signed_distance(p: Point, rings: &[Vec<Point>]) -> f64 {
         let Some(&last) = ring.last() else { continue };
         let mut a = last;
         for &b in ring {
-            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            if super::crosses(a, b, p) {
                 inside = !inside;
             }
             nearest = nearest.min(segment_distance_squared(p, a, b));
