@@ -11,7 +11,7 @@
 // everything, comets included, with quads enlarged for their glow.
 
 import package::lib::types::{
-    NONE, PATH_TRACE, ALONG_UNITS, FLOW_UNITS, DRAW_OPAQUE, DRAW_COMETS, MARK_EDGES, THEME_EDGE_HALO, THEME_LINE_HALO,
+    NONE, PATH_TRACE, ALONG_UNITS, FLOW_UNITS, DRAW_OPAQUE, DRAW_COVERAGE, DRAW_COMETS, MARK_EDGES, THEME_EDGE_HALO, THEME_LINE_HALO,
     STROKE_MARKERS,
 };
 import package::lib::path::PATH;
@@ -131,7 +131,9 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     }
     let s = stroke_at(slot.x);
     let flows = PAINTED & (s.flow != 0.0) & (comet_color().a > 0.0);
-    if !s.shown | (comets_draw & !flows) {
+    // A subpixel line has no fully covered fragments. It still draws its center and fringe.
+    let thin = (mark.draw == DRAW_OPAQUE) & (s.width < fringe());
+    if !s.shown | (comets_draw & !flows) | thin {
         out.clip = culled();
         return out;
     }
@@ -267,14 +269,11 @@ fn segment_of(v: Varyings) -> Stroke {
     return Stroke(v.ends.xy, v.ends.zw, v.style.yz, v.comet.xy, v.style.x, v.color, v.style.w, v.comet.z, dash, v.split, shares, v.blend.zw);
 }
 
-// Where depth varies, a mark draws twice with this one program: first the pixels an opaque row's
-// line covers fully, outside dash gaps, keeping their depth, through the copy of its uniform for
-// `DRAW_OPAQUE`, then every pixel. Antialiased edges, lines too thin to cover a pixel, and
-// translucent rows (dimmed by a selection, fading, or of a translucent color) draw in the second
-// pass, over the opaque pixels. Comets draw after the rows, through the copy for `DRAW_COMETS`: on
-// their own lines' depth, and wherever nothing nearer was drawn. The lit draw paints rows and
-// comets at once.
-fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
+// The two depth-writing passes use the same program and quad as the rows. Test coverage
+// before adding the halo or glow, so neither owns depth.
+@if(!top && !cover && !second)
+@fragment
+fn fragment(v: Varyings) -> @location(0) vec4f {
     var s = segment_of(v);
     let p = pixel(v);
     // Past a shared end, the segment beyond draws the line (see `owns`).
@@ -311,7 +310,10 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
         let straight = vec4f(color.rgb / max(color.a, 1e-6), color.a);
         return output(glow(MarkerColor(straight, d.x), v.bits.y));
     }
-    if opaque & ((s.color.a < OPAQUE) | (covered(d, s) < 1.0)) {
+    if (mark.draw == DRAW_OPAQUE) & (color.a < OPAQUE) {
+        discard;
+    }
+    if (mark.draw == DRAW_COVERAGE) & ((s.color.a < OPAQUE) | (color.a <= 0.5) | (color.a >= OPAQUE)) {
         discard;
     }
     var base = color;
@@ -322,12 +324,6 @@ fn fragment_color(v: Varyings, opaque: bool) -> vec4f {
         base = exterior_glow(base, d.x, s.color, bitcast<f32>(v.bits.y));
     }
     return output(painted(base));
-}
-
-@if(!top && !cover && !second)
-@fragment
-fn fragment(v: Varyings) -> @location(0) vec4f {
-    return fragment_color(v, !GLOW & !LIT_DRAW & (mark.draw == DRAW_OPAQUE));
 }
 
 // The `top`, `cover`, and `second` variants draw a slate of rows (see `draw/rows.wesl`): which

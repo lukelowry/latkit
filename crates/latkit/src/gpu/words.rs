@@ -215,7 +215,7 @@ impl Words {
                 part.size(),
             );
         }
-        self.retired.retire(upload);
+        self.retired.rest(upload);
     }
 
     /// Relocates aligned words through retained scratch. Both copies are recorded together,

@@ -420,9 +420,10 @@ impl View {
             self.attach_ends();
         }
         let domains = self.place_domains();
-        let (marks, markers) = (self.marks.len() as u64, self.stroke_markers() as u64);
+        let marks = self.marks.len();
+        let uniforms = self.uniform_blocks() * (marks + 1) + self.stroke_markers();
         let resources = self.resources.as_mut().expect("created");
-        resources.fit(device, marks, markers, domains);
+        resources.fit(device, marks as u64, uniforms as u64, domains);
         self.pack(encoder, inner);
         self.lay_out_labels(inner);
         fresh
@@ -676,8 +677,7 @@ impl View {
         self.share_domains();
     }
 
-    /// Every mark's uniform at its dynamic offset, then each one's copy for its opaque draw, then,
-    /// where any mark has comets, for its comets' draw (see [`passes::offset`](super::passes::offset)).
+    /// Each draw binds its own copy of the mark uniforms, in draw code order.
     /// The comets draw of a mark whose segments have records numbers its instances by its comet
     /// slots, so its copy's `list` is theirs, or `NONE` while it has none. After those come the
     /// copies for the markers along each mark's strokes, in mark order (see
@@ -703,14 +703,20 @@ impl View {
             for (k, marking) in markings.iter().enumerate() {
                 write(firsts[i] + k, &uniforms::stroke_marker(uniform, marking, &self.scene, &projected));
             }
-            uniform.draw = wgsl::DRAW_OPAQUE;
-            write(count + i, &uniform);
-            if blocks == 3 {
+            if blocks > wgsl::DRAW_OPAQUE as usize {
+                uniform.draw = wgsl::DRAW_OPAQUE;
+                write(wgsl::DRAW_OPAQUE as usize * count + i, &uniform);
+                if shown.mark.draws_coverage() {
+                    uniform.draw = wgsl::DRAW_COVERAGE;
+                    write(wgsl::DRAW_COVERAGE as usize * count + i, &uniform);
+                }
+            }
+            if shown.mark.flows() {
                 uniform.draw = wgsl::DRAW_COMETS;
                 if MarkVariants::shown(shown, &self.scene).screen().is_some() {
                     uniform.list = shown.comets.list.map_or(wgsl::NONE, |list| list.header);
                 }
-                write(2 * count + i, &uniform);
+                write(wgsl::DRAW_COMETS as usize * count + i, &uniform);
             }
         }
         self.slate_uniforms(&mut marks);
@@ -722,10 +728,16 @@ impl View {
         self.marks.iter().map(|shown| shown.mark.stroke_markers().len()).sum()
     }
 
-    /// How many uniforms each mark's own draws bind: its rows', its opaque draw's, and where any
-    /// mark has comets, its comets'.
+    /// Reserve through the last draw this frame can use. Flat, still scenes only need rows.
     pub(super) fn uniform_blocks(&self) -> usize {
-        if self.marks.iter().any(|shown| shown.mark.flows()) { 3 } else { 2 }
+        let last = if self.layered() {
+            wgsl::DRAW_COVERAGE
+        } else if self.marks.iter().any(|shown| shown.mark.flows()) {
+            wgsl::DRAW_COMETS
+        } else {
+            wgsl::DRAW_ROWS
+        };
+        last as usize + 1
     }
 
     /// For each mark, the index of the uniform its first stroke marker's draw binds. A mark's
@@ -1027,6 +1039,9 @@ impl View {
             });
             self.fitting.plot_due |= !alike || affects_fit;
         }
+        // A new vector tile supplies complete triangles and paint together. Its rows replace
+        // the previous cover, not an edit that should animate from the old row state.
+        let easing = easing && !(shown.kind() == MarkKind::Areas && self.derived.tiles.vector(&key.0));
         let moved = before.as_ref().and_then(|old| moved(old, &holding));
         // A path morphs from its previous shape only while every row keeps its place. Rows that
         // moved, as they do between orders, fade instead.

@@ -44,12 +44,14 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Draw passes share a shader's program and differ in their fixed depth state. An opaque draw binds
 /// the copy of its mark's uniform that sets `opaque`, and a comets draw the copy that sets `comets`.
-/// A depth draw writes the backdrop's depth alone, under a still that holds its color.
+/// A depth draw writes only the globe's depth.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Draw {
     Rows,
     Lit,
     Opaque,
+    /// Partially covered solid samples. Shares the opaque pipeline, with its own uniform.
+    Coverage,
     Comets,
     Depth,
     /// The first pass of a slate of rows (see `draw/strokes.wesl`): each pixel's top row, its
@@ -327,7 +329,7 @@ impl Variant {
     pub(crate) fn mode(mut self, draw: Draw) -> Self {
         let rows = matches!(self.shader, Shader::StrokesTop | Shader::StrokesCover | Shader::StrokesSecond);
         if layered(self.shader) || rows || (self.shader == Shader::Backdrop && draw == Draw::Depth) {
-            self.draw = draw;
+            self.draw = if draw == Draw::Coverage { Draw::Opaque } else { draw };
         }
         self
     }
@@ -567,31 +569,20 @@ fn layered(shader: Shader) -> bool {
     matches!(shader, Shader::Points | Shader::Strokes)
 }
 
-/// Whether `shader` draws the opaque pixels of points or strokes, which where depth varies draw
-/// before any pixel blends.
-fn opaque(shader: Shader, draw: Draw) -> bool {
-    layered(shader) && draw == Draw::Opaque
-}
-
-/// A render shader's depth state, with reversed depth. The backdrop writes the globe's depth,
-/// and the opaque draws write that of the opaque pixels of points and strokes. The rows of
-/// points, strokes, and areas draw only in front of what is drawn, so where depth varies they skip
-/// the pixels the opaque draws drew, their own included. Lit rows and comets draw where nothing
-/// nearer was drawn, so comets show on their own lines, and the still, the overlay, and glyphs
-/// ignore depth.
+/// With reversed depth, solid samples blend over the opaque color and write their depth.
+/// The final rows pass only fills in nearer fringes and translucent material.
 fn depth(shader: Shader, draw: Draw) -> wgpu::DepthStencilState {
     let compare = match shader {
         Shader::Backdrop | Shader::Still | Shader::Slate | Shader::Wipe | Shader::Overlay | Shader::Glyphs => {
             wgpu::CompareFunction::Always
         }
-        shader if layered(shader) && draw != Draw::Rows => wgpu::CompareFunction::GreaterEqual,
-        shader if layered(shader) => wgpu::CompareFunction::Greater,
+        shader if layered(shader) && draw == Draw::Rows => wgpu::CompareFunction::Greater,
         Shader::Areas => wgpu::CompareFunction::Greater,
         _ => wgpu::CompareFunction::GreaterEqual,
     };
     wgpu::DepthStencilState {
         format: DEPTH,
-        depth_write_enabled: Some(matches!(shader, Shader::Backdrop) || opaque(shader, draw)),
+        depth_write_enabled: Some(matches!(shader, Shader::Backdrop) || (layered(shader) && draw == Draw::Opaque)),
         depth_compare: Some(compare),
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),

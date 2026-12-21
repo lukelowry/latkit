@@ -10,7 +10,7 @@
 //! sooner would invalidate commands still being recorded. Natively, a retired buffer or texture is
 //! dropped at once, and wgpu frees it once no command that uses it remains.
 //!
-//! A small buffer of pass parameters that no pass reads any more rests here instead. In a page it
+//! A small upload or parameter buffer that no pass reads any more rests here instead. In a page it
 //! is handed out again from the same point on, to be rewritten, so parameters that change every
 //! frame create and destroy nothing.
 
@@ -76,13 +76,15 @@ pub(crate) struct Retired {
 #[derive(Default)]
 struct Waiting {
     gone: Vec<Gone>,
-    /// Parameter buffers rested since the last [`Retired::destroy`].
+    /// Upload and parameter buffers rested since the last [`Retired::destroy`].
     resting: Vec<wgpu::Buffer>,
-    /// Parameter buffers free to rewrite.
+    /// Upload and parameter buffers free to rewrite.
     free: Vec<wgpu::Buffer>,
 }
 
-/// The most parameter buffers kept free to rewrite. Those past it are destroyed.
+/// At most 64 KiB free to rewrite, shared by pass parameters and small ordered uploads.
+#[cfg(target_arch = "wasm32")]
+const MAX_REUSE_BYTES: u64 = 512;
 #[cfg(target_arch = "wasm32")]
 const FREE: usize = 128;
 
@@ -169,29 +171,34 @@ impl Retired {
         self.destroyed(gone.bytes());
     }
 
-    /// Rests `buffer`, a buffer of pass parameters no later pass reads. In a page,
+    /// Rests `buffer`, a small upload or parameter buffer no later pass reads. In a page,
     /// [`rested`](Retired::rested) hands it out again once no command still being recorded can
     /// read it. Natively it is retired.
     pub(crate) fn rest(&self, buffer: wgpu::Buffer) {
         #[cfg(target_arch = "wasm32")]
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).resting.push(buffer);
-        #[cfg(not(target_arch = "wasm32"))]
+        if buffer.size() <= MAX_REUSE_BYTES {
+            self.waiting.lock().unwrap_or_else(PoisonError::into_inner).resting.push(buffer);
+            return;
+        }
         self.retire(buffer);
     }
 
     /// A rested buffer of `bytes` bytes that no command can still read, to rewrite. `None` when
     /// there is none, and natively.
     #[cfg_attr(not(target_arch = "wasm32"), expect(clippy::unused_self, reason = "a page keeps them"))]
-    pub(crate) fn rested(&self, bytes: u64) -> Option<wgpu::Buffer> {
+    pub(crate) fn rested(&self, bytes: u64, usage: wgpu::BufferUsages) -> Option<wgpu::Buffer> {
         #[cfg(target_arch = "wasm32")]
         {
+            if bytes > MAX_REUSE_BYTES {
+                return None;
+            }
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-            let at = waiting.free.iter().position(|buffer| buffer.size() == bytes)?;
+            let at = waiting.free.iter().position(|buffer| buffer.size() == bytes && buffer.usage() == usage)?;
             Some(waiting.free.swap_remove(at))
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = bytes;
+            let _ = (bytes, usage);
             None
         }
     }

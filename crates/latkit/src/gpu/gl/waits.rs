@@ -9,16 +9,12 @@
 //! joins that fence. WebKit reports a fence made after a canvas copy, with no work since, as
 //! unsignaled for 256 polls after the GPU finished it.
 //!
-//! A poll that finds every fence settled, with no work given the GPU since the newest, finds it
-//! caught up: the browser's GPU process then answers a synchronous query at once, rather than
-//! holding the page while it runs the commands issued before it. What must ask one waits for such
-//! a poll ([`Waits::caught_up`]). A GPU busy with frame after frame may never catch up, so each
-//! such wait gives up waiting after a time of its own, and asks once a fence made after it settles
-//! while no program links: the query then waits behind at most the work issued since that fence.
+//! WebGL error reads are synchronous. Check once all links and fences have settled and no work
+//! has followed the last fence. A page awaiting an allocation result lets that fence catch up.
 
 use crate::time::Backoff;
 
-use super::device::State;
+use super::device::{Device, State};
 use super::pipeline::Program;
 use std::{
     cell::{Cell, RefCell},
@@ -36,17 +32,6 @@ const COMPLETION_STATUS: u32 = 0x91B1;
 
 /// A wait. It gets whether its fence signaled, rather than failed.
 type Then = Box<dyn FnOnce(&Rc<State>, bool)>;
-
-/// What runs once the GPU catches up.
-type Ready = Box<dyn FnOnce(&Rc<State>)>;
-
-/// What waits for the GPU to catch up, and when it stops waiting: past `late`, once a fence made
-/// after `made` fences settles.
-struct CaughtUp {
-    then: Ready,
-    late: web_time::Instant,
-    made: u64,
-}
 
 struct Fenced {
     /// `None` when no fence was needed, or none could be made.
@@ -77,7 +62,7 @@ pub(super) struct Waits {
     linking: RefCell<Vec<Weak<Program>>>,
     /// New links share one flush at the next poll, including on a worker without animation frames.
     flush_links: Cell<bool>,
-    caught_up: RefCell<Vec<CaughtUp>>,
+    check_errors: Cell<bool>,
     polling: Cell<bool>,
     /// The poller while it rests between program polls. A new fence wakes it.
     resting: RefCell<Option<Waker>>,
@@ -109,39 +94,22 @@ impl Waits {
         Self::poll(state);
     }
 
-    /// Runs `then` at the first poll that finds the GPU caught up: every fence settled, and no work
-    /// given it since the newest. Work given since, such as the next frame, is fenced in turn. After
-    /// `patience`, `then` runs once every fence settles, if one was made since this call, while no
-    /// program links.
-    pub(super) fn caught_up(state: &Rc<State>, patience: Duration, then: impl FnOnce(&Rc<State>) + 'static) {
-        let waiting =
-            CaughtUp { then: Box::new(then), late: web_time::Instant::now() + patience, made: state.waits.made() };
-        state.waits.caught_up.borrow_mut().push(waiting);
-        Self::poll(state);
+    /// Coalesce allocations and error scopes into one read after the GPU catches up.
+    pub(super) fn check_errors(state: &Rc<State>) {
+        if !state.waits.check_errors.replace(true) {
+            Self::poll(state);
+        }
     }
 
-    /// Runs what waited for the GPU to catch up, if it has, else what has run out of patience. Then,
-    /// if anything still waits, fences the work given the GPU since the newest fence.
     fn catch_up(state: &Rc<State>) {
-        if !state.waits.fenced.borrow().is_empty() || state.waits.caught_up.borrow().is_empty() {
+        let waits = &state.waits;
+        if !waits.check_errors.get() || !waits.fenced.borrow().is_empty() || !waits.linking.borrow().is_empty() {
             return;
         }
-        let caught_up = matches!(*state.waits.since.borrow(), Since::Nothing);
-        // While programs link, the GPU process builds them, and a query would wait for that too.
-        let linking = !state.waits.linking.borrow().is_empty();
-        let (now, made) = (web_time::Instant::now(), state.waits.made());
-        let due: Vec<CaughtUp> = {
-            let mut waiting = state.waits.caught_up.borrow_mut();
-            let (due, rest) = std::mem::take(&mut *waiting)
-                .into_iter()
-                .partition(|w| caught_up || (!linking && now >= w.late && made > w.made));
-            *waiting = rest;
-            due
-        };
-        for waiting in due {
-            (waiting.then)(state);
-        }
-        if !caught_up && !state.waits.caught_up.borrow().is_empty() {
+        if matches!(*waits.since.borrow(), Since::Nothing) {
+            waits.check_errors.set(false);
+            Device(state.clone()).read_errors();
+        } else {
             Self::fence(state, |_, _| {});
         }
     }
@@ -163,6 +131,11 @@ impl Waits {
         if let Since::Presented(stale) = state.waits.since.replace(fence.map_or(Since::Work, Since::Presented)) {
             state.gl.delete_sync(Some(&stale));
         }
+    }
+
+    /// A pending scope needs an idle poll. Allow frames to continue while shaders link.
+    pub(super) fn waiting_for_errors(&self) -> bool {
+        self.check_errors.get() && self.linking.borrow().is_empty()
     }
 
     /// Whether the GPU has not yet finished the frame presented last. A read of results waits
@@ -222,14 +195,12 @@ impl Waits {
                 if state.waits.settle_fences(&state) {
                     backoff.found();
                 }
-                Self::catch_up(&state);
                 if linked.is_none_or(|at| at.elapsed() >= LINKING) {
                     linked = Some(web_time::Instant::now());
                     state.waits.settle_links(&state);
                 }
-                // Finished links and what waited for the GPU add fences, so both are read after
-                // both settle. What waits for the GPU and was added meanwhile runs at the next poll.
-                let fenced = !state.waits.fenced.borrow().is_empty() || !state.waits.caught_up.borrow().is_empty();
+                Self::catch_up(&state);
+                let fenced = !state.waits.fenced.borrow().is_empty() || state.waits.waiting_for_errors();
                 let linking = !state.waits.linking.borrow().is_empty();
                 if !fenced && !linking {
                     state.waits.polling.set(false);

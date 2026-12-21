@@ -164,10 +164,20 @@ impl Queue {
         self.raw.write_buffer(buffer, offset, bytes);
     }
 
-    /// A counted upload for copies recorded in command order. Its caller retires it after recording.
-    pub(crate) fn stage(&self, device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
+    /// A counted upload. Reuse only storage released after submission, with the same binding usage.
+    fn upload(&self, device: &wgpu::Device, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        if let Some(buffer) = self.retired.rested(bytes.len() as u64, usage) {
+            self.write_buffer(&buffer, 0, bytes);
+            return buffer;
+        }
         self.counters.add(Count::Written, bytes.len() as u64);
-        self.retired.buffer_of(device, "latkit ordered upload", bytes, wgpu::BufferUsages::COPY_SRC)
+        self.retired.buffer_of(device, label, bytes, usage)
+    }
+
+    /// A copy recorded in command order. Its caller rests the buffer after recording.
+    pub(crate) fn stage(&self, device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
+        self.upload(device, "latkit ordered upload", bytes, wgpu::BufferUsages::COPY_SRC)
     }
 
     /// Immutable pass parameters. Equal values share a buffer, so recurring raster operations
@@ -181,18 +191,11 @@ impl Queue {
                 return buffer;
             }
         }
-        if retained && let Some(buffer) = self.retired.rested(bytes.len() as u64) {
-            self.write_buffer(&buffer, 0, bytes);
-            uniforms.current.insert(bytes.to_vec(), buffer.clone());
-            return buffer;
-        }
-        self.counters.add(Count::Written, bytes.len() as u64);
-        let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        let buffer = self.retired.buffer_of(device, "latkit raster parameters", bytes, usage);
+        let buffer = self.upload(device, "latkit raster parameters", bytes, wgpu::BufferUsages::UNIFORM);
         if retained {
             uniforms.current.insert(bytes.to_vec(), buffer.clone());
         } else {
-            self.retired.retire(buffer.clone());
+            self.retired.rest(buffer.clone());
         }
         buffer
     }

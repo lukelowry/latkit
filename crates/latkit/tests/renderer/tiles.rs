@@ -363,7 +363,9 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     view.set_camera(Camera::Map { center: [10.0, 10.0], zoom: 6.0, pitch: 0.0, bearing: 0.0 });
     let mut loading = false;
     for _ in 0..SETTLE {
-        step(&gpu, &mut view);
+        let pixels = step(&gpu, &mut view).pixels();
+        let water = at(&pixels, C + 8, C + 8);
+        assert!(water[0] > 240, "a replacement tile should never expose the ground: {water:?}");
         let now = view.stats().tiles_loading > 0;
         if loading && !now {
             break;
@@ -392,6 +394,39 @@ fn tiles_the_camera_needs_draw_as_a_dataset() {
     frame(&gpu, &mut view);
     assert!(view.stats().tiles > 0 && fetches() > asked, "fetched again after the budget dropped them");
     assert_eq!(errors(&mut view), Vec::new());
+}
+
+#[test]
+fn replacing_polygon_tiles_keeps_the_network_segment_count() {
+    let gpu = gpu();
+    gpu.set_host(Serving(Arc::new(Served::default())));
+    let tiles = Tiles::new("base", "tiles/{z}/{x}/{y}.pbf");
+    let scene = Scene::new(Earth::default().grid(latkit::Grid::Off))
+        .table(
+            Table::new("Bus", Ids::count(2))
+                .field("x", vec![-1., 1.])
+                .field("y", vec![0., 0.])
+                .field("z", vec![0.1, 0.3]),
+        )
+        .table(Table::new("Line", Ids::count(1)).reference("from", "Bus", [0_u64]).reference("to", "Bus", [1_u64]))
+        .draw(Areas::of("base", "water"))
+        .draw(latkit::Edges::local("Line").ends("from", "to"))
+        .draw(Vertices::local("Bus").position(field("x"), field("y")).elevation(field("z")));
+    let mut view = View::new(&gpu, scene);
+    view.set_sources([&tiles]).unwrap();
+    let camera = |zoom| Camera::Map { center: [0.0, 0.0], zoom, pitch: 45.0, bearing: 0.0 };
+    // Warm both levels and the single lists buffer before measuring.
+    for zoom in [0., 6., 0.] {
+        view.set_camera(camera(zoom));
+        frame(&gpu, &mut view);
+    }
+    let coarse = view.stats().tiles;
+    let before = gpu.work();
+    view.set_camera(camera(6.));
+    frame(&gpu, &mut view);
+    assert!(coarse > 0 && view.stats().tiles > coarse, "replaced the map with more polygon rows");
+    assert_eq!(errors(&mut view), Vec::new());
+    assert_eq!((gpu.work() - before).readbacks, 0, "map tiles should not invalidate geodesic counts");
 }
 
 #[test]

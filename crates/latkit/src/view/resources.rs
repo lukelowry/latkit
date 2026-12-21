@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
+use super::variants::Samples;
 use crate::gpu::grown::{self, Grown};
 use crate::gpu::retired::Retired;
 use crate::gpu::words::Words;
@@ -42,6 +43,7 @@ const STILL_UNUSED: u32 = 120;
 /// row since one did (`unused`).
 struct Targets {
     color: Option<(wgpu::Texture, wgpu::TextureView)>,
+    ground_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
     depth: (wgpu::Texture, wgpu::TextureView),
     still: Option<(wgpu::Texture, wgpu::TextureView)>,
     unused: u32,
@@ -52,7 +54,7 @@ struct Targets {
 
 impl Targets {
     fn retire(self, retired: &Retired) {
-        for (texture, _) in [self.color, self.still].into_iter().flatten() {
+        for (texture, _) in [self.color, self.ground_depth, self.still].into_iter().flatten() {
             retired.retire(texture);
         }
         retired.retire(self.depth.0);
@@ -168,16 +170,15 @@ impl Resources {
         self.remap.write_padded(queue, 0, words);
     }
 
-    /// Makes room for every mark's uniforms (three each, and one for each of the `markers` along
-    /// their strokes: see `View::mark_uniforms`), domains, and extents.
-    pub(crate) fn fit(&mut self, device: &wgpu::Device, marks: u64, markers: u64, domains: u64) {
+    /// Makes room for the frame's mark uniforms, domains, and extents.
+    pub(crate) fn fit(&mut self, device: &wgpu::Device, marks: u64, uniforms: u64, domains: u64) {
         let count = marks + 1;
         let mut replaced = self.domains.ensure(device, (domains * 2).max(4));
         replaced |= self.extents.ensure(device, u64::from(wgsl::EXTENT_WORDS) * count);
         if replaced {
             self.generation += 1;
         }
-        self.fit_marks(device, 3 * count + markers);
+        self.fit_marks(device, uniforms);
     }
 
     /// Makes room for `count` mark uniforms: the marks' own, and after them the slates'.
@@ -516,18 +517,20 @@ impl Resources {
         })
     }
 
-    /// The color and depth textures for a frame of `size` and `format` at `samples` per pixel.
-    /// Color is `None` without multisampling, when marks draw straight into the target.
-    pub(crate) fn targets(
+    /// The frame's multisample color, optional separate ground depth, and main depth.
+    pub(super) fn targets(
         &mut self,
         device: &wgpu::Device,
         size: [u32; 2],
         format: wgpu::TextureFormat,
-        samples: u32,
-    ) -> (Option<wgpu::TextureView>, wgpu::TextureView) {
-        if self.targets.as_ref().is_none_or(|t| t.size != size || t.format != format || t.samples != samples) {
+        plan: Samples,
+    ) -> (Option<wgpu::TextureView>, Option<wgpu::TextureView>, wgpu::TextureView) {
+        let Samples { ground: samples, marks: main, areas } = plan;
+        if self.targets.as_ref().is_none_or(|t| {
+            t.size != size || t.format != format || t.samples != samples || t.depth.0.sample_count() != main
+        }) {
             let retired = self.retired.clone();
-            let texture = |label, format, usage| {
+            let texture = |label, format, sample_count, usage| {
                 let texture = retired.texture(
                     device,
                     &wgpu::TextureDescriptor {
@@ -538,7 +541,7 @@ impl Resources {
                             depth_or_array_layers: 1,
                         },
                         mip_level_count: 1,
-                        sample_count: samples,
+                        sample_count,
                         dimension: wgpu::TextureDimension::D2,
                         format,
                         usage,
@@ -548,21 +551,24 @@ impl Resources {
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 (texture, view)
             };
-            let color =
-                (samples > 1).then(|| texture("latkit samples", format, wgpu::TextureUsages::RENDER_ATTACHMENT));
+            let color = (samples > 1)
+                .then(|| texture("latkit samples", format, samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
+            let ground_depth = (areas > 0)
+                .then(|| texture("latkit ground depth", DEPTH, samples, wgpu::TextureUsages::RENDER_ATTACHMENT));
             let depth = texture(
                 "latkit depth",
                 DEPTH,
+                main,
                 wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | if samples == 1 { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+                    | if main == 1 { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
             );
             // A canvas being resized changes size every frame, so the old textures go at once.
-            let targets = Targets { color, depth, still: None, unused: 0, size, format, samples };
+            let targets = Targets { color, ground_depth, depth, still: None, unused: 0, size, format, samples };
             if let Some(old) = self.targets.replace(targets) {
                 old.retire(&self.retired);
             }
             // Depth drawn at one sample is read where it was drawn, so the replayed copy goes.
-            if samples == 1
+            if main == 1
                 && let Some(replayed) = self.pick_targets.take()
             {
                 replayed.retire(&self.retired);
@@ -570,7 +576,11 @@ impl Resources {
             self.generation += 1;
         }
         let targets = self.targets.as_ref().expect("created");
-        (targets.color.as_ref().map(|(_, view)| view.clone()), targets.depth.1.clone())
+        (
+            targets.color.as_ref().map(|(_, view)| view.clone()),
+            targets.ground_depth.as_ref().map(|(_, view)| view.clone()),
+            targets.depth.1.clone(),
+        )
     }
 
     /// WebGL2 cannot sample a multisampled depth attachment. On frames that need a probe,
@@ -607,7 +617,8 @@ impl Resources {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
             let color = Some(make("latkit pick target", format, wgpu::TextureUsages::RENDER_ATTACHMENT));
-            let replayed = Targets { color, depth, still: None, unused: 0, size, format, samples: 1 };
+            let replayed =
+                Targets { color, ground_depth: None, depth, still: None, unused: 0, size, format, samples: 1 };
             if let Some(old) = self.pick_targets.replace(replayed) {
                 old.retire(&self.retired);
             }
@@ -624,9 +635,9 @@ impl Resources {
         }
     }
 
-    /// Samples per pixel of the frame's targets.
+    /// Samples per pixel of the main depth buffer, which determines whether probes need a replay.
     pub(crate) fn samples(&self) -> u32 {
-        self.targets.as_ref().map_or(1, |t| t.samples)
+        self.targets.as_ref().map_or(1, |t| t.depth.0.sample_count())
     }
 
     /// The still, at the size and format of the frame's targets, when `kept`, and whether it was

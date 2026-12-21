@@ -573,7 +573,7 @@ export interface EarthTheme {
 export interface EdgeTheme {
   /**
    * The edge color. `null` blends the colors of each edge's two vertices, also for rows whose own
-   * color is missing. With `null`, edges without `ends` (nets and poles) use the text color.
+   * color is missing. With `null`, nets use the text color.
    */
   color?: Color | null;
   /** The edge width, in CSS pixels. */
@@ -592,7 +592,7 @@ export interface EdgeTheme {
 
 /**
  * Rows drawn as strokes between two vertices named by reference fields: branches, links, wires. A
- * row can instead stand as a pole on its own vertex, or join many vertices as a net.
+ * row can instead join many vertices as a net.
  */
 export interface Edges extends MarkOptions, StrokeOptions {
   /** A scene-local table name or an external `[dataset, table]` pair. */
@@ -607,11 +607,6 @@ export interface Edges extends MarkOptions, StrokeOptions {
   route?: Route | null;
   /** Where each row's ends lie on their vertices. Defaults to `center`. */
   meet?: Meet;
-  /**
-   * Draws each row as a pole from its own vertex down to the ground, on a plane or the earth. Poles
-   * take no `ends`, `bends`, or `joins`. Defaults to `false`.
-   */
-  poles?: boolean;
   /**
    * Draws each row as a net on a plane or the earth. The net joins the vertex rows of `table` whose
    * `reference` field names it, as a star from their center to each member.

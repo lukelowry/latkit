@@ -555,10 +555,7 @@ impl Shown {
             }
         }
         // Rows whose endpoint references changed resolve their endpoints again.
-        let ends = program
-            .ends
-            .iter()
-            .any(|end| end.column != wgsl::NONE && columns & Reads::column(end.column as usize) != 0);
+        let ends = program.ends.iter().any(|end| columns & Reads::column(end.column as usize) != 0);
         self.dirty_rows(channels, blocks.filter(|_| !reduce));
         self.pending.reduce |= reduce;
         if ends {

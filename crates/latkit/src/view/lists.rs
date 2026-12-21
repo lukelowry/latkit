@@ -2,11 +2,11 @@
 //! and inverse lookup assigns each entry to its item. Draws reserve an upper bound and reject the
 //! unused tail before reading geometry, so they never wait for a count to reach the CPU.
 //!
-//! After the segment lists lie the drawn-row words of each mark drawing a paged table: the held
+//! Each mark drawing a paged table also holds drawn-row words: the held
 //! row of each row drawn, expanded from the drawing's runs when they change, so every pass reads a
 //! drawn row in one word.
 //!
-//! Last come the height orders of marks whose rows stand at different heights, where depth varies.
+//! A mark whose rows stand at different heights keeps a height order where depth varies.
 //! Each sorts its instances lowest first on the GPU (`raster/order.wesl`): at once when the
 //! instances change, and in the background, a few passes a frame, when only their heights do, so
 //! heights that stream in cost each frame a bounded share. Height does not depend on the camera, so
@@ -234,6 +234,18 @@ impl List {
         List { header: front, items, entries: front + wgsl::LIST_HEADER, kept, stride, counts }
     }
 
+    /// Reserve adjacent space for a list and its counts, keeping the existing capacity
+    /// until it no longer fits. All addresses here are words in the same GPU buffer.
+    fn reserve(at: &mut u32, old: Option<Self>, items: u32, needed: u32, stride: u32) -> Self {
+        let kept = old
+            .filter(|l| l.header == *at && l.items == items && l.kept >= needed)
+            .map_or(needed + needed / 4, |l| l.kept);
+        let back = *at + Self::front_words(kept, stride);
+        let list = Self::at(*at, back, items, kept, stride);
+        *at = back + Self::back_words(items);
+        list
+    }
+
     /// Words its header and entries take.
     pub(crate) fn front_words(kept: u32, stride: u32) -> u32 {
         (wgsl::LIST_HEADER + kept * stride).next_multiple_of(4)
@@ -365,92 +377,54 @@ impl View {
         }
     }
 
-    /// Lays out the lists buffer: every listed mark's segment list at the front, using counts read
-    /// back, then each paged mark's drawn-row words, then in `sorted` frames the height order of
-    /// each mark whose rows stand at different heights. A list smaller than its rows need grows,
-    /// with a quarter to spare.
+    /// Lay out persistent lists first, then vector tiles, then comet slots. Replacing tiles
+    /// must not move a network's segment lists or height orders. Draw order is unchanged.
     pub(super) fn lay_out_lists_buffer(&mut self, sorted: bool) {
         let mut at = 0;
-        for shown in &mut self.marks {
-            if let Some((stamp, bytes)) = shown.segments.found.landed() {
-                let found = crate::wire::In::new(&bytes).u32().unwrap_or(0);
-                shown.segments.found.make(stamp, found);
-            }
-            shown.follow_lanes(&self.derived);
-            if !shown.listed() {
-                shown.segments.list = None;
-                continue;
-            }
-            let items = shown.rows + shown.exits;
-            let kept = shown.segment_capacity();
-            let list = match shown.segments.list {
-                Some(list) if list.header == at && list.items == items && list.kept >= kept => list,
-                _ => {
-                    let kept = kept + kept / 4;
-                    List::at(at, at + List::front_words(kept, SEGMENT_WORDS), items, kept, SEGMENT_WORDS)
+        for tiled in [false, true] {
+            for i in 0..self.marks.len() {
+                if self.derived.tiles.vector(&self.marks[i].mark.style().data) != tiled {
+                    continue;
                 }
-            };
-            at += List::front_words(list.kept, SEGMENT_WORDS) + List::back_words(items);
-            shown.segments.list = Some(list);
-        }
-        // Then one word per row each paged mark draws, rows that left included.
-        for shown in &mut self.marks {
-            if shown.drawing().is_none() {
-                shown.drawn_rows.at = None;
-                continue;
-            }
-            let items = shown.rows + shown.exits;
-            let region = match shown.drawn_rows.at {
-                Some([start, room]) if start == at && room >= items => [start, room],
-                _ => [at, (items + items / 4).next_multiple_of(4)],
-            };
-            at += region[1];
-            shown.drawn_rows.at = Some(region);
-        }
-        // Then a height order for each mark whose rows stand at different heights, with room for
-        // every instance it may draw.
-        let ordered: Vec<bool> = (0..self.marks.len()).map(|i| sorted && self.heights_vary(i)).collect();
-        for (shown, ordered) in self.marks.iter_mut().zip(ordered) {
-            if !ordered {
-                shown.height_order.list = None;
-                continue;
-            }
-            let kept = shown.instances().max(1);
-            let list = match shown.height_order.list {
-                Some(list) if list.header == at && list.kept >= kept => list,
-                _ => {
-                    let kept = kept + kept / 4;
-                    let items = 0;
-                    List::at(at, at + List::front_words(kept, ORDER_WORDS), items, kept, ORDER_WORDS)
+                let ordered = sorted && self.heights_vary(i);
+                let shown = &mut self.marks[i];
+                if let Some((stamp, bytes)) = shown.segments.found.landed() {
+                    let found = crate::wire::In::new(&bytes).u32().unwrap_or(0);
+                    shown.segments.found.make(stamp, found);
                 }
-            };
-            at += List::front_words(list.kept, ORDER_WORDS) + List::back_words(list.items);
-            shown.height_order.list = Some(list);
+                shown.follow_lanes(&self.derived);
+                let items = shown.rows + shown.exits;
+                shown.segments.list = shown.listed().then(|| {
+                    List::reserve(&mut at, shown.segments.list, items, shown.segment_capacity(), SEGMENT_WORDS)
+                });
+                // One word per drawn row, including rows that left.
+                shown.drawn_rows.at = shown.drawing().is_some().then(|| {
+                    let room = match shown.drawn_rows.at {
+                        Some([start, room]) if start == at && room >= items => room,
+                        _ => (items + items / 4).next_multiple_of(4),
+                    };
+                    let start = at;
+                    at += room;
+                    [start, room]
+                });
+                shown.height_order.list = ordered
+                    .then(|| List::reserve(&mut at, shown.height_order.list, 0, shown.instances().max(1), ORDER_WORDS));
+            }
         }
-        // Then the comet slots of each flowing mark whose segments have records: at first two for
-        // each segment, and then what its segments counted, with a quarter to spare.
+        // Zooming changes the number of comets on a path. Growing their slots must never
+        // displace a later mark's geometry or restart a height sort.
         for shown in &mut self.marks {
             if let Some((stamp, bytes)) = shown.comets.found.landed() {
                 let found = crate::wire::In::new(&bytes).u32().unwrap_or(0);
                 shown.comets.found.make(stamp, found);
             }
-            let recorded = MarkVariants::shown(shown, &self.scene).screen().is_some();
-            if !(recorded && shown.mark.flows() && shown.drawable()) {
-                shown.comets.list = None;
-                continue;
-            }
-            let items = shown.counted_instances(shown.instances());
-            let found = shown.comets.found.value;
-            let kept = (2 * items).max(found).max(4);
-            let list = match shown.comets.list {
-                Some(list) if list.header == at && list.items == items && list.kept >= kept => list,
-                _ => {
-                    let kept = kept + kept / 4;
-                    List::at(at, at + List::front_words(kept, SLOT_WORDS), items, kept, SLOT_WORDS)
-                }
-            };
-            at += List::front_words(list.kept, SLOT_WORDS) + List::back_words(items);
-            shown.comets.list = Some(list);
+            let flowing =
+                shown.mark.flows() && shown.drawable() && MarkVariants::shown(shown, &self.scene).screen().is_some();
+            shown.comets.list = flowing.then(|| {
+                let items = shown.counted_instances(shown.instances());
+                let kept = (2 * items).max(shown.comets.found.value).max(4);
+                List::reserve(&mut at, shown.comets.list, items, kept, SLOT_WORDS)
+            });
         }
         self.list_words = at;
     }
@@ -521,7 +495,7 @@ impl View {
     }
 
     /// Whether mark `i`'s rows can stand at different heights where depth varies, so they draw
-    /// lowest first: a raised vertex mark on a plane or the earth, and edges and poles ending at
+    /// lowest first: a raised vertex mark on a plane or the earth, and edges ending at
     /// one.
     pub(super) fn heights_vary(&self, i: usize) -> bool {
         if !matches!(self.scene.space, Space::Plane(_) | Space::Earth(_)) {
@@ -531,7 +505,7 @@ impl View {
         match shown.kind() {
             MarkKind::Vertices => raised(&shown.mark),
             MarkKind::Edges => {
-                matches!(shown.path(), wgsl::PATH_ENDS | wgsl::PATH_BENDS | wgsl::PATH_POLES)
+                matches!(shown.path(), wgsl::PATH_ENDS | wgsl::PATH_BENDS)
                     && shown.ends.iter().any(|end| end.mark.is_some_and(|m| raised(&self.marks[m].mark)))
             }
             MarkKind::Lines | MarkKind::Areas => false,

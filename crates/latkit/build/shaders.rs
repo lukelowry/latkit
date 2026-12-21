@@ -166,7 +166,7 @@ const DYNAMIC: &[&str] = &["mark"];
 /// The booleans say whether channels read joins, samples, and the view.
 const OVERRIDES: &[(&str, &[&str])] = &[
     ("PRIMITIVE", &["POINTS", "STROKES", "TRIANGLES"]),
-    ("PATH", &["PATH_ENDS", "PATH_TRACE", "PATH_GEOMETRY", "PATH_POLES", "PATH_BENDS"]),
+    ("PATH", &["PATH_ENDS", "PATH_TRACE", "PATH_GEOMETRY", "PATH_BENDS"]),
     ("JOINED", &["false", "true"]),
     ("TIMED", &["false", "true"]),
     ("VIEWED", &["false", "true"]),

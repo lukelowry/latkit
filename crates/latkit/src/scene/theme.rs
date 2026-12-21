@@ -106,7 +106,7 @@ pub struct VertexTheme {
 #[schemars(transform = merged)]
 pub struct EdgeTheme {
     /// The edge color. `None` blends the colors of each edge's two vertices, also for rows whose
-    /// own color is missing. With `None`, edges without `ends` (nets and poles) use the text color.
+    /// own color is missing. With `None`, nets use the text color.
     pub color: Option<Color>,
     /// The edge width, in CSS pixels.
     pub width: f32,

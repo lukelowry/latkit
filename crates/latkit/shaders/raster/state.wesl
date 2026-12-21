@@ -71,8 +71,7 @@ fn resolve_row(row: u32) {
     for (var k = 0u; k < 2u; k++) {
         let e = mark.ends + END_WORDS * k;
         let column = program(e + END_COLUMN);
-        var held = row;
-        if column != NONE { held = held_of(program(e + END_SLOTS), bits_value(column, row)); }
+        let held = held_of(program(e + END_SLOTS), bits_value(column, row));
         row_words[k] = select(held, NONE, program(e + END_STATE) == NONE);
     }
 }

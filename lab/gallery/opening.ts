@@ -16,7 +16,7 @@ function frequency(): Float32Array {
 
 export default async function (): Promise<Picture> {
   const c = await readCase('activsg70k');
-  const { grid, lon, lat, kv, lineLevel: level } = c;
+  const { grid, lineLevel: level } = c;
   const [n, m] = [c.header.buses, c.header.branches];
   const number = c.array('bus.number', Uint32Array);
   const load = c.array('bus.load', Float32Array);
@@ -40,15 +40,6 @@ export default async function (): Promise<Picture> {
   // Height in degrees of arc: zero at deviations of -16 mHz and below, rising with frequency, with
   // the highest peaks compressed by asinh.
   const height = Float32Array.from(hz, (f) => 1.26 * Math.asinh(Math.max(0, f + 0.016) / 0.03));
-  // A pole to the ground from one bus of 345 kV or more in each 0.75° cell, so the heights are
-  // readable without crowding the view with poles.
-  const cells = new Set<string>();
-  const pole = Float32Array.from({ length: n }, (_, b) => {
-    const cell = `${Math.floor(lon[b]! / 0.75)} ${Math.floor(lat[b]! / 0.75)}`;
-    if (kv[b]! < 345 || cells.has(cell)) return 0;
-    cells.add(cell);
-    return 1;
-  });
   // Width grows with voltage level, and with how far the flow change exceeds about 10 MW.
   const width = Float32Array.from(
     gain,
@@ -56,7 +47,7 @@ export default async function (): Promise<Picture> {
   );
   const open = Float32Array.from({ length: m }, (_, e) => (e === line ? 1 : 0));
   grid
-    .set('Bus', { hz, height, pole })
+    .set('Bus', { hz, height })
     .set('Line', { gain, change: Float32Array.from(gain, Math.abs), width, open });
 
   const usa = new URL(
@@ -115,14 +106,6 @@ export default async function (): Promise<Picture> {
           elevation: '$height',
           radius: 0,
           color: '#00000000',
-          pick: false,
-        },
-        {
-          edges: grid.table('Bus'),
-          poles: true,
-          visible: field('pole').eq(1),
-          width: 0.35,
-          color: '#a9b4bf33',
           pick: false,
         },
         {
