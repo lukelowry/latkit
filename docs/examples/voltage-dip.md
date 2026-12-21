@@ -13,7 +13,7 @@ A fault at bus 4005 in the WECC240 simulation starts at 1.00 s and clears at 1.1
 node lab/gallery/render.ts voltage-dip
 ```
 
-```{literalinclude} ../gallery/voltage-dip.ts
+```{literalinclude} ../../lab/gallery/voltage-dip.ts
 :language: typescript
 ```
 

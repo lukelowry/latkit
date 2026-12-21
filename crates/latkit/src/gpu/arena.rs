@@ -152,20 +152,25 @@ pub(crate) enum Content {
     Values { values: Values, words: Words, low: bool },
     /// A page of samples. A page that an append opened grows, and only its new tail uploads.
     Frames(FramePage),
-    /// Words computed ahead of the upload: text codes, a geometry's pieces.
+    /// Words computed ahead of the upload: a geometry's pieces, a join's rows.
     Computed(Vec<u32>),
     /// `len` words that `pack` computes as they upload, a range at a time: a column's rows in a
-    /// drawing's order, reference targets, join rows. A frame packs the pages it uploads, so its
-    /// upload budget bounds what it packs.
-    Packed { len: u32, pack: Pack },
+    /// drawing's order, text codes, reference targets, join rows. A frame packs the pages it
+    /// uploads, so its upload budget bounds what it packs: each byte takes `cost` bytes of it.
+    Packed { len: u32, cost: u64, pack: Pack },
 }
 
 /// Appends a range of a page's words, computed as they upload.
 pub(crate) type Pack = Box<dyn Fn(Range<usize>, &mut Vec<u32>) + Send + Sync>;
 
-/// What a byte of a packed page takes from a frame's upload budget. Packing a word costs about this
-/// many times what copying one does.
-const PACKING: u64 = 4;
+/// What a byte of a page of values read by row takes from a frame's upload budget, in bytes copied
+/// to the GPU. A mebibyte copies in about 1.2 ms. A value read out of the order the data stores it
+/// in takes about 63 ns, most of it waiting on memory.
+pub(crate) const GATHERED: u64 = 14;
+
+/// What a byte of a page of text codes takes from a frame's upload budget. A text takes about
+/// 410 ns to code where each one is new.
+pub(crate) const CODED: u64 = 90;
 
 impl Content {
     /// Words in the page.
@@ -195,12 +200,12 @@ impl Content {
     /// for a page packed then, and now for any other.
     pub(crate) fn counted(self, rows: usize, counters: Arc<Counters>) -> Content {
         match self {
-            Content::Packed { len, pack } => {
+            Content::Packed { len, cost, pack } => {
                 let pack = move |range: Range<usize>, out: &mut Vec<u32>| {
                     counters.add(Count::Packed, (range.end.min(rows) - range.start.min(rows)) as u64);
                     pack(range, out);
                 };
-                Content::Packed { len, pack: Box::new(pack) }
+                Content::Packed { len, cost, pack: Box::new(pack) }
             }
             content => {
                 counters.add(Count::Packed, rows as u64);
@@ -212,7 +217,7 @@ impl Content {
     /// What each byte of the page takes from a frame's upload budget.
     fn cost(&self) -> u64 {
         match self {
-            Content::Packed { .. } => PACKING,
+            Content::Packed { cost, .. } => *cost,
             _ => 1,
         }
     }
@@ -897,7 +902,7 @@ impl Arena {
 
     /// Uploads queued pages into their reserved blocks until `budget` bytes are spent, always at
     /// least one page unless `budget` is 0. Returns the bytes spent: those uploaded, with the bytes
-    /// of a page packed as it uploads counted [`PACKING`] times.
+    /// of a page packed as it uploads counted as many times as its cost.
     pub(crate) fn pump(&mut self, queue: &Queue, budget: u64) -> u64 {
         // Views drawn earlier in the frame spent the budget.
         if budget == 0 {

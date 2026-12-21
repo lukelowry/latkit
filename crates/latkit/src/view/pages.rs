@@ -12,6 +12,7 @@ use crate::derive::shapes::PagedShapes;
 use crate::expr::compile::{ColumnUse, JoinUse, Program, Words};
 use crate::gpu::Inner;
 use crate::gpu::arena::{Ask, Content, PageKey, PathPage, path_pieces};
+use crate::gpu::dictionary;
 use crate::gpu::packed::{self, Packing};
 use crate::gpu::work::Count;
 use crate::shader as wgsl;
@@ -283,12 +284,11 @@ impl<'g> Builder<'g> {
         }
         match field {
             Some(Field::Values(values, _)) if column.words == Words::Codes => {
-                let field = (data, &table.name, &column.name);
+                // Each page is coded as it uploads: a page written over another, in the rows written.
+                let coding = self.gpu.dictionaries.field(data, &table.name, &column.name);
                 for (p, page) in values.pages().iter().enumerate() {
                     self.list(Some(page.id));
-                    // Each page is coded once, resident or not, so the dictionary holds its texts.
-                    let codes = self.gpu.dictionaries.field(field.0, field.1, field.2).codes(page);
-                    self.page(p, page, Words::Codes, false, || Content::Computed(codes.to_vec()));
+                    self.page(p, page, Words::Codes, false, || dictionary::page(coding.clone(), page.values.clone()));
                 }
             }
             Some(Field::Values(values, _)) if column.words == Words::Path => self.path(values),
@@ -355,12 +355,10 @@ impl<'g> Builder<'g> {
         let slots = drawing.slot_count();
         match field {
             Some(Field::Values(values, _)) if column.words == Words::Codes => {
-                let field = (packing.table.clone(), packing.field.clone());
-                // Each page is coded when asked for, so the dictionary holds its texts.
-                self.held_pages(drawing, &packing, Some(values), |gpu, rows| {
-                    let mut codes = gpu.dictionaries.field(data, &field.0, &field.1).rows(values, &rows);
-                    codes.resize(wgsl::PAGE_ROWS as usize, wgsl::MISSING);
-                    Content::Computed(codes)
+                // Each page is coded as it uploads.
+                let coding = self.gpu.dictionaries.field(data, &packing.table, &packing.field);
+                self.held_pages(drawing, &packing, Some(values), |_, rows| {
+                    dictionary::rows(coding.clone(), values, rows)
                 });
             }
             Some(Field::Values(values, _)) if column.words == Words::Path => self.held_path(values, drawing, &packing),

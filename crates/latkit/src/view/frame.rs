@@ -1080,10 +1080,13 @@ impl View {
         shown.packed = false;
         if let Some(published) = &published {
             shown.columns_changed(published.data, published.blocks.as_deref());
+            // A text the scene names takes its code here if no row brought it yet. A row that
+            // holds it draws as that text whenever its page uploads.
             for text in &program.texts {
                 let column = &program.columns[text.column as usize];
                 let code = source.table_of(column, &self.snapshots).map_or(wgsl::NONE, |(d, t)| {
-                    inner.dictionaries.field(d, &t.name, &column.name).code_of(&text.text)
+                    let coding = inner.dictionaries.field(d, &t.name, &column.name);
+                    coding.with(|dictionary| dictionary.code(&text.text))
                 });
                 shown.constants[text.constant as usize] = code;
             }

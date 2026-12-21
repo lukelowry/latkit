@@ -9,16 +9,19 @@
 //! order at a time, the first time each page draws. A row whose geometry did not change keeps its
 //! shape as its pages come and go.
 //!
-//! Triangulation runs in a job. A page where every row needs shaping goes to the job whole. Rows
-//! waiting on a job draw nothing until it finishes. Bending a path is cheap and done at once.
+//! Triangulation runs in jobs, one for each page of rows to shape. A page where every row needs
+//! shaping goes to its job whole. Rows waiting on a job draw nothing until it finishes, and a frame
+//! takes in only as many finished jobs as it has time to draw ([`LANDED`]). Bending a path is
+//! cheap and done at once.
 //! Vector tiles bring their own shapes, made in the job that
 //! decodes them, as a field beside their rows. Their tables are paged and read that field one page
 //! of their order at a time, like any other, so nothing shapes those rows again.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::order::Order;
-use super::{Input, Jobs, Paged, Tables, Working, beside};
+use super::{Input, Jobs, Paged, Tables, beside};
+use crate::Pending;
 use crate::data::{
     Column, Field, Geometry, GeometryBuilder, Id, Keyed, Name, Page, PageId, RowIds, Table, Values, Version,
 };
@@ -44,25 +47,27 @@ impl Missing {
         self.pages.is_empty() && self.rows.is_empty()
     }
 
-    /// Splits the work into a job's parts, each a geometry column: each whole page, then one part
-    /// holding all the rows. Also returns what each part shapes.
+    /// Splits the work into parts, each a geometry column for a job of its own: each whole page,
+    /// then the rows, a page of them at a time. Also returns what each part shapes.
     fn parts(self, column: &Column) -> (Vec<Values>, Vec<Asked>) {
         let (mut parts, mut asked) = (Vec::new(), Vec::new());
         for (id, values) in self.pages {
             asked.push(Asked::Page(id, values.len()));
             parts.push(values);
         }
-        if !self.rows.is_empty() {
-            let rows: Vec<usize> = self.rows.iter().map(|&(row, ..)| row).collect();
-            parts.push(geometry_of(column, &rows));
-            asked.push(Asked::Rows(self.rows.into_iter().map(|(_, id, digest)| (id, digest)).collect()));
+        let mut rows = self.rows.into_iter().peekable();
+        while rows.peek().is_some() {
+            let (at, shaped): (Vec<usize>, Vec<(Id, u64)>) =
+                rows.by_ref().take(PAGE_ROWS as usize).map(|(row, id, digest)| (row, (id, digest))).unzip();
+            parts.push(geometry_of(column, &at));
+            asked.push(Asked::Rows(shaped));
         }
         (parts, asked)
     }
 }
 
-/// What one part of a job shapes: a whole page of the field (by page id, with its row count), or
-/// rows (by id, each with its geometry digest).
+/// What one part shapes: a whole page of the field (by page id, with its row count), or rows (by
+/// id, each with its geometry digest).
 #[derive(Hash)]
 enum Asked {
     Page(PageId, usize),
@@ -98,20 +103,18 @@ struct Landed {
 }
 
 impl Landed {
-    /// Stores `shapes`, the shapes of each part `asked` names.
-    fn land(&mut self, asked: Vec<Asked>, shapes: Vec<Values>) {
-        for (asked, shapes) in asked.into_iter().zip(shapes) {
-            match asked {
-                Asked::Page(id, _) => {
-                    self.pages.insert(id, Page::new(shapes));
+    /// Stores `shapes`, the shapes of the part `asked` names.
+    fn land(&mut self, asked: Asked, shapes: Values) {
+        match asked {
+            Asked::Page(id, _) => {
+                self.pages.insert(id, Page::new(shapes));
+            }
+            Asked::Rows(rows) => {
+                let part = self.parts.len() as u32;
+                for (i, (id, digest)) in rows.into_iter().enumerate() {
+                    self.rows.insert(id, (digest, part, i as u32));
                 }
-                Asked::Rows(rows) => {
-                    let part = self.parts.len() as u32;
-                    for (i, (id, digest)) in rows.into_iter().enumerate() {
-                        self.rows.insert(id, (digest, part, i as u32));
-                    }
-                    self.parts.push(shapes);
-                }
+                self.parts.push(shapes);
             }
         }
     }
@@ -169,9 +172,21 @@ struct Paging {
     source: Table,
     column: Column,
     shapes: PagedShapes,
+    /// Pages of the order holding rows whose shapes landed since the pages were last made.
+    landed: FxHashSet<u32>,
 }
 
 impl Paging {
+    /// Notes the pages of the order that hold `rows`, whose shapes landed, to make them again.
+    fn land(&mut self, rows: &[(Id, u64)]) {
+        for (id, _) in rows {
+            let row = self.source.row(id.as_ref()).filter(|&row| row < self.order.len() as usize);
+            if let Some(row) = row {
+                self.landed.insert(self.order.rank(row as u32) / PAGE_ROWS);
+            }
+        }
+    }
+
     /// Where a complete page holds the shape of the row with `id`, if the row's geometry digest is
     /// still `digest`: the page's geometry and the row's index in it.
     fn held(&self, id: &Id, digest: u64) -> Option<(&Geometry, usize)> {
@@ -186,7 +201,34 @@ impl Paging {
     }
 }
 
-/// One field's shapes and any pending job. For a table drawn whole, it holds the last complete set,
+/// Bytes of finished jobs' answers that one frame takes in. Reading them, packing their pieces
+/// for the GPU, and uploading those take about 2 ms a mebibyte.
+const LANDED: usize = 8 << 20;
+
+/// Shaping jobs under way, one for each part, with what each shapes. Together they are the work
+/// for the stamp of what they ask. Work whose every part landed counts as done for its stamp,
+/// whether its parts succeeded or failed, so no work for that stamp starts again.
+#[derive(Default)]
+struct Parts {
+    stamp: u64,
+    pending: Vec<(Pending<Vec<u8>>, Asked)>,
+    /// The stamp of the work that landed last, or 0 for none.
+    done: u64,
+}
+
+impl Parts {
+    /// Whether a part is pending.
+    fn busy(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether work for `stamp` may start: none is pending, and none for `stamp` landed.
+    fn may_start(&self, stamp: u64) -> bool {
+        self.pending.is_empty() && (stamp == 0 || stamp != self.done)
+    }
+}
+
+/// One field's shapes and any pending jobs. For a table drawn whole, it holds the last complete set,
 /// the derived field written, and shapes made but not yet written. For a paged table, it holds its
 /// pages and the previous order's pages.
 #[derive(Default)]
@@ -204,9 +246,9 @@ struct Shaped {
     paging: Option<Paging>,
     /// The pages of the previous order. New pages copy the shapes of unchanged rows from it.
     before: Option<Paging>,
-    /// A shaping job, for the stamp of what it asks, with what each of its parts shapes.
-    working: Working<Vec<Asked>>,
-    /// Bumps whenever a job's answer arrives.
+    /// The shaping jobs under way.
+    parts: Parts,
+    /// Bumps whenever a frame takes in a job's answer.
     landings: u64,
 }
 
@@ -258,7 +300,7 @@ impl Shapes {
 
     /// Whether a shape job is pending. The rows it shapes draw nothing until it finishes.
     pub(crate) fn busy(&self) -> bool {
-        self.shaped.values().any(|s| s.working.busy())
+        self.shaped.values().any(|s| s.parts.busy())
     }
 
     /// Whether every drawn row has its shape.
@@ -325,7 +367,7 @@ impl Shaped {
         let Some(depth) = column.kind().depth().filter(|&depth| want.shaping.takes(depth)) else {
             return self.forget();
         };
-        self.settle(want.shaping.depth(depth));
+        self.settle(want.shaping.depth(depth), jobs);
         if let Some(paged) = paged {
             // If it draws whole again later, its field is rewritten from scratch.
             let had = self.field.take().is_some();
@@ -340,16 +382,40 @@ impl Shaped {
         self.update_whole(want, source, column, *version, depth, jobs) || had
     }
 
-    /// Takes a finished job's shapes, of depth `depth`, and returns whether one had finished. A
-    /// job that failed, or that answered other parts than it was asked, gives its rows empty
-    /// shapes: they draw nothing until their geometry changes.
-    fn settle(&mut self, depth: u8) -> bool {
-        let Some((_, asked, answer)) = self.working.landed() else { return false };
-        let shapes = answer.ok().and_then(shapes_answer).filter(|shapes| shapes.len() == asked.len());
-        let shapes = shapes.unwrap_or_else(|| asked.iter().map(|part| part.empty(depth)).collect());
-        self.landed.land(asked, shapes);
-        self.landings += 1;
-        true
+    /// Takes the shapes, of depth `depth`, of jobs that finished: at most [`LANDED`] bytes of
+    /// answers, and always one job's. A finished job past that waits, and wakes the view for
+    /// another frame. A job that failed, or that answered other than it was asked, gives its rows
+    /// empty shapes: they draw nothing until their geometry changes. Returns whether any landed.
+    fn settle(&mut self, depth: u8, jobs: &Jobs<'_>) -> bool {
+        let before = self.parts.pending.len();
+        let mut bytes = 0;
+        let mut waiting = Vec::with_capacity(before);
+        for (pending, asked) in std::mem::take(&mut self.parts.pending) {
+            let answer = if bytes < LANDED { pending.take() } else { None };
+            let Some(answer) = answer else {
+                if bytes >= LANDED {
+                    pending.notify(jobs.waker());
+                }
+                waiting.push((pending, asked));
+                continue;
+            };
+            bytes += answer.as_ref().map_or(1, |answer| answer.len().max(1));
+            let shapes = answer.ok().and_then(shapes_answer).and_then(|shapes| <[Values; 1]>::try_from(shapes).ok());
+            let [shapes] = shapes.unwrap_or_else(|| [asked.empty(depth)]);
+            if let (Asked::Rows(rows), Some(paging)) = (&asked, &mut self.paging) {
+                paging.land(rows);
+            }
+            self.landed.land(asked, shapes);
+        }
+        let landed = waiting.len() < before;
+        self.parts.pending = waiting;
+        if landed {
+            self.landings += 1;
+            if !self.parts.busy() {
+                self.parts.done = self.parts.stamp;
+            }
+        }
+        landed
     }
 
     /// Uses `field`, made elsewhere (by vector tiles), as its shapes. Returns whether they changed.
@@ -364,7 +430,7 @@ impl Shaped {
     fn forget(&mut self) -> bool {
         let had = self.field.is_some() || self.paging.is_some();
         (self.field, self.paging, self.before, self.stamp) = (None, None, None, 0);
-        self.working.cancel();
+        self.parts.pending.clear();
         had
     }
 
@@ -385,7 +451,7 @@ impl Shaped {
         self.stamp = stamp(self.landings);
         let (mut derived, missing) = self.build(want, source, column, depth);
         let mut whole = missing.is_empty();
-        // A job the host finishes at once applies at once. Rebuild the column with its shapes.
+        // Jobs the host finishes at once apply at once. Rebuild the column with their shapes.
         if !whole && self.ask(want, column, missing, depth, jobs) {
             let (rebuilt, left) = self.build(want, source, column, depth);
             (derived, whole) = (rebuilt, left.is_empty());
@@ -426,7 +492,8 @@ impl Shaped {
                 kept: FxHashMap::default(),
                 depth: want.shaping.depth(depth),
             };
-            let fresh = Paging { order: order.clone(), source: source.clone(), column: column.clone(), shapes };
+            let (source, column) = (source.clone(), column.clone());
+            let fresh = Paging { order: order.clone(), source, column, shapes, landed: FxHashSet::default() };
             self.before = self.paging.replace(fresh).or(self.before.take());
         }
         let paging = self.paging.as_mut().expect("paged");
@@ -440,12 +507,15 @@ impl Shaped {
             (paging.source, paging.column) = (source.clone(), column.clone());
         }
         paging.shapes.kept.retain(|d, _| paged.kept.binary_search(d).is_ok());
-        // Make drawn pages that are not made yet, or that wait on rows while no job runs. While no
-        // job runs, also shape kept rows not shaped yet.
-        let running = self.working.busy();
+        // Make drawn pages that are not made yet, or that wait on rows: those whose rows' shapes
+        // landed, and all of them while no job runs. While no job runs, also shape kept rows not
+        // shaped yet.
+        let running = self.parts.busy();
+        let landed = std::mem::take(&mut paging.landed);
         let made = &paging.shapes.pages;
+        let waited = |p: &u32, page: &ShapedPage| !page.whole && (!running || landed.contains(p));
         let make: Vec<u32> =
-            paged.pages.iter().copied().filter(|p| made.get(p).is_none_or(|page| !page.whole && !running)).collect();
+            paged.pages.iter().copied().filter(|p| made.get(p).is_none_or(|page| waited(p, page))).collect();
         let kept_made = &paging.shapes.kept;
         let keep: Vec<u32> = if running {
             Vec::new()
@@ -456,7 +526,7 @@ impl Shaped {
             return false;
         }
         let (mut made, mut kept, missing) = self.make_paged(want, order, &make, &keep, source, column, depth);
-        // A job the host finishes at once applies at once. Remake the pages with its shapes. Rows
+        // Jobs the host finishes at once apply at once. Remake the pages with their shapes. Rows
         // still left then are asked for when their pages are next made.
         if !missing.is_empty() && self.ask(want, column, missing, depth, jobs) {
             (made, kept, _) = self.make_paged(want, order, &make, &keep, source, column, depth);
@@ -469,7 +539,7 @@ impl Shaped {
         paging.shapes.version = Version::next();
         // Every page complete and no job pending: the pages hold every shape that arrived, and the
         // previous order is no longer needed.
-        if !self.working.busy() && paging.shapes.pages.values().all(|page| page.whole) {
+        if !self.parts.busy() && paging.shapes.pages.values().all(|page| page.whole) {
             self.landed = Landed::default();
             self.before = None;
         }
@@ -511,20 +581,21 @@ impl Shaped {
         (made, kept, missing)
     }
 
-    /// Starts a job to shape `missing`, geometry of depth `depth`, unless the same job already
-    /// ran. While a job is pending it does nothing, and a later update asks again. Returns whether
-    /// the job finished at once, so its shapes are ready to use.
+    /// Starts jobs to shape `missing`, geometry of depth `depth`, one for each of its parts,
+    /// unless the same work already ran. While jobs are pending it does nothing, and a later
+    /// update asks again. Returns whether a job finished at once, so its shapes are ready to use.
     fn ask(&mut self, want: &Want, column: &Column, missing: Missing, depth: u8, jobs: &mut Jobs<'_>) -> bool {
-        if self.working.busy() {
+        if self.parts.busy() {
             return false;
         }
         let (parts, asked) = missing.parts(column);
         let stamp = stamp_of(&asked);
-        if !self.working.may_start(stamp) {
+        if !self.parts.may_start(stamp) {
             return false;
         }
-        self.working.start(stamp, jobs.spawn(Job::shapes(want.shaping, &parts)), asked);
-        self.settle(want.shaping.depth(depth))
+        let job = |part: &Values| jobs.spawn(Job::shapes(want.shaping, std::slice::from_ref(part)));
+        self.parts = Parts { stamp, pending: parts.iter().map(job).zip(asked).collect(), done: self.parts.done };
+        self.settle(want.shaping.depth(depth), jobs)
     }
 
     /// Builds the derived column for `column` of `source`, page by page, and returns what is left
@@ -821,8 +892,9 @@ mod tests {
             column.at(row).map_or(0, |(values, i)| values.geometry().expect("triangles").row_coords(i).len())
         };
         assert!(update(&mut shapes, &data));
-        assert!(shapes.busy(), "a job shapes them");
-        assert_eq!(points(&derived(&shapes), 3), 0, "until the job finishes, rows draw nothing");
+        assert!(shapes.busy(), "jobs shape them");
+        assert_eq!(counters.work().jobs, 3, "one job for each page");
+        assert_eq!(points(&derived(&shapes), 3), 0, "until its job finishes, a row draws nothing");
         assert!(update(&mut shapes, &data));
         let whole = derived(&shapes);
         assert!(!shapes.busy());

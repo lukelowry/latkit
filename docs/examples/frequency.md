@@ -13,6 +13,6 @@ Warm colors identify machines geographically close to the faulted bus. The color
 node lab/gallery/render.ts frequency
 ```
 
-```{literalinclude} ../gallery/frequency.ts
+```{literalinclude} ../../lab/gallery/frequency.ts
 :language: typescript
 ```

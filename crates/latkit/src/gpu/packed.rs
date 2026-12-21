@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 use crate::data::{Column, Name, PageId, Reference, Samples, Table, UNWIRED, Version};
 use crate::derive::order::{Order, Written};
 use crate::expr::compile::Words;
-use crate::gpu::arena::{Content, word_of};
+use crate::gpu::arena::{Content, GATHERED, word_of};
 use crate::gpu::work::{Count, Counters};
 use crate::shader::PAGE_ROWS;
 use crate::shader::{MISSING, NONE};
@@ -207,15 +207,16 @@ fn forget<K: Clone + Eq + std::hash::Hash, V>(kept: &mut FxHashMap<K, V>, used: 
     kept.retain(|_, v| used(v) > cut);
 }
 
-/// A page holding `word` of each of `rows`, then `pad` up to its end, packed as it uploads.
-fn page(rows: Arc<[u32]>, pad: u32, word: impl Fn(u32) -> u32 + Send + Sync + 'static) -> Content {
+/// A page holding `word` of each of `rows`, then `pad` up to its end, packed as it uploads. Each
+/// byte takes `cost` bytes of the frame's upload budget.
+fn page(rows: Arc<[u32]>, pad: u32, cost: u64, word: impl Fn(u32) -> u32 + Send + Sync + 'static) -> Content {
     let pack = move |range: Range<usize>, out: &mut Vec<u32>| {
         let held = range.start.min(rows.len())..range.end.min(rows.len());
         let padded = out.len() + range.len();
         out.extend(rows[held].iter().map(|&row| word(row)));
         out.resize(padded, pad);
     };
-    Content::Packed { len: PAGE_ROWS, pack: Box::new(pack) }
+    Content::Packed { len: PAGE_ROWS, cost, pack: Box::new(pack) }
 }
 
 /// A page of words for `column`'s rows `rows`, padded with missing values past the rows. A row the
@@ -224,7 +225,7 @@ fn page(rows: Arc<[u32]>, pad: u32, word: impl Fn(u32) -> u32 + Send + Sync + 's
 pub(crate) fn values(column: &Column, rows: Arc<[u32]>, words: Words, low: bool) -> Content {
     let column = column.clone();
     let missing = if matches!(words, Words::Bits | Words::Rows) { NONE } else { MISSING };
-    page(rows, missing, move |row| {
+    page(rows, missing, GATHERED, move |row| {
         column.at(row as usize).map_or(missing, |(values, i)| word_of(values, i, words, low))
     })
 }
@@ -234,7 +235,7 @@ pub(crate) fn values(column: &Column, rows: Arc<[u32]>, words: Words, low: bool)
 /// a row references nothing.
 pub(crate) fn targets(reference: &Reference, rows: Arc<[u32]>, rank: Option<&Order>) -> Content {
     let (reference, rank) = (reference.clone(), rank.cloned());
-    page(rows, NONE, move |row| match reference.target_row(row as usize) {
+    page(rows, NONE, GATHERED, move |row| match reference.target_row(row as usize) {
         UNWIRED => NONE,
         t => rank.as_ref().map_or(t, |order| order.rank(t)),
     })
@@ -252,12 +253,12 @@ pub(crate) fn ranked_page(reference: &Reference, page: usize, rank: &Order) -> C
             t => rank.rank(t),
         }));
     };
-    Content::Packed { len: len as u32, pack: Box::new(pack) }
+    Content::Packed { len: len as u32, cost: GATHERED, pack: Box::new(pack) }
 }
 
 /// A page of the table rows `rows`, padded with `NONE`.
 pub(crate) fn rows(rows: Arc<[u32]>) -> Content {
-    page(rows, NONE, |row| row)
+    page(rows, NONE, 1, |row| row)
 }
 
 /// The tables a join reads: the mark's, the reference it joins through, if any, and the other.
@@ -266,7 +267,7 @@ pub(crate) type Joined = Arc<(Table, Option<Reference>, Table)>;
 /// A page of the rows of the other table with the ids of the mark's rows `rows`, or with the ids
 /// the reference names for them. `NONE` where the other table has no such row.
 pub(crate) fn joined(tables: Joined, rows: Arc<[u32]>) -> Content {
-    page(rows, NONE, move |row| {
+    page(rows, NONE, GATHERED, move |row| {
         let (table, reference, other) = &*tables;
         table.join_key(row as usize, reference.as_ref()).and_then(|key| other.row(key)).map_or(NONE, |o| o as u32)
     })

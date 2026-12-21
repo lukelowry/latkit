@@ -11,6 +11,6 @@ ACTIVSg70k has 70,000 buses and 88,207 branches. Line color and width encode vol
 node lab/gallery/render.ts grid
 ```
 
-```{literalinclude} ../gallery/grid.ts
+```{literalinclude} ../../lab/gallery/grid.ts
 :language: typescript
 ```

@@ -11,6 +11,6 @@ Comets follow great-circle routes between forty cities. GeoJSON supplies the coa
 node lab/gallery/render.ts globe
 ```
 
-```{literalinclude} ../gallery/globe.ts
+```{literalinclude} ../../lab/gallery/globe.ts
 :language: typescript
 ```

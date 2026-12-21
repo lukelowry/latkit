@@ -405,6 +405,41 @@ fn a_page_packs_once_as_it_uploads() {
 }
 
 #[test]
+fn a_camera_that_moves_on_before_its_pages_arrive_draws_every_row() {
+    let gpu = gpu();
+    let budget = gpu.budget();
+    // The picture once the camera has zoomed in a frame at a time, with `upload` bytes of pages
+    // uploaded each frame.
+    let zoomed = |upload: u64| {
+        let scene = Scene::new(plane()).theme(plain_theme()).ease(std::time::Duration::ZERO).draw(
+            Vertices::of("grid", "Bus")
+                .position(field("x"), field("y"))
+                .radius(2.0)
+                .color(field("x").colormap(latkit::Colormap::GRAYS)),
+        );
+        let at = |zoom| Camera::Map { center: [300.0, 250.0], zoom, pitch: 0.0, bearing: 0.0 };
+        let mut view = View::new(&gpu, scene);
+        view.set_camera(at(1.0));
+        view.set_sources([lattice(600, 500)]).expect("a source");
+        frame(&gpu, &mut view);
+        gpu.set_budget(Budget { upload_per_frame: Some(upload), ..budget });
+        for zoom in [2.0, 3.0, 4.0] {
+            view.set_camera(at(zoom));
+            common::step(&gpu, &mut view);
+        }
+        let pixels = frame(&gpu, &mut view).pixels();
+        gpu.set_budget(budget);
+        assert_eq!(errors(&mut view), []);
+        pixels
+    };
+    // Each zoom stages tables that replace those still waiting for pages, some of them the same
+    // pages. The drawing swaps in with all of its tables, whenever their pages arrive.
+    let (slow, whole) = (zoomed(16 << 10), zoomed(1 << 40));
+    let differing = slow.iter().zip(&whole).filter(|(a, b)| !close(**a, **b)).count();
+    assert_eq!(differing, 0, "pages that upload a frame at a time draw the picture they draw at once");
+}
+
+#[test]
 fn a_fitted_domain_covers_every_row_of_a_paged_table() {
     let gpu = gpu();
     // A lattice whose rows have v = x / 600, plus one far in a corner with v = 10 and the lowest

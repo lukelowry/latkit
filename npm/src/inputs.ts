@@ -115,8 +115,9 @@ export interface Budget {
    */
   bytes?: number;
   /**
-   * The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
-   * MiB.
+   * The most bytes uploaded per frame. Larger data streams in over several frames. A page made as it
+   * uploads, such as rows gathered in a paged table's draw order, or text, counts for more than its
+   * bytes, by about the time making it takes. Defaults to 32 MiB.
    */
   uploadPerFrame?: number;
   /**

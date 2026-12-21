@@ -95,6 +95,7 @@ jobs:
             docs:
               - 'docs/**'
               - '.readthedocs.yaml'
+              - 'lab/gallery/**'
               - 'lab/src/gallery/**'
               - '.github/workflows/ci.yml'
             native:

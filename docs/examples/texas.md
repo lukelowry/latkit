@@ -11,6 +11,6 @@ Disk area represents total active power generation at each bus (MW). Labels iden
 node lab/gallery/render.ts texas
 ```
 
-```{literalinclude} ../gallery/texas.ts
+```{literalinclude} ../../lab/gallery/texas.ts
 :language: typescript
 ```

@@ -89,7 +89,9 @@ impl Setting {
     /// The text of `code`.
     fn text(&self, code: u32, inner: &mut Inner) -> Option<Arc<str>> {
         match &self.texts {
-            Texts::Field([data, table, field]) => inner.dictionaries.field(data, table, field).text(code).cloned(),
+            Texts::Field([data, table, field]) => {
+                inner.dictionaries.field(data, table, field).with(|dictionary| dictionary.text(code).cloned())
+            }
             Texts::Number(unit) => match code {
                 0..=9 => Some(code.to_string().into()),
                 wgsl::CHAR_POINT => Some(".".into()),
@@ -104,7 +106,9 @@ impl Setting {
     /// The number of codes so far.
     fn codes(&self, inner: &mut Inner) -> u32 {
         match &self.texts {
-            Texts::Field([data, table, field]) => inner.dictionaries.field(data, table, field).len() as u32,
+            Texts::Field([data, table, field]) => {
+                inner.dictionaries.field(data, table, field).with(|dictionary| dictionary.len() as u32)
+            }
             Texts::Number(_) => wgsl::NUMBER_CODES,
         }
     }

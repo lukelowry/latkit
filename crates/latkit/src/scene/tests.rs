@@ -115,10 +115,6 @@ fn every_mark_defaults_as_its_json_form_does() {
     let json = |kind: &str| -> Mark { serde_json::from_str(&format!(r#"{{ "{kind}": ["d", "t"] }}"#)).expect(kind) };
     assert_eq!(json("vertices"), Vertices::of("d", "t").into());
     assert_eq!(json("edges"), Edges::of("d", "t").into());
-    assert!(
-        serde_json::from_str::<Mark>(r#"{ "faces": ["d", "t"] }"#).is_err(),
-        "face surfaces are no longer a mark kind"
-    );
     assert_eq!(json("lines"), Lines::of("d", "t").into());
     assert_eq!(json("areas"), Areas::of("d", "t").into());
 }
