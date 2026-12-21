@@ -1,5 +1,79 @@
 # latkit
 
+## 0.21.0
+
+### Minor Changes
+
+- d4f77da: A trace over its budget keeps the times of what it draws.
+
+  - Changed: a line along the axis that may hold fewer entries than its frames spends them where rows move. A still stretch draws as wide buckets. The bucket with the widest spread draws as its eight entries below, down to frames, until the budget is spent. It was one level for the whole window.
+  - Changed: a bucket wider than a pixel column draws as its range, from its first frame's coordinate to its last. It was two lines through bucket midpoints, which drew a change before it happened.
+  - Changed: a coarser tile standing in for one that loads draws its range over only the frames still missing.
+  - Changed: `Sample.frame` on a bucket is its first frame. It was the middle one.
+  - Added: `Sample.frames`, how many frames a hit stands for.
+
+- d4f77da: First views open sooner, and live recordings store faster.
+
+  - A fit waits only for the pipelines of the marks it measures, and mark pipelines compile alongside the backdrop's. A view frames its data and draws its vertices and tiles while edge pipelines compile.
+  - The frame in which a fit places the camera fetches its tiles. A camera that comes to rest during a frame, after a fit, a flight, or the last of a wheel's motion, gets its tiles without waiting for other input.
+  - `load({ workers: true })` starts the workers that run views' jobs before a job needs them.
+  - The OPFS store writes the files of one turn together, several at a time.
+
+  The menu key and Shift+F10 emit `menu` with the row the keys point at, or no row. They no longer list the row under the pointer. Rust's `Browser::set_jobs` takes the number of workers.
+
+- d4f77da: Data reaches the GPU and the workers with fewer copies, and a frame does less work per row.
+
+  - Added: `Gpu::held` and `gpu.held`, the bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed.
+  - Added: `Job::pieces`, a job's bytes in the pieces it holds them in. A host that runs jobs elsewhere writes each piece straight to where the job goes.
+  - Changed: a write of a whole column to a table with the same ids swaps the column's pages in and compares the old and new values a block of rows at a time.
+  - Changed: a page of rows is packed for the GPU as it uploads, within the frame's upload budget. A camera move that needs many new pages no longer packs them all in one frame.
+  - Changed: bytes the page hands over (a job's answer, a fetched tile, an encoded video unit) are copied once. A `Uint8Array` was copied twice.
+  - Changed: a page of geometry is packed for the GPU from where the data stores its coordinates. No list is built per row.
+  - Changed: a shapes job writes each part's shapes straight into its answer, and the answer is read a column at a time, each column's bytes freed once read.
+  - Changed: a pyramid job reads each row's place, priority, and endpoints from the columns as the data stores them, and finds the rows' bounds itself. The frame that asks builds no array per row.
+  - Changed: `budget.bytes` counts against everything held on the GPU. The page pool evicts cached pages before it grows past what tables, screen records, scratch, and render targets leave of the budget.
+  - Changed: the buffers of pass parameters are reused across frames.
+  - Changed: the benchmark reports each phase's slowest frame, its action time per frame, and the GPU bytes held, and judges the first two.
+
+- d4f77da: Rust decides what a live recording's writer stores and publishes. `TileWriter` behaves as before.
+
+  - Added: `RecordingSession`, a recording beside the `live.json` its store holds. `run(command, input)` answers the files to put, the documents to publish, then the next `live.json`, in that order. `RecordingCommand::Adopt` tells it the store holds that index.
+  - Added: `LiveIndex`, `LiveCheckpoint`, `LiveCoverage`, and `LiveField`, the contents of `live.json`, and `LiveTaker`, what one listener takes of a batch.
+  - Changed: `Recording::open` and `RecordingHead::open` take the dataset's bytes, a `LiveIndex`, and an optional `LiveCheckpoint`.
+  - Changed: `RecordingHead::checkpoint(data)` returns a `LiveCheckpoint`. It replaces `frontier()`.
+  - Changed: `RecordingHead::fields()` returns the fields as `LiveField`s. It replaces `fields_json()`.
+  - Removed: `RecordingHead::ends_json`.
+
+### Patch Changes
+
+- d4f77da: latkit holds less GPU memory beside its pages, and gives it back.
+
+  - Changed: passes borrow their scratch from one pool. Sorts, lists, and probes that run one after another share stores, and a store nothing used for 120 frames is freed, or sooner when a pass needs a larger one. A height order sorting in the background holds its scratch only until it lands.
+  - Changed: the screen records of strokes are made again smaller once frames use at most a quarter of them for 120 frames.
+  - Changed: a word store past 8 MiB takes whole layers of 8 MiB. It took a power of two of them.
+  - Changed: assigning `view.scene` the scene the view already has costs one comparison of its text. The scene is not read again.
+
+- d4f77da: A frame that brings many pages makes only what its upload budget covers.
+
+  - Changed: text is coded as its pages upload, within the frame's upload budget. It was coded when a page was asked for, so a camera move coded every new page in one frame. A text the scene names takes its code when the scene is read, and a row that holds it draws as that text whenever its page arrives.
+  - Changed: a page made as it uploads counts against `uploadPerFrame` by about the time making it takes: 14 times its bytes for values gathered in a paged table's draw order, and 90 times for text. Gathered values counted 4 times, and text was not counted.
+  - Changed: areas are shaped by one job for each page of rows, so several workers shape a table at once, and a frame takes in at most 8 MiB of finished shapes, or one job's. One job shaped every page, and a frame read, packed, and uploaded its whole answer.
+  - Changed: a paged table draws every row when the camera moves on before its pages arrive. A page still uploading was dropped when newer tables replaced the ones waiting for it, and the drawing then swapped in without its tables, so rows stayed undrawn or drew as missing values. It showed only when uploads took several frames.
+
+- d4f77da: Frames that change only data do less work on tables too large to draw whole.
+
+  - Rows appended to a vertex table no longer make its edges find their endpoints again.
+  - A hovered row lights its edges from the rows last found while the edges and what the view holds of them stay the same.
+  - A view chooses the camera's tiles again only when the camera, the row budget, or the table's order changes.
+
+- d4f77da: A tick or the playhead at the first or last value of a plot's range draws again. A plot with a trace draws from a whole pixel column, up to half a pixel from where its range starts, and what lay exactly on the range's edge was left out.
+- d4f77da: `gpu.resident` counts only the memory that views still draw from. Memory a frame frees no longer counts until another frame begins.
+- d4f77da: `latkit/wasm` is about 40 kB smaller, 4 kB with brotli: more of its sorts share one compiled copy.
+- d4f77da: Fix black borders in exported videos when a hardware encoder scales the entire GPU canvas instead of the requested frame.
+- d4f77da: Windows players show a video's length and seek in it.
+
+  - Added: an MP4 ends with a fragment of no samples at the time the video ends, and an `mfra` box that holds the time and place of every fragment. Windows takes the video's length from the last fragment in the index. Without one it showed no length and no timeline. A player that reads the index seeks without reading every fragment first.
+
 ## 0.20.0
 
 ### Minor Changes
