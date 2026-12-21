@@ -12,7 +12,7 @@
 //! while kept.
 
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustc_hash::FxHashSet;
 
@@ -21,8 +21,8 @@ use super::kept::KeptTable;
 use crate::data::{Field, Name, Reference, Runs, Table, UNWIRED, Version};
 use crate::derive::order::{Order, Written};
 use crate::derive::tiled::{Chosen, Draw, Place};
-use crate::gpu::shaders as wgsl;
-use crate::gpu::shaders::PAGE_ROWS;
+use crate::shader as wgsl;
+use crate::shader::PAGE_ROWS;
 use crate::stamp::stamp_of;
 
 /// Flag bit of a slot holding a page of kept rows. The low bits are that page's number.
@@ -536,16 +536,18 @@ fn moved(before: &Drawing, now: &Drawing, ends: &Ending, pinned: &[u32]) -> Vec<
 /// `held` and returns them ascending.
 fn linger(before: &Drawing, asked: &[bool], room: u32, written: &Written, held: &mut [bool]) -> Vec<u32> {
     let wanted = asked.iter().filter(|&&a| a).count() as u32;
-    let mut idle: Vec<(u64, u32)> = (0..before.slots.len())
+    // An idle page sorts as one word: when it was last asked for, above the page.
+    let mut idle: Vec<u128> = (0..before.slots.len())
         .filter_map(|s| match before.holds(s) {
             Holds::Page(page) if !asked.get(page as usize).copied().unwrap_or(true) && !written.holds(page) => {
-                Some((before.asked[s], page))
+                Some(crate::order::wide(before.asked[s], u64::from(page)))
             }
             _ => None,
         })
         .collect();
-    idle.sort_unstable_by(|a, b| b.cmp(a));
-    let mut kept: Vec<u32> = idle.iter().take(room.saturating_sub(wanted) as usize).map(|&(_, page)| page).collect();
+    idle.sort_unstable();
+    let mut kept: Vec<u32> =
+        idle.iter().rev().take(room.saturating_sub(wanted) as usize).map(|&word| word as u32).collect();
     for &page in &kept {
         held[page as usize] = true;
     }
@@ -635,7 +637,13 @@ pub(crate) struct Ends {
     pages: Vec<Option<(u32, Arc<Places>)>>,
     /// The last [`Ending`] computed, with the stamp of its inputs.
     asked: (u64, Arc<Ending>),
+    /// Whether the latest drawing still has pages to place (see [`Ends::ending`]).
+    placing: bool,
 }
+
+/// What placing one edge page's endpoints takes from a frame's upload budget: about what packing
+/// this many bytes costs.
+const PLACING: u64 = 512 << 10;
 
 /// The distinct endpoint places of one page of edges, ascending, and for each vertex page they fall
 /// in, a run `[page, start, end]` indexing into `places`.
@@ -647,22 +655,41 @@ struct Places {
 impl Ends {
     /// What the edges resident in `drawing` need from the vertex table they reference through
     /// `ends`, which draws in `target`: dense pages, sparse endpoint rows, and the endpoints of
-    /// kept edges. Recomputed only when the drawing's layout or the vertex table's length changes.
+    /// kept edges. Recomputed only when the drawing's layout changes. Rows appended to the vertex
+    /// table change nothing here: no placed row moves, and an edge that named a row before it
+    /// arrived resolves its reference again, which is another input.
     /// Each edge page counts its distinct endpoints once toward their vertex page, so a vertex page
     /// that many edge pages share may be made resident as a whole with fewer than `DENSE` distinct
     /// rows in use.
-    fn ending(&mut self, drawing: &Drawing, target: &Order, ends: &[&Reference]) -> Arc<Ending> {
+    ///
+    /// A drawing the camera laid out places its new pages within `budget`, what the frame may still
+    /// spend of its upload budget, each page taking [`PLACING`]. Until every page is placed the
+    /// answer is the last one, and the drawing waits (see [`Drawn::placing`]): the view draws the
+    /// drawing it has. A write to the references or another order leaves no page placed and
+    /// nothing drawn to wait behind, so every page is placed at once.
+    fn ending(&mut self, drawing: &Drawing, target: &Order, ends: &[&Reference], budget: &mut u64) -> Arc<Ending> {
         let inputs = (drawing.order.id(), target.id(), ends.iter().map(|r| r.version).collect());
-        if inputs != self.inputs {
+        let moved = inputs == self.inputs;
+        if !moved {
             self.inputs = inputs;
             self.pages.clear();
         }
-        let asked = stamp_of((&self.inputs, drawing.layout(), target.len()));
+        let asked = stamp_of((&self.inputs, drawing.layout()));
+        self.placing = false;
         if asked == self.asked.0 {
             return self.asked.1.clone();
         }
-        let found: Vec<Arc<Places>> =
-            drawing.held_pages().map(|page| self.of(&drawing.order, target, ends, page)).collect();
+        let mut found: Vec<Arc<Places>> = Vec::new();
+        for page in drawing.held_pages() {
+            if moved && !self.placed(&drawing.order, page) {
+                if *budget == 0 {
+                    self.placing = true;
+                    return self.asked.1.clone();
+                }
+                *budget = budget.saturating_sub(PLACING);
+            }
+            found.push(self.of(&drawing.order, target, ends, page));
+        }
         let mut counts = vec![0_u32; target.pages() as usize];
         for &[page, start, end] in found.iter().flat_map(|f| &f.runs) {
             counts[page as usize] += end - start;
@@ -699,6 +726,12 @@ impl Ends {
         let (few, many) =
             if found.places.len() < places.len() { (&found.places[..], places) } else { (places, &found.places[..]) };
         few.iter().any(|d| many.binary_search(d).is_ok())
+    }
+
+    /// Whether the endpoints of edge page `page` of `order` are placed, with the rows it has now.
+    fn placed(&self, order: &Order, page: u32) -> bool {
+        let rows = order.len().saturating_sub(page * PAGE_ROWS).min(PAGE_ROWS);
+        matches!(self.pages.get(page as usize), Some(Some((had, _))) if *had == rows)
     }
 
     /// The endpoint places in `target` of edge page `page` of `order`, through `ends`. Cached until
@@ -781,12 +814,30 @@ pub(crate) struct Drawn {
     pinned: Pinned,
     /// The table as of the last frame, to find which rows were written since.
     table: Option<Table>,
+    /// The edge rows last found to end at a vertex (see [`Drawn::light_edges`]): the reference's
+    /// version, the drawing they were found in, the vertex, and the rows. While none of those
+    /// changes, as when rows are only appended to the vertex table, lighting the vertex reads no
+    /// page again.
+    lit: Mutex<Vec<Lit>>,
 }
+
+/// The edge rows found to end at a vertex: the reference's version, the drawing they were found
+/// in, the vertex, and the rows.
+type Lit = (Version, Version, u32, Arc<[u32]>);
+
+/// The most vertices and references whose lit edges a table remembers.
+const LIT: usize = 4;
 
 impl Drawn {
     /// The drawing marks sync to: `next` if any, else `current`.
     pub(crate) fn latest(&self) -> Option<&Arc<Drawing>> {
         self.next.as_ref().or(self.current.as_ref())
+    }
+
+    /// Whether the endpoints of the latest drawing's edges are still being placed in their vertex
+    /// table. Its dataset swaps in nothing until they are: the vertex table does not hold them yet.
+    pub(crate) fn placing(&self) -> bool {
+        self.ends.placing
     }
 
     /// The slots of `drawing` (this table's edge drawing) whose rows end at any of `places` in the
@@ -820,16 +871,32 @@ impl Drawn {
         {
             return false;
         }
+        let mut lit = self.lit.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let found = (reference.version, drawing.made, index);
+        if let Some((.., rows)) = lit.iter().find(|(version, made, vertex, _)| (*version, *made, *vertex) == found) {
+            rows.iter().for_each(|&r| light(r));
+            return true;
+        }
+        let mut rows = Vec::new();
         for slot in self.naming(drawing, &[target.rank(index)]) {
             let first = slot * PAGE_ROWS;
             for h in first..first + drawing.filled(slot as usize) {
                 if let Some(r) = drawing.source(h)
                     && reference.target_row(r as usize) == index
                 {
-                    light(r);
+                    rows.push(r);
                 }
             }
         }
+        for &r in &rows {
+            light(r);
+        }
+        // An edge has two ends, each a reference. Rows found in another drawing no longer serve.
+        lit.retain(|(_, made, ..)| *made == drawing.made);
+        if lit.len() == LIT {
+            lit.remove(0);
+        }
+        lit.push((reference.version, drawing.made, index, rows.into()));
         true
     }
 
@@ -867,8 +934,12 @@ impl Drawn {
 impl View {
     /// Lays out each paged table's drawing from the camera's choices. A new drawing replaces the
     /// current one when its inputs changed, or when the current one finished fading. A table that
-    /// stops being paged loses its drawing and draws all its rows, in its own order.
-    pub(super) fn lay_out_drawings(&mut self) {
+    /// stops being paged loses its drawing and draws all its rows, in its own order. Placing the
+    /// endpoints of edge pages the camera brought in takes at most half of `upload`, what the frame
+    /// may still upload.
+    pub(super) fn lay_out_drawings(&mut self, upload: &mut u64) {
+        let half = *upload / 2;
+        let mut budget = half;
         let choices = std::mem::take(&mut self.choices);
         self.drawings.retain(|key, _| choices.contains_key(key));
         let fades = !self.ease().is_zero();
@@ -887,6 +958,7 @@ impl View {
             let (scene, room) = (self.scene_version, self.room(key));
             let table = self.snapshot(&key.0).and_then(|d| d.table(&key.1)).cloned();
             let drawn = self.drawings.entry(key.clone()).or_default();
+            drawn.ends.placing = false;
             let written = match (&drawn.table, &table) {
                 (Some(before), Some(now)) => written(before, now, &chosen.order),
                 _ => Written::Every,
@@ -927,9 +999,10 @@ impl View {
             let Some(target) = choices.get(&target_key) else { continue };
             let drawn = self.drawings.get_mut(key).expect("laid out");
             let drawing = drawn.latest().expect("laid out").clone();
-            let ending = drawn.ends.ending(&drawing, &target.order, &references);
+            let ending = drawn.ends.ending(&drawing, &target.order, &references, &mut budget);
             ends.entry(target_key).or_default().push(ending);
         }
+        *upload -= half - budget;
         self.choices = choices;
     }
 
@@ -1258,6 +1331,55 @@ mod tests {
         assert_eq!(drawn.naming(&edges, &[9]), [0], "the page of edges ending at place 9");
         assert_eq!(drawn.naming(&edges, &[7, PAGE_ROWS + 1]), [1, 2]);
         assert!(drawn.naming(&edges, &[5]).is_empty(), "no resident edge ends at place 5");
+    }
+
+    #[test]
+    fn appended_vertices_keep_what_resident_edges_need_and_light() {
+        let (vertices, edges) = (order(4 * PAGE_ROWS), order(3 * PAGE_ROWS));
+        let data = crate::data::Data::new("d");
+        let rows = vertices.len();
+        data.apply(Table::new("V", crate::data::Ids::count(rows)).field("v", vec![0.0; rows as usize])).expect("valid");
+        // Two edges of the first page end apart. Every other edge ends at vertex 9.
+        let to: Vec<u64> =
+            (0..edges.len()).map(|r| [5, 2 * u64::from(PAGE_ROWS)].get(r as usize).map_or(9, |&v| v)).collect();
+        data.apply(Table::new("E", crate::data::Ids::count(edges.len())).reference("to", "V", to)).expect("valid");
+        let snapshot = data.snapshot();
+        let reference = snapshot.table("E").expect("a table").references().next().expect("a reference");
+        let lay = Lay {
+            chosen: &one(&edges, 0..2),
+            pinned: &Pinned::default(),
+            ends: &Ending::default(),
+            room: 0,
+            scene: 0,
+            written: &Written::Nothing,
+        };
+        let drawing = Drawing::lay(None, &lay, false);
+        let mut found = Ends::default();
+        let needs = found.ending(&drawing, &vertices, &[reference], &mut 0);
+        assert_eq!(needs.rows, [5, 9, 2 * PAGE_ROWS], "scattered endpoints");
+        // A camera move brings two more pages. A frame places what its budget covers, and the
+        // drawing waits with the needs it had.
+        let far = Drawing::lay(None, &Lay { chosen: &one(&edges, 0..edges.len()), ..lay }, false);
+        let same = found.ending(&far, &vertices, &[reference], &mut PLACING.clone());
+        assert!(found.placing && Arc::ptr_eq(&needs, &same), "one page placed, one still to place");
+        let whole = found.ending(&far, &vertices, &[reference], &mut PLACING.clone());
+        assert!(!found.placing && whole.rows == needs.rows && !Arc::ptr_eq(&needs, &whole), "the next frame places it");
+        let needs = found.ending(&drawing, &vertices, &[reference], &mut 0);
+        assert!(!found.placing, "pages placed before cost nothing");
+        let Order::Pyramid { pyramid, .. } = &vertices else { unreachable!("a pyramid") };
+        let grown = Order::Pyramid { pyramid: pyramid.clone(), rows: rows + 1 };
+        assert!(
+            Arc::ptr_eq(&needs, &found.ending(&drawing, &grown, &[reference], &mut 0)),
+            "the needs are not found again"
+        );
+        // A vertex lights the edges ending at it, the second time from the rows found the first.
+        let drawn = Drawn { ends: found, ..Drawn::default() };
+        let lit = |vertex: u32| {
+            let mut rows = Vec::new();
+            assert!(drawn.light_edges(&drawing, &grown, reference, vertex, |r| rows.push(r)));
+            rows
+        };
+        assert_eq!((lit(5), lit(5), lit(2 * PAGE_ROWS), lit(7)), (vec![0], vec![0], vec![1], Vec::new()));
     }
 
     #[test]

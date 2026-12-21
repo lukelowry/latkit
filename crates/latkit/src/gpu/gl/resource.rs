@@ -95,7 +95,10 @@ impl Buffer {
 }
 impl Drop for BufferData {
     fn drop(&mut self) {
-        self.gl.delete_buffer(self.raw.as_ref());
+        // One destroyed is deleted already.
+        if !self.destroyed.get() {
+            self.gl.delete_buffer(self.raw.as_ref());
+        }
     }
 }
 
@@ -318,8 +321,11 @@ impl Texture {
 }
 impl Drop for TextureData {
     fn drop(&mut self) {
-        self.gl.delete_texture(self.raw.as_ref());
-        self.gl.delete_renderbuffer(self.renderbuffer.as_ref());
+        // One destroyed is deleted already.
+        if !self.destroyed.get() {
+            self.gl.delete_texture(self.raw.as_ref());
+            self.gl.delete_renderbuffer(self.renderbuffer.as_ref());
+        }
     }
 }
 impl TextureInterface for Texture {
@@ -443,7 +449,10 @@ impl Group {
                 )
             })
             .collect();
-        bindings.sort_unstable_by_key(|(binding, _)| *binding);
+        // Entries usually come in binding order.
+        if !bindings.is_sorted_by_key(|(binding, _)| *binding) {
+            crate::order::by_key(&mut bindings, |(binding, _)| u64::from(*binding));
+        }
         Self(Rc::new(bindings))
     }
 }

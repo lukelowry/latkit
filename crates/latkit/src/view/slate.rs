@@ -32,7 +32,7 @@ use std::sync::Arc;
 use super::camera::{Area, Camera, Projected};
 use super::passes::{Drawn, Work, offset};
 use super::resources::{MARK_STRIDE, Resources};
-use super::sync::{Course, Plan};
+use super::trace::{Course, Plan};
 use super::variants::{Draw, MarkVariants};
 use super::{Frame, View};
 use crate::Space;
@@ -40,8 +40,8 @@ use crate::expr::compile::{Deps, Reads};
 use crate::gpu::Inner;
 use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::retired::Retired;
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::scene::mark::Mark;
+use crate::shader::{self as wgsl, Shader};
 use crate::stamp::stamp_of;
 
 /// How many of a plan's first points may start the run it shares with the plan before it.
@@ -392,7 +392,7 @@ impl Layer {
             .map(|s| s.start.max(held.start)..s.end.min(held.end))
             .filter(|s| s.end > s.start)
             .collect();
-        stale.sort_unstable_by_key(|s| s.start);
+        crate::order::by_key(&mut stale, |s| crate::order::signed(s.start));
         let mut merged: Vec<Range<i64>> = Vec::new();
         for span in stale {
             match merged.last_mut() {
@@ -528,16 +528,19 @@ impl Textures {
         let format = planning.format(content);
         let mut owned = Vec::new();
         let mut texture = || {
-            let texture = planning.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit slate"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            let texture = planning.retired.texture(
+                planning.device,
+                &wgpu::TextureDescriptor {
+                    label: Some("latkit slate"),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+            );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             owned.push(texture);
             view

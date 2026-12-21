@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::mark::{Context, Drawing};
 use crate::expr::compile::{Compiler, Fields, Program};
-use crate::gpu::shaders::STATE_WORDS;
+use crate::shader::STATE_WORDS;
 use crate::{Error, Kind, Mark, Name, Result, Snapshot, Table};
 
 /// A mark compiled against the schemas of its dataset and the datasets its options join, with the
@@ -63,9 +63,9 @@ pub(crate) fn compile(mark: &Mark, all: &[Snapshot], context: Context<'_>) -> Re
     }
     Ok(Some(Compiled {
         #[cfg(feature = "gpu")]
-        kernel: crate::gpu::kernel::source(&program, width),
+        kernel: crate::shader::kernel::source(&program, width),
         #[cfg(feature = "gpu")]
-        texels: crate::gpu::kernel::texel_channels(&program, width),
+        texels: crate::shader::kernel::texel_channels(&program, width),
         program: Arc::new(program),
         drawing,
         schemas,

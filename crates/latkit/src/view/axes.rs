@@ -8,8 +8,8 @@ use super::View;
 use super::camera::Area;
 use crate::gpu::Inner;
 use crate::gpu::atlas::Glyphs;
-use crate::gpu::shaders as wgsl;
 use crate::host::TextRun;
+use crate::shader as wgsl;
 use crate::{Axis, Camera, Color, Format, Plot, Space, Theme};
 
 /// A tick's length, and the gap between a tick and its label, in ems of the theme's text size.
@@ -58,7 +58,7 @@ fn written(axis: &Axis) -> Vec<String> {
     let unit = axis.unit.as_deref().unwrap_or_default();
     let Some(given) = &axis.ticks else { return vec![format!("{}{unit}", label(-88.888, 0.001, axis))] };
     let mut values: Vec<f64> = given.iter().map(|&(v, _)| v).collect();
-    values.sort_unstable_by(f64::total_cmp);
+    crate::order::numbers(&mut values);
     let step = values.windows(2).map(|w| w[1] - w[0]).filter(|&d| d > 0.0).fold(f64::INFINITY, f64::min);
     let step = if step.is_finite() { step } else { 1.0 };
     let mut texts: Vec<(f64, String)> =
@@ -258,7 +258,9 @@ impl View {
         let (mut grid, mut sprites) = (Vec::new(), Vec::new());
         if !plot.x.hidden {
             let step = step(x[1] - x[0], (right - left) / (font * 8.0));
-            for (v, text) in axis_ticks(&plot.x, x, step) {
+            // The camera's range holds the ticks, and `x`, the range drawn, places them.
+            let held = if let Camera::Plot { x, .. } = self.camera { x } else { x };
+            for (v, text) in axis_ticks(&plot.x, held, step) {
                 let at = across(v);
                 if plot.x.grid {
                     grid.push(line([at, top], [at, bottom], theme.grid.width, theme.grid.color));

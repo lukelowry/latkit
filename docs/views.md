@@ -64,7 +64,9 @@ by default. Parametric plots have no playhead line.
 Intent events (`click`, `open`, `menu`, `drag`, `connect`, `delete`) fire once per action, in the
 order the user acted. Change events (`hovered`, `selection`, `camera`, `at`, `waiting`,
 `failures`) carry the latest state, which the property of the same name also holds. Setting a
-property fires no event. An `error` event means the view can't draw.
+property fires no event. An `error` event means the view can't draw. A `menu` event lists the
+rows under the pointer. From the menu key or Shift+F10 it lists the row the keys point at, or no
+row: offer the actions for `view.selection` then.
 
 ```ts
 view.on('click', ({ hit }) => console.log(hit.row, hit.point));

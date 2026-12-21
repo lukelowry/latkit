@@ -16,111 +16,166 @@ pub fn job(bytes: Vec<u8>) -> Vec<u8> {
     latkit::host::Job::from_bytes(bytes).answer()
 }
 
-/// A live recording's copy in a worker, which appends each batch and encodes the spans to archive,
-/// so the page only installs what it returns.
+/// A live recording's session in a worker (see `latkit::RecordingSession`): it appends each batch,
+/// encodes the spans to archive, and says what the page stores and publishes.
 #[wasm_bindgen]
-pub struct Ingest(latkit::Recording);
+pub struct Session(latkit::RecordingSession);
 
 #[wasm_bindgen]
-impl Ingest {
-    /// The recording from checkpoint `base` (see `Recording::open`).
+impl Session {
+    /// Opens the session of the recording `index` describes, the JSON of its `live.json`, from
+    /// the dataset in `base`: its checkpoint's, or the one `at` describes, a head captured since.
     #[wasm_bindgen(constructor)]
-    pub fn new(base: &[u8], metadata: &str) -> Result<Ingest, JsValue> {
-        latkit::Recording::open(base, metadata).map(Ingest).map_err(failure)
+    #[expect(clippy::needless_pass_by_value, reason = "wasm-bindgen passes an optional string owned")]
+    pub fn new(base: &[u8], index: &str, at: Option<String>) -> Result<Session, JsValue> {
+        latkit::RecordingSession::open(base, index.as_bytes(), at.as_deref()).map(Session).map_err(failure)
     }
 
-    /// Accepts raw input once. With `frames` it returns the batch as readers install it: the
-    /// fields `fields` names by file, or every field without it, and the heads of the fields
-    /// `heads` names (see `Appended::encode_fields`).
-    #[expect(clippy::needless_pass_by_value, reason = "wasm-bindgen passes an optional list owned")]
-    pub fn append(
-        &mut self,
-        seq: u64,
-        bytes: &[u8],
-        frames: bool,
-        fields: Option<Vec<u32>>,
-        heads: &[u32],
-    ) -> Result<Option<Vec<u8>>, JsValue> {
-        let patch = latkit::Patch::from_bytes(bytes).map_err(failure)?;
-        let accepted = self.0.append(seq, patch).map_err(failure)?;
-        Ok(frames.then(|| accepted.encode_fields(fields.as_deref(), heads)))
+    /// The `live.json` of a new recording named `recording`, whose spans hold `chunk` entries, or
+    /// each field's own without one, with at most `limit` bytes of entries not yet archived.
+    pub fn index(recording: &str, chunk: Option<f64>, limit: f64) -> Result<Vec<u8>, JsValue> {
+        // A count that is not a whole number is refused as zero is.
+        let whole = |n: f64| if n.fract() == 0.0 { n as u64 } else { 0 };
+        let chunk = chunk.map(|chunk| u32::try_from(whole(chunk)).unwrap_or(0));
+        latkit::LiveIndex::new(recording, chunk, whole(limit)).map(|index| index.to_bytes()).map_err(failure)
     }
 
-    /// Drops spans made durable. False for a publication of a batch yet to be appended, which
-    /// drops what the batches so far hold of it.
-    pub fn publish(&mut self, seq: u64, ends: &str, terminal: bool) -> Result<bool, JsValue> {
-        self.0.publish(seq, &latkit::RecordingHead::published_ends(ends).map_err(failure)?, terminal).map_err(failure)
-    }
-
-    /// How many fields have joined the recording.
-    pub fn count(&self) -> usize {
-        self.0.field_count()
-    }
-    /// The fields, in file order, as `live.json` lists them.
-    pub fn fields(&self) -> String {
-        self.0.fields_json()
-    }
-    /// Dataset name embedded in the base.
+    /// The name of the recording's dataset.
     pub fn name(&self) -> String {
-        self.0.snapshot().name().to_string()
-    }
-    /// The current restorable head.
-    pub fn checkpoint(&self) -> Vec<u8> {
-        self.0.snapshot().to_bytes()
-    }
-    /// Sequence, timestamps and durable coverage of the head.
-    pub fn frontier(&self) -> String {
-        self.0.frontier()
-    }
-    /// Whether archiving can publish a complete span.
-    pub fn ready(&self) -> bool {
-        self.0.has_spans()
+        self.0.name()
     }
 
-    /// Pins a cursor to the currently publishable spans.
-    pub fn archive(&self, terminal: bool) -> Spans {
-        Spans(self.0.archive(terminal))
+    /// Runs `command`, a `RecordingCommand`, with `input` the bytes beside it. Answers `reply`, a
+    /// `RecordingReply`, and what the page stores, in this order: `files` to put, documents to
+    /// `publish`, then `index`, the next `live.json`. Each file is a path and its bytes. `packets`
+    /// holds each taker's copy of an appended batch, and `bytes` a captured head.
+    ///
+    /// The command and the reply cross as objects. Reading the command's few properties takes
+    /// less of the module than a JSON reader for it.
+    #[expect(clippy::needless_pass_by_value, reason = "wasm-bindgen passes optional bytes owned")]
+    pub fn run(&mut self, command: &JsValue, input: Option<Vec<u8>>) -> Result<JsValue, JsValue> {
+        let command = read(command)
+            .ok_or_else(|| failure(latkit::Error::invalid("the recording's command is not one of its steps")))?;
+        let answer = self.0.run(command, input.as_deref()).map_err(failure)?;
+        let bytes = |bytes: &[u8]| JsValue::from(js_sys::Uint8Array::from(bytes));
+        let files = |files: &[(String, Vec<u8>)]| -> JsValue {
+            let list = js_sys::Array::new();
+            for (path, file) in files {
+                list.push(&js_sys::Array::of2(&path.as_str().into(), &bytes(file)));
+            }
+            list.into()
+        };
+        let packets = js_sys::Array::new();
+        for packet in &answer.packets {
+            packets.push(&bytes(packet));
+        }
+        let out = js_sys::Object::new();
+        set(&out, "reply", &reply(&answer.reply));
+        set(&out, "packets", &packets);
+        set(&out, "files", &files(&answer.files));
+        set(&out, "publish", &files(&answer.publish));
+        if let Some(index) = &answer.index {
+            set(&out, "index", &bytes(index));
+        }
+        if let Some(head) = &answer.bytes {
+            set(&out, "bytes", &bytes(head));
+        }
+        Ok(out.into())
     }
 }
 
-/// A page-sharing archive snapshot; files are encoded as storage accepts them.
-#[wasm_bindgen]
-pub struct Spans(latkit::Archive);
-
-#[wasm_bindgen]
-impl Spans {
-    /// Coverage at the pinned sequence.
-    pub fn coverage(&self, terminal: bool) -> String {
-        self.0.head().ends_json(terminal)
-    }
-    /// Sequence, timestamps and durable coverage of the head.
-    pub fn frontier(&self) -> String {
-        self.0.head().frontier()
-    }
-    /// Final archive base at the pinned cursor.
-    pub fn base(&self) -> Vec<u8> {
-        self.0.head().base_bytes()
-    }
-    /// Archive index for the pinned head.
-    pub fn manifest(&self, base: &str, template: &str) -> String {
-        self.0.head().manifest(base, template)
-    }
-    /// Reserves space for the next encoded file before it is materialized, or zero at the end.
-    #[wasm_bindgen(js_name = nextBytes)]
-    pub fn next_bytes(&mut self) -> usize {
-        self.0.next_bytes()
-    }
-
-    /// Encodes the next immutable file, or returns false at the end.
-    pub fn next(&mut self, write: &js_sys::Function) -> Result<bool, JsValue> {
-        let Some((path, bytes)) = self.0.next() else { return Ok(false) };
-        write.call2(&JsValue::NULL, &path.into(), &js_sys::Uint8Array::from(bytes.as_slice()))?;
-        Ok(true)
-    }
+fn set(object: &js_sys::Object, key: &str, value: &JsValue) {
+    let _ = js_sys::Reflect::set(object, &key.into(), value);
 }
 
-/// `e` as the worker posts it: `code|message`.
+fn get(object: &JsValue, key: &str) -> JsValue {
+    js_sys::Reflect::get(object, &key.into()).unwrap_or(JsValue::UNDEFINED)
+}
+
+/// `value` as a list, each item through `item`: nothing for a missing one, and `Err` for
+/// anything else.
+fn list<T>(value: &JsValue, item: impl Fn(JsValue) -> Option<T>) -> Result<Option<Vec<T>>, ()> {
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    let items = js_sys::Array::is_array(value).then(|| js_sys::Array::from(value)).ok_or(())?;
+    items.iter().map(item).collect::<Option<Vec<T>>>().map(Some).ok_or(())
+}
+
+/// The command in `value`, unless it is not a `RecordingCommand`.
+fn read(value: &JsValue) -> Option<latkit::RecordingCommand> {
+    use latkit::RecordingCommand as Command;
+    let name = |value: JsValue| value.as_string().map(latkit::Name::from);
+    let taker = |taker: JsValue| {
+        let names = list(&get(&taker, "names"), |pair| Some((name(get(&pair, "0"))?, name(get(&pair, "1"))?)));
+        let held = list(&get(&taker, "held"), |file| file.as_f64().map(|file| file as u32));
+        Some(latkit::LiveTaker { names: names.ok()?, held: held.ok()? })
+    };
+    Some(match get(value, "kind").as_string()?.as_str() {
+        "append" => {
+            Command::Append { seq: get(value, "seq").as_string()?, takers: list(&get(value, "takers"), taker).ok()? }
+        }
+        "capture" => Command::Capture,
+        "archive" => Command::Archive { terminal: get(value, "final").as_bool()? },
+        "next" => Command::Next { bytes: get(value, "bytes").as_f64()? as u64 },
+        "publish" => Command::Publish,
+        "unpin" => Command::Unpin,
+        "checkpoint" => Command::Checkpoint,
+        "end" => Command::End,
+        "adopt" => Command::Adopt,
+        _ => return None,
+    })
+}
+
+/// `reply` as the page reads it.
+fn reply(reply: &latkit::RecordingReply) -> JsValue {
+    let out = js_sys::Object::new();
+    if let Some(ready) = reply.ready {
+        set(&out, "ready", &ready.into());
+    }
+    if let Some(fields) = &reply.fields {
+        let list = js_sys::Array::new();
+        for field in fields {
+            let item = js_sys::Object::new();
+            set(&item, "table", &field.table.as_str().into());
+            set(&item, "field", &field.field.as_str().into());
+            set(&item, "chunk", &field.chunk.into());
+            list.push(&item);
+        }
+        set(&out, "fields", &list);
+    }
+    if let Some(takers) = &reply.takers {
+        let list = js_sys::Array::new();
+        for taker in takers {
+            let item = js_sys::Object::new();
+            if let Some(names) = &taker.names {
+                let pairs = js_sys::Array::new();
+                for (table, field) in names {
+                    pairs.push(&js_sys::Array::of2(&table.as_str().into(), &field.as_str().into()));
+                }
+                set(&item, "names", &pairs);
+            }
+            if let Some(held) = &taker.held {
+                set(&item, "held", &held.iter().map(|&file| JsValue::from(file)).collect::<js_sys::Array>());
+            }
+            list.push(&item);
+        }
+        set(&out, "takers", &list);
+    }
+    if let Some(at) = &reply.at {
+        set(&out, "at", &at.as_str().into());
+    }
+    if let Some(next) = reply.next_bytes {
+        set(&out, "nextBytes", &(next as f64).into());
+    }
+    out.into()
+}
+
+/// `e` as the worker posts it: its `code` and `message`.
 #[expect(clippy::needless_pass_by_value, reason = "Result::map_err passes ownership to this callback")]
 fn failure(e: latkit::Error) -> JsValue {
-    JsValue::from_str(&format!("{}|{}", e.code(), e))
+    let out = js_sys::Object::new();
+    set(&out, "code", &e.code().into());
+    set(&out, "message", &e.to_string().into());
+    out.into()
 }

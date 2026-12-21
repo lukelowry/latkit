@@ -7,8 +7,8 @@
 use super::retired::Retired;
 use super::work::{Count, Queue};
 
-pub(crate) const WIDTH: u32 = super::shaders::WORD_WIDTH;
-pub(crate) const HEIGHT: u32 = super::shaders::WORD_HEIGHT;
+pub(crate) const WIDTH: u32 = crate::shader::WORD_WIDTH;
+pub(crate) const HEIGHT: u32 = crate::shader::WORD_HEIGHT;
 pub(crate) const ROW_WORDS: u32 = WIDTH * 4;
 pub(crate) const LAYER_WORDS: u32 = ROW_WORDS * HEIGHT;
 
@@ -29,7 +29,12 @@ fn capacity(texture: &wgpu::Texture) -> u64 {
 }
 
 fn extent(words: u64, layers: u32) -> wgpu::Extent3d {
-    let rows = words.max(1).div_ceil(u64::from(ROW_WORDS)).next_power_of_two();
+    // Up to a layer, a power of two of rows, so a small store that grows is made again a few
+    // times. Past it, whole layers: a store that grows that far asks with room to spare of its
+    // own, and rounding that up to a power of two again held up to twice what it asked for.
+    let rows = words.max(1).div_ceil(u64::from(ROW_WORDS));
+    let rows =
+        if rows <= u64::from(HEIGHT) { rows.next_power_of_two() } else { rows.next_multiple_of(u64::from(HEIGHT)) };
     let depth = rows.div_ceil(u64::from(HEIGHT));
     assert!(depth <= u64::from(layers), "word store exceeds the texture layer limit");
     // Native GLES infers the texture target from its allocation; two layers keep its array
@@ -48,7 +53,7 @@ pub(crate) fn origin(word: u32) -> wgpu::Origin3d {
     wgpu::Origin3d { x: word / 4 % WIDTH, y: word / ROW_WORDS % HEIGHT, z: word / LAYER_WORDS }
 }
 
-fn make(device: &wgpu::Device, label: &str, words: u64) -> wgpu::Texture {
+fn make(device: &wgpu::Device, retired: &Retired, label: &str, words: u64) -> wgpu::Texture {
     let desc = wgpu::TextureDescriptor {
         label: Some(label),
         size: extent(words, device.limits().max_texture_array_layers),
@@ -62,10 +67,7 @@ fn make(device: &wgpu::Device, label: &str, words: u64) -> wgpu::Texture {
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     };
-    #[cfg(target_arch = "wasm32")]
-    return super::gl::array_texture(device, &desc);
-    #[cfg(not(target_arch = "wasm32"))]
-    device.create_texture(&desc)
+    retired.array_texture(device, &desc)
 }
 
 fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
@@ -77,7 +79,7 @@ fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
 
 impl Words {
     pub(crate) fn allocated(device: &wgpu::Device, retired: &Retired, label: &'static str, words: u64) -> Words {
-        let texture = make(device, label, words);
+        let texture = make(device, retired, label, words);
         let view = view(&texture);
         Words { texture, view, label, retired: retired.clone(), scratch: None }
     }
@@ -128,7 +130,7 @@ impl Words {
         if words <= self.capacity() {
             return false;
         }
-        let texture = make(device, self.label, words);
+        let texture = make(device, &self.retired, self.label, words);
         self.view = view(&texture);
         self.retired.retire(std::mem::replace(&mut self.texture, texture));
         true
@@ -232,7 +234,7 @@ impl Words {
             return;
         }
         if self.scratch.as_ref().is_none_or(|texture| capacity(texture) < u64::from(words)) {
-            let next = make(device, "latkit word move", u64::from(words));
+            let next = make(device, &self.retired, "latkit word move", u64::from(words));
             if let Some(before) = self.scratch.replace(next) {
                 self.retired.retire(before);
             }
@@ -448,12 +450,15 @@ mod tests {
         let after = [u32::MAX, 0x8000_0000, 0x7fc0_0001, 0];
         store.write_in(device, queue, &mut encoder, to + 4, &after);
         expected[(to + 4) as usize..(to + 8) as usize].copy_from_slice(&after);
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("word test readback"),
-            size: store.capacity() * 4,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let readback = queue.retired().buffer(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("word test readback"),
+                size: store.capacity() * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            },
+        );
         encoder.copy_texture_to_buffer(
             store.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {

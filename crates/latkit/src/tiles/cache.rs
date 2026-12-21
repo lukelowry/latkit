@@ -166,7 +166,7 @@ impl Cache {
         for tiling in &tilings {
             tiling.idle(&mut idle);
         }
-        idle.sort_unstable();
+        crate::order::by_wide_key(&mut idle, |&(used, bytes)| crate::order::wide(used, bytes as u64));
         // Evict every idle piece up to the one whose bytes bring the cache within its budget.
         let (mut over, mut drew) = (held - budget, None);
         for (used, bytes) in idle {

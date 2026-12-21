@@ -107,7 +107,10 @@ pub(crate) struct Queue {
 
 /// Immutable pass parameters recur across marks and frames. Two generations retain at most
 /// 256 small buffers (64 KiB), without keeping a view or any of its data alive. Hits promote
-/// old entries; rotation retires buffers through the same submission boundary as other data.
+/// old entries. Rotation rests the buffers no pass asked for again, and parameters not seen before
+/// rewrite a rested buffer once no recorded pass can read it (see [`Retired::rest`]). So
+/// parameters that change every frame, such as a count the camera moves, create and destroy
+/// nothing.
 #[derive(Default)]
 struct Uniforms {
     current: HashMap<Vec<u8>, wgpu::Buffer>,
@@ -130,7 +133,7 @@ impl Uniforms {
     fn rotate(&mut self, retired: &Retired) {
         if self.current.len() >= Self::GENERATION {
             for (_, buffer) in self.previous.drain() {
-                retired.retire(buffer);
+                retired.rest(buffer);
             }
             std::mem::swap(&mut self.current, &mut self.previous);
         }
@@ -163,19 +166,13 @@ impl Queue {
 
     /// A counted upload for copies recorded in command order. Its caller retires it after recording.
     pub(crate) fn stage(&self, device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
         self.counters.add(Count::Written, bytes.len() as u64);
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("latkit ordered upload"),
-            contents: bytes,
-            usage: wgpu::BufferUsages::COPY_SRC,
-        })
+        self.retired.buffer_of(device, "latkit ordered upload", bytes, wgpu::BufferUsages::COPY_SRC)
     }
 
     /// Immutable pass parameters. Equal values share a buffer, so recurring raster operations
     /// need no allocation or upload. Different values never overwrite a recorded pass's data.
     pub(crate) fn uniform(&self, device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
         let mut uniforms = self.uniforms.lock().unwrap_or_else(PoisonError::into_inner);
         let retained = bytes.len() <= Uniforms::MAX_BYTES;
         if retained {
@@ -184,12 +181,14 @@ impl Queue {
                 return buffer;
             }
         }
+        if retained && let Some(buffer) = self.retired.rested(bytes.len() as u64) {
+            self.write_buffer(&buffer, 0, bytes);
+            uniforms.current.insert(bytes.to_vec(), buffer.clone());
+            return buffer;
+        }
         self.counters.add(Count::Written, bytes.len() as u64);
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("latkit raster parameters"),
-            contents: bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let buffer = self.retired.buffer_of(device, "latkit raster parameters", bytes, usage);
         if retained {
             uniforms.current.insert(bytes.to_vec(), buffer.clone());
         } else {

@@ -10,7 +10,7 @@
       "options": {
         "statusbar": {
           "label": "$(play) Latkit Lab",
-          "detail": "Build and serve npm/lab",
+          "detail": "Build and serve lab",
           "running": { "label": "$(sync~spin) Latkit Lab" }
         }
       }

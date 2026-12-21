@@ -5,7 +5,7 @@ use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 use rustc_hash::FxBuildHasher;
 
-use super::column::{Column, PAGE_BITS, PAGE_MASK};
+use super::column::{Column, PAGE_BITS, PAGE_MASK, Writes};
 use super::name::{Id, IdRef};
 use super::values::{Array, Values};
 use crate::{Error, Result};
@@ -224,7 +224,7 @@ impl RowIds {
         }
         let len = column.len() + added.len();
         let writes: Vec<(usize, usize)> = (0..added.len()).map(|k| (column.len() + k, k)).collect();
-        Ok(RowIds::Listed(column.write(len, &writes, &Column::new(&source))?))
+        Ok(RowIds::Listed(column.write(len, Writes::Rows(&writes), &Column::new(&source))?))
     }
 
     /// The ids of `rows`, in that order.

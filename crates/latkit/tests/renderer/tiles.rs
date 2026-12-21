@@ -407,14 +407,25 @@ fn tiles_decode_once_per_table_and_only_once_the_camera_is_placed() {
         scene.draw(Areas::of("base", "water")).draw(Vertices::of("place", "P").position(field("x"), field("y")))
     };
     let scene = marks(Scene::new(earth.clone())).theme(plain_theme());
-    // A view with no camera fits its marks, and fetches no tiles before. Tiles count toward no fit,
-    // so only tiles near the point it frames are fetched, never the whole earth.
+    // A view that starts with a fit fetches no tiles before the fit places its camera. Tiles count
+    // toward no fit, so only tiles near the point it frames are fetched, never the whole earth.
     let mut view = View::new(&gpu, scene);
+    view.fit(latkit::Fit::All);
     let tiles = Tiles::new("base", "tiles/{z}/{x}/{y}.pbf");
     view.set_sources([Source::from(&tiles), Source::from(&place)]).expect("sources");
-    frame(&gpu, &mut view);
-    let fetched = served.fetched.lock().expect("unpoisoned").clone();
+    // The frame in which the fit places the camera fetches them, with no later frame to ask.
+    let fetched = || served.fetched.lock().expect("unpoisoned").clone();
+    let start = *view.camera();
+    for _ in 0..SETTLE {
+        assert_eq!(fetched(), Vec::<String>::new(), "none before the camera is placed");
+        step(&gpu, &mut view);
+        if *view.camera() != start {
+            break;
+        }
+    }
+    let fetched = fetched();
     assert!(!fetched.is_empty() && !fetched.iter().any(|url| url.starts_with("tiles/0/")), "{fetched:?}");
+    frame(&gpu, &mut view);
     // As the camera zooms in and out, tiles come and go. A job decodes each tile and shapes its
     // rows, and no frame shapes them again, even when it draws rows an earlier frame loaded.
     let camera = |zoom| Camera::Map { center: [10.0, 10.0], zoom, pitch: 0.0, bearing: 0.0 };

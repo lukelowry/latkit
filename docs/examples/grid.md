@@ -8,9 +8,9 @@
 ACTIVSg70k has 70,000 buses and 88,207 branches. Line color and width encode voltage. On this tilted Mercator map, `priority` keeps the high-voltage lines visible.
 
 ```sh
-node docs/gallery/render.ts grid
+node lab/gallery/render.ts grid
 ```
 
-```{literalinclude} ../gallery/grid.ts
+```{literalinclude} ../../lab/gallery/grid.ts
 :language: typescript
 ```

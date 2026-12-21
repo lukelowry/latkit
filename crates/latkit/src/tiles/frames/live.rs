@@ -230,7 +230,7 @@ fn install_selection(
             }
         }
     }
-    pages.sort_by_key(|(key, ..)| *key);
+    crate::order::by_wide_key(&mut pages, |(key, ..)| crate::order::wide(u64::from(key.level), key.index));
     pages.dedup_by_key(|(key, ..)| *key);
     if drawn.bare {
         drawn.bare = requests.iter().any(|key| {

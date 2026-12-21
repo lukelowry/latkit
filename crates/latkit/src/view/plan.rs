@@ -32,8 +32,8 @@ use crate::derive::Derived;
 use crate::derive::tiled::{Draw, Place, Planned, Plans};
 use crate::expr::compile::Words;
 use crate::gpu::arena::{path_page_bytes, rounded};
-use crate::gpu::shaders as wgsl;
 use crate::gpu::{Ask, Ledger};
+use crate::shader as wgsl;
 use crate::stamp::{stamp_of, stamp_with};
 use crate::{Expr, Kind, Mark, Space};
 

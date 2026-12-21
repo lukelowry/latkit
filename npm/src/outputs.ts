@@ -126,15 +126,20 @@ export type Phase =
      */ 'cancel';
 
 /**
- * Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+ * Where a hit lies on a line tracing a sampled field: the frames it stands for, and the axis
  * coordinate and values the line draws at the hit itself.
  */
 export interface Sample {
   /**
-   * The frame nearest the hit, numbered from the first ever recorded, or where the line draws
-   * buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
+   * The frame hit, numbered from the first ever recorded, or the first of the frames hit where the
+   * line draws a bucket of them. JSON uses a decimal string above 2^53 - 1.
    */
   frame: Id;
+  /**
+   * How many frames the hit stands for: 1 on a frame. On more, `value` is the least or the greatest
+   * among them. JSON uses a decimal string above 2^53 - 1.
+   */
+  frames: Id;
   /**
    * The axis coordinate at the hit, between those of the samples on either side. Where a line of
    * `[x, y]` crosses itself, each branch gives its own.
@@ -209,8 +214,8 @@ export interface TilesDescription {
 }
 
 /**
- * Where the user acted, with which modifier keys and device. For keyboard input, the point is the
- * row the keys point at, or else the pointer, or else the view's middle.
+ * Where the user acted, with which modifier keys and device. For keyboard input, the point is
+ * where the row the keys point at lies, or else the view's middle.
  */
 export interface Trigger {
   /** CSS pixels from the top left. */
@@ -249,12 +254,13 @@ export type ViewEvent =
     }
   | /**
      * A context menu was requested: by a secondary click (or a Control-click on Apple platforms), the
-     * menu key or Shift+F10, or a touch or pen held still. Lists the rows under the trigger's point,
-     * for a menu of actions on them.
+     * menu key or Shift+F10, or a touch or pen held still. Lists the rows under the pointer, for a
+     * menu of actions on them. The keys list the row they point at, or no row, when the menu is for
+     * the selection or the view.
      */ {
       type: 'menu';
       detail: {
-        /** The rows under the point, nearest first. */
+        /** The rows under the pointer, nearest first, or the row the keys point at. */
         hits: Hit[];
         /** How the user asked. */
         trigger: Trigger;

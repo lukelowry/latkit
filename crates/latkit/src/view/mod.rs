@@ -3,6 +3,7 @@
 mod axes;
 mod camera;
 mod clock;
+mod columns;
 mod drawing;
 mod ends;
 mod event;
@@ -17,7 +18,9 @@ mod kept;
 mod labels;
 mod lists;
 mod marks;
+mod pages;
 mod passes;
+mod pending;
 mod plan;
 mod probe;
 mod program;
@@ -26,10 +29,12 @@ mod quiet;
 mod resources;
 mod rig;
 mod slate;
+mod staged;
 mod state;
 mod still;
 mod sync;
 mod timer;
+mod trace;
 mod trace_fit;
 mod transition;
 mod uniforms;
@@ -140,7 +145,7 @@ pub struct View {
     drawings: crate::data::Keyed<(Name, Name), drawing::Drawn>,
     /// The marks' rebuilt tables, per dataset. They replace the current tables once their pages
     /// arrive.
-    staged: crate::data::Keyed<Name, sync::Staged>,
+    staged: crate::data::Keyed<Name, staged::Staged>,
     /// Whether this frame's pages fit in the arena, and if not, how the next frame makes space.
     room: frame::Room,
     /// Set once the view has reported that its data exceeds the GPU budget. Until a new data
@@ -236,7 +241,11 @@ pub struct View {
     planning: plan::Planning,
     /// The most entries a trace may hold, set by the plan.
     trace_entries: u64,
+    /// Whether a trace reads other frames than the tiles last updated for. The next frame updates
+    /// them.
     trace_tiles_changed: bool,
+    /// The camera the tiles last updated for, and whether it waited for a fit to place it.
+    sighted: Option<(Camera, bool)>,
     stats: Stats,
 }
 
@@ -365,6 +374,7 @@ impl View {
             planning: plan::Planning::default(),
             trace_entries: u64::MAX,
             trace_tiles_changed: false,
+            sighted: None,
             stats: Stats::default(),
         };
         view.set_scene(scene);
@@ -801,6 +811,7 @@ impl View {
     /// keeps the view's data unchanged, `Data` sources stay at the versions taken when it began,
     /// but tiles still arrive.
     fn refresh(&mut self, inner: &mut crate::gpu::Inner) {
+        self.trace_tiles_changed = false;
         self.update_tiles(inner);
         let mut compiled = false;
         for data in self.derived.tiles.take_changed() {
@@ -1292,12 +1303,18 @@ impl View {
         // A compile landing wakes the view while it asked for a stage that compiles, a mark waits to
         // join, or a scene set since waits for its pipelines.
         self.compiling = (asked != StageSet::default() || joining || self.incoming.is_some()).then_some(landed);
-        let compiling = unready.meets(self.used()) || joining || self.incoming.is_some();
+        let compiling = self.awaits_pipelines();
         if self.waiting.compiling != compiling {
             self.waiting.compiling = compiling;
             self.events.tell(Event::Waiting(self.waiting));
         }
         !unready.has(Stage::Draw)
+    }
+
+    /// Whether frames wait for pipelines: a stage they draw with compiles, a mark waits to join
+    /// them, or a scene set since waits for its own.
+    fn awaits_pipelines(&self) -> bool {
+        self.unready.meets(self.used()) || self.marks.iter().any(|shown| !shown.joined) || self.incoming.is_some()
     }
 
     /// Whether frames can use `stage`: its pipelines had all landed at the last check.
@@ -1369,9 +1386,7 @@ impl View {
             self.compiling.is_some_and(|seen| {
                 let inner = self.gpu.0.lock();
                 inner.pipelines.landed() != seen
-                    && (self.unready.meets(self.used())
-                        || self.marks.iter().any(|shown| !shown.joined)
-                        || self.incoming.is_some()
+                    && (self.awaits_pipelines()
                         || self.probing.due()
                         || self.queries.due()
                         || inner.pipelines.refusing())
@@ -1385,28 +1400,21 @@ impl View {
         self.changed
             || self.focus.hovering
             || self.fonts != crate::host::fonts()
-            || self.guides.retry
             || self.signal.landed()
-            || self.derived.tiles.pending()
             // Sources given since swap in on the next frame once their tiles can draw.
             || (self.incoming_sources.is_some() && self.derived.tiles.loaded())
             || self.rig.easing()
-            || self.measure_due()
-            // Probes and queries wait for their pipelines, and each finished compile wakes the
-            // view while a stage it asked for compiles.
-            || (self.can_use(Stage::Input) && (self.probing.due() || self.queries.due()))
             || compiled()
             || self.fading()
             // A mark evaluates once its columns are synced. Until then, the pages they wait for
             // wake the view.
-            || self.marks.iter().any(|m| (m.drawable() && (m.dirty != 0 || m.reduce)) || m.begin.is_some() || m.transition.is_some())
+            || self.marks.iter().any(|m| (m.drawable() && m.pending.evaluates()) || m.transition.is_some())
             // Heights that changed sort in later frames, a few passes each.
             || self.marks.iter().any(|m| m.height_order.stale())
             || self.sorting()
-            // A slate drawing every column again over several frames shows more each frame.
-            || self.slates_building()
-            || self.gpu.0.lock().arena.uploading()
-            || self.room != frame::Room::Found
+            // Probes and queries wait for their pipelines, and each finished compile wakes the
+            // view while a stage it asked for compiles.
+            || self.due(true)
     }
 
     /// Whether the view wants a frame: one that would differ
@@ -1437,12 +1445,15 @@ impl View {
     }
 
     /// Whether this frame left work for the next one (taking `input` or not): pages over the
-    /// frame's upload budget, pages that did not fit in the arena, a due fit, probe, or query, tile
-    /// pieces to take, a transition to begin, or a title or legend to measure again. Nothing else
-    /// would wake the view for these. Jobs, texts, fetches, and readbacks wake it themselves when
-    /// they arrive.
+    /// frame's upload budget, a staged table to rebuild, pages that did not fit in the arena, a due
+    /// fit, probe, or query, tile pieces to take, a transition to begin, a title or legend to
+    /// measure again, or a slate with columns still to draw, or edge pages whose endpoints are still
+    /// to place. Nothing else would wake the view for these. Jobs, texts, fetches, and readbacks
+    /// wake it themselves when they arrive.
     fn due(&self, input: bool) -> bool {
         self.gpu.0.lock().arena.uploading()
+            || self.drawings.values().any(drawing::Drawn::placing)
+            || self.staged.values().any(staged::Staged::discarded)
             || self.room != frame::Room::Found
             || self.measure_due()
             || (input && self.can_use(Stage::Input) && (self.probing.due() || self.queries.due()))
@@ -1478,13 +1489,11 @@ impl View {
         };
         Waiting {
             // A scene set since draws once its pipelines compile.
-            compiling: self.asked.is_empty()
-                || self.unready.meets(self.used())
-                || self.marks.iter().any(|shown| !shown.joined)
-                || self.incoming.is_some(),
+            compiling: self.asked.is_empty() || self.awaits_pipelines(),
             data: !self.marks.iter().all(given)
                 || marks().any(|m| !m.tables.synced())
-                || self.staged.values().any(|s| !s.is_empty()),
+                || self.staged.values().any(|s| !s.is_empty())
+                || self.drawings.values().any(drawing::Drawn::placing),
             derived: self.trace_tiles_changed || !self.derived.complete(),
             labels: !self.labels.complete(),
             fit: self.fitting.due() || self.fitting.reading(),
@@ -1574,9 +1583,11 @@ impl View {
         if !self.seeks() {
             return None;
         }
-        let Camera::Plot { x, .. } = self.drawn_camera() else { return None };
+        let (Camera::Plot { x: [from, to], .. }, Camera::Plot { x, .. }) = (self.camera, self.drawn_camera()) else {
+            return None;
+        };
         let [left, _, right, _] = self.edges();
-        (x[0]..=x[1]).contains(&self.at).then(|| left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
+        (from..=to).contains(&self.at).then(|| left + (self.at - x[0]) / (x[1] - x[0]) * (right - left))
     }
 
     /// Whether a click moves the coordinate shown: on a plot whose x axis is the axis coordinate,
@@ -1605,7 +1616,9 @@ impl View {
 
     /// The camera the frame draws through. A plot without a value range shows the fitted one, and
     /// its range starts on a whole target pixel column of its slates (see `view/slate.rs`), so
-    /// its traces, its grid, and what the pointer finds line up.
+    /// its traces, its grid, and what the pointer finds line up. That is up to half a pixel from
+    /// where the camera's range starts, so the camera says whether a tick or the playhead on its
+    /// edge is in range, and this one where it lies.
     fn drawn_camera(&self) -> Camera {
         match (self.camera, self.look()) {
             (Camera::Plot { x, follow, .. }, Some(look)) => match look.camera(look.first(x[0])) {
@@ -1667,8 +1680,7 @@ impl Drop for View {
         }
         // Its buffers and textures are retired as its resources drop. In a page, the next animation
         // frame destroys them, even when no view draws then.
-        #[cfg(target_arch = "wasm32")]
-        crate::web::waker(&self.gpu).wake();
+        self.gpu.wake();
     }
 }
 

@@ -38,8 +38,8 @@ use crate::gpu::Inner;
 use crate::gpu::atlas::{self, Glyphs};
 use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders as wgsl;
 use crate::host::TextRun;
+use crate::shader as wgsl;
 use crate::stamp::stamp_of;
 
 /// The most texts the host sets per frame, and the most time setting them and building their
@@ -89,7 +89,9 @@ impl Setting {
     /// The text of `code`.
     fn text(&self, code: u32, inner: &mut Inner) -> Option<Arc<str>> {
         match &self.texts {
-            Texts::Field([data, table, field]) => inner.dictionaries.field(data, table, field).text(code).cloned(),
+            Texts::Field([data, table, field]) => {
+                inner.dictionaries.field(data, table, field).with(|dictionary| dictionary.text(code).cloned())
+            }
             Texts::Number(unit) => match code {
                 0..=9 => Some(code.to_string().into()),
                 wgsl::CHAR_POINT => Some(".".into()),
@@ -104,7 +106,9 @@ impl Setting {
     /// The number of codes so far.
     fn codes(&self, inner: &mut Inner) -> u32 {
         match &self.texts {
-            Texts::Field([data, table, field]) => inner.dictionaries.field(data, table, field).len() as u32,
+            Texts::Field([data, table, field]) => {
+                inner.dictionaries.field(data, table, field).with(|dictionary| dictionary.len() as u32)
+            }
             Texts::Number(_) => wgsl::NUMBER_CODES,
         }
     }

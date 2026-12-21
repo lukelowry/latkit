@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::bytes::DecodeLimits;
-use super::column::Column;
+use super::column::{Column, Writes};
 use super::ids::Ids;
 use super::name::{Id, Name, Version};
 use super::samples::{Run, Samples};
@@ -477,12 +477,15 @@ fn refill(existing: &Table, input: Table) -> Table {
     let mut kept = existing.clone();
     kept.fields.retain(|(name, field)| !matches!(field, Field::Sampled(..)) && input.field_named(name).is_some());
     // The same ids in the same order: every row is written where it is, and none is looked up.
-    let writes: Vec<(usize, usize)> = (0..input.len()).map(|row| (row, row)).collect();
-    write(&kept, input.clone(), &writes, &[]).unwrap_or(input)
+    write(&kept, input.clone(), Writes::Whole, &[]).unwrap_or(input)
 }
 
 /// `existing` with `input`'s fields written for `input`'s rows, found by id. Ids it lacks add rows.
 fn set(existing: &Table, input: Table) -> Result<Table> {
+    // The same ids in the same order, as a feed writes a column: no row is looked up or listed.
+    if existing.ids.same(&input.ids) {
+        return write(existing, input, Writes::Whole, &[]);
+    }
     let index = existing.index()?;
     let mut added = Vec::new();
     let mut writes = Vec::with_capacity(input.len());
@@ -500,12 +503,12 @@ fn set(existing: &Table, input: Table) -> Result<Table> {
     if !ascending {
         writes.sort_unstable();
     }
-    write(existing, input, &writes, &added)
+    write(existing, input, Writes::Rows(&writes), &added)
 }
 
-/// `existing` with `input`'s fields written: each of `writes` is a row of `existing`, or of the
-/// rows `added` after them, and the row of `input` written there, ascending.
-fn write(existing: &Table, input: Table, writes: &[(usize, usize)], added: &[Id]) -> Result<Table> {
+/// `existing` with `input`'s fields written on the rows `writes` names: rows of `existing`, or of
+/// the rows `added` after them.
+fn write(existing: &Table, input: Table, writes: Writes<'_>, added: &[Id]) -> Result<Table> {
     let len = existing.len() + added.len();
     let mut table = existing.clone();
     if !added.is_empty() {
@@ -571,11 +574,11 @@ fn write(existing: &Table, input: Table, writes: &[(usize, usize)], added: &[Id]
         for (_, field) in &mut table.fields {
             match field {
                 Field::Values(column, version) if column.len() < len => {
-                    *column = column.write(len, &[], column)?;
+                    *column = column.write(len, Writes::Rows(&[]), column)?;
                     *version = Version::next();
                 }
                 Field::Reference(reference) if reference.ids.len() < len => {
-                    reference.ids = reference.ids.write(len, &[], &reference.ids)?;
+                    reference.ids = reference.ids.write(len, Writes::Rows(&[]), &reference.ids)?;
                     reference.version = Version::next();
                 }
                 _ => {}

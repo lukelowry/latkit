@@ -20,24 +20,9 @@ pub struct Browser;
 
 thread_local! {
     static CANVAS: RefCell<Option<Canvas2d>> = const { RefCell::new(None) };
-    static JOBS: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+    static JOBS: RefCell<Option<(js_sys::Function, usize)>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Queue> = RefCell::new(Queue::default());
     static ENCODERS: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
-}
-
-/// How many jobs the page's workers run at once: one fewer than the number of cores, from 1 to 4.
-/// The page keeps a worker for each, so it never queues.
-fn workers() -> usize {
-    let cores = web_sys::window()
-        .map(|window| window.navigator().hardware_concurrency())
-        .or_else(|| {
-            js_sys::global()
-                .dyn_into::<web_sys::WorkerGlobalScope>()
-                .ok()
-                .map(|scope| scope.navigator().hardware_concurrency())
-        })
-        .unwrap_or(2.0) as usize;
-    cores.saturating_sub(1).clamp(1, 4)
 }
 
 /// The latkit error for a value the page's script threw or rejected with. An error whose `code` is
@@ -53,12 +38,19 @@ fn failure(error: &JsValue, what: &str) -> Error {
     }
 }
 
-/// Hands waiting jobs to the page's workers while any is free, skipping cancelled jobs.
-fn pump(run: &js_sys::Function) {
+/// Hands waiting jobs to the page's `workers` while any is free, skipping cancelled jobs.
+fn pump(run: &js_sys::Function, workers: usize) {
     loop {
-        let next = QUEUE.with(|queue| queue.borrow_mut().next(workers()));
+        let next = QUEUE.with(|queue| queue.borrow_mut().next(workers));
         let Some((job, resolver)) = next else { return };
-        let bytes = js_sys::Uint8Array::from(&job.into_bytes()[..]);
+        // Each piece is copied once, from where the data stores it to the worker's bytes.
+        let bytes = js_sys::Uint8Array::new_with_length(job.pieces().map(<[u8]>::len).sum::<usize>() as u32);
+        let mut at = 0;
+        for piece in job.pieces().filter(|piece| !piece.is_empty()) {
+            let end = at + piece.len() as u32;
+            bytes.subarray(at, end).copy_from(piece);
+            at = end;
+        }
         let promise = run.call1(&JsValue::NULL, &bytes).map(js_sys::Promise::from);
         let run = run.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -66,24 +58,25 @@ fn pump(run: &js_sys::Function) {
                 Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise)
                     .await
                     .map_err(|error| failure(&error, "a job failed"))
-                    .and_then(|bytes| Job::answered(js_sys::Uint8Array::new(&bytes).to_vec())),
+                    .and_then(|bytes| Job::answered(crate::web::bytes(bytes))),
                 Err(error) => Err(failure(&error, "a job failed")),
             };
             resolver.resolve(answer);
             QUEUE.with(|queue| queue.borrow_mut().done());
-            pump(&run);
+            pump(&run, workers);
         });
     }
 }
 
 impl Browser {
-    /// Runs views' jobs with `run`, which takes a job's bytes as a `Uint8Array` and returns a
+    /// Runs views' jobs with `run`, which takes a job's bytes as a `Uint8Array` of its own, free
+    /// to transfer, and returns a
     /// promise of its answer's bytes: those of [`Job::answer`] on the job rebuilt from them, which
     /// carry the job's result or its failure. `run` should pass jobs to workers that each hold a
     /// module built to run them, as the npm package's do. Jobs queue here, and `run` gets one only
-    /// when a worker is free.
-    pub fn set_jobs(run: js_sys::Function) {
-        JOBS.with(|jobs| *jobs.borrow_mut() = Some(run));
+    /// while fewer than `workers` are running, so a page with that many workers never queues one.
+    pub fn set_jobs(run: js_sys::Function, workers: usize) {
+        JOBS.with(|jobs| *jobs.borrow_mut() = Some((run, workers.max(1))));
     }
 
     /// Encodes videos with encoders made by `create(width, height, fps, bitrate)`. An encoder's
@@ -131,8 +124,7 @@ fn units(answer: JsValue) -> crate::Result<Vec<Unit>> {
             let unit: js_sys::Array =
                 unit.dyn_into().map_err(|_| Error::Io("an encoder unit is not an array [time, key, bytes]".into()))?;
             let time = unit.get(0).as_f64().ok_or_else(|| Error::Io("an encoder unit has no numeric time".into()))?;
-            let bytes = js_sys::Uint8Array::new(&unit.get(2));
-            Ok(Unit { time: time as u64, key: unit.get(1).is_truthy(), annex_b: bytes.to_vec() })
+            Ok(Unit { time: time as u64, key: unit.get(1).is_truthy(), annex_b: crate::web::bytes(unit.get(2)) })
         })
         .collect()
 }
@@ -174,10 +166,17 @@ static FONTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 thread_local! {
     /// Whether a listener counts finished font loads.
     static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a finished font load wakes.
+    static FONTS_WAKE: RefCell<Option<std::task::Waker>> = const { RefCell::new(None) };
+}
+
+/// Sets what a finished font load wakes: every view, which then sets its text again.
+pub(crate) fn wake_on_fonts(waker: std::task::Waker) {
+    FONTS_WAKE.with(|wake| *wake.borrow_mut() = Some(waker));
 }
 
 /// How many times fonts finished loading. The first call starts counting, and each load after it
-/// requests a frame of every view, which sets its text again.
+/// wakes what [`wake_on_fonts`] set.
 pub(super) fn fonts() -> u64 {
     if !LISTENING.replace(true) {
         let fonts = js_sys::Reflect::get(&js_sys::global(), &"fonts".into())
@@ -186,7 +185,10 @@ pub(super) fn fonts() -> u64 {
         if let Some(fonts) = fonts {
             let loaded = Closure::<dyn FnMut()>::new(|| {
                 FONTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                crate::web::wake_all();
+                let wake = FONTS_WAKE.with(|wake| wake.borrow().clone());
+                if let Some(wake) = wake {
+                    wake.wake();
+                }
             });
             let _ = fonts.add_event_listener_with_callback("loadingdone", loaded.as_ref().unchecked_ref());
             loaded.forget();
@@ -399,17 +401,17 @@ async fn file(blob: Result<js_sys::Promise, JsValue>, kind: &str, format: ImageF
         return Err(Error::Unsupported(format!("this browser cannot encode {format} pictures").into()));
     }
     let bytes = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await.map_err(failed)?;
-    Ok(js_sys::Uint8Array::new(&bytes).to_vec())
+    Ok(crate::web::bytes(bytes))
 }
 
 impl Host for Browser {
     fn spawn(&self, job: Job) -> Pending<Vec<u8>> {
-        let Some(run) = JOBS.with(|jobs| jobs.borrow().clone()) else {
+        let Some((run, workers)) = JOBS.with(|jobs| jobs.borrow().clone()) else {
             return Pending::ready(Err(Error::Unsupported("the page gave latkit no way to run jobs".into())));
         };
         let (pending, resolver) = Pending::new();
         QUEUE.with(|queue| queue.borrow_mut().push(job, resolver));
-        pump(&run);
+        pump(&run, workers);
         pending
     }
 

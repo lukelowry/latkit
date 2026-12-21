@@ -56,18 +56,14 @@ impl Answer for Pending<Vec<u8>> {
 }
 
 /// Work under way: its answer, the stamp of the inputs it was started for, and the context its
-/// answer is read with. Work that lands counts as done for its stamp, whether it succeeded or
-/// failed, so no work for that stamp starts again. A job runs once for each set of inputs. Stamp 0
-/// is for work started on request, not for inputs, and is not tracked.
+/// answer is read with.
 pub(crate) struct Working<C, A: Answer = Pending<Vec<u8>>> {
     pending: Option<(u64, A, C)>,
-    /// The stamp of the work that landed last, or 0 for none.
-    done: u64,
 }
 
 impl<C, A: Answer> Default for Working<C, A> {
     fn default() -> Self {
-        Working { pending: None, done: 0 }
+        Working { pending: None }
     }
 }
 
@@ -75,11 +71,6 @@ impl<C, A: Answer> Working<C, A> {
     /// Whether work is pending.
     pub(crate) fn busy(&self) -> bool {
         self.pending.is_some()
-    }
-
-    /// Whether work for `stamp` may start: none is pending, and none for `stamp` landed.
-    pub(crate) fn may_start(&self, stamp: u64) -> bool {
-        self.pending.is_none() && (stamp == 0 || stamp != self.done)
     }
 
     /// The stamp of the pending work.
@@ -111,7 +102,6 @@ impl<C, A: Answer> Working<C, A> {
     pub(crate) fn landed(&mut self) -> Option<(u64, C, Result<Vec<u8>>)> {
         let answer = self.pending.as_ref()?.1.take()?;
         let (stamp, _, context) = self.pending.take().expect("pending work");
-        self.done = stamp;
         Some((stamp, context, answer))
     }
 }

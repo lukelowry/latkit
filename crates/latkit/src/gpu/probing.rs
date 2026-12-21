@@ -7,9 +7,10 @@ use super::{
     raster::{At, Draw, Raster, Render, Scan, Shared},
     reduce::Maximum,
     retired::Retired,
-    shaders::{HIT_WORDS, PROBE_LOCATE_X, PROBE_WORDS, Shader, WordStep},
+    scratch::Scratch,
     words::{LAYER_WORDS, Words},
 };
+use crate::shader::{HIT_WORDS, PROBE_LOCATE_X, PROBE_WORDS, Shader, WordStep};
 
 pub(crate) struct ProbeInputs<'a> {
     pub(crate) geometry: Inputs<'a>,
@@ -20,11 +21,9 @@ pub(crate) struct ProbeInputs<'a> {
     pub(crate) variant: Variant,
 }
 
+/// What a frame's probes keep between passes: each mark's winner and its details. Every
+/// per-instance record is in borrowed scratch (see [`Scratch`]).
 pub(crate) struct Probing {
-    first: Words,
-    counts: Words,
-    prefix: Words,
-    packed: Words,
     winners: Words,
     winner: Words,
     details: Words,
@@ -36,10 +35,6 @@ impl Probing {
     pub(crate) fn new(device: &wgpu::Device, retired: &Retired) -> Self {
         let words = |name| Words::new(device, retired, name);
         Self {
-            first: words("latkit hit first"),
-            counts: words("latkit hit counts"),
-            prefix: words("latkit hit prefix"),
-            packed: words("latkit hit packed"),
             winners: words("latkit probe winners"),
             winner: words("latkit probe winner"),
             details: words("latkit probe details"),
@@ -52,8 +47,8 @@ impl Probing {
         let marks = marks.max(1);
         self.winners.ensure(raster.device, u64::from(marks) * 4);
         self.details.ensure(raster.device, u64::from(marks * HIT_WORDS));
-        raster.fill(&self.first, At::new(&self.winners, 0), marks * 4, 0);
-        raster.fill(&self.first, At::new(&self.details, 0), marks * HIT_WORDS, 0);
+        raster.fill(&self.winner, At::new(&self.winners, 0), marks * 4, 0);
+        raster.fill(&self.winner, At::new(&self.details, 0), marks * HIT_WORDS, 0);
     }
 
     /// Finds the instance of mark `mark` nearest the probe among its first `count`, or with a
@@ -61,33 +56,37 @@ impl Probing {
     pub(crate) fn nearest(
         &mut self,
         raster: &mut Raster<'_>,
+        scratch: &mut Scratch,
         input: &ProbeInputs<'_>,
         count: u32,
         mark: u32,
         reach: [u32; 2],
     ) {
-        self.first.ensure(raster.device, u64::from(count.max(1)) * 4);
-        self.packed.ensure(raster.device, u64::from(HIT_WORDS));
+        let first = scratch.take(raster.device, u64::from(count.max(1)) * 4);
+        let packed = scratch.take(raster.device, u64::from(HIT_WORDS));
         geometry(
             raster,
             input,
             input.variant.entry("probe"),
             [&self.winner, &self.details],
-            &self.first,
+            &first,
             WordStep { value: mark, reach, ..WordStep::of(count) },
             count * 4,
         );
-        self.maximum.greatest(raster, At::new(&self.first, 0), At::new(&self.winners, mark * 4), count);
+        self.maximum.greatest(raster, At::new(&first, 0), At::new(&self.winners, mark * 4), count);
         geometry(
             raster,
             input,
             input.variant.entry("probe"),
             [&self.winners, &self.details],
-            &self.packed,
+            &packed,
             WordStep { source: mark * 4, other: 1, reach, ..WordStep::of(count) },
             HIT_WORDS,
         );
-        self.packed.copy_to(raster.encoder, 0, &self.details, mark * HIT_WORDS, HIT_WORDS);
+        packed.copy_to(raster.encoder, 0, &self.details, mark * HIT_WORDS, HIT_WORDS);
+        for store in [first, packed] {
+            scratch.give(store);
+        }
     }
 
     pub(crate) fn finish(&mut self, raster: &mut Raster<'_>, input: &ProbeInputs<'_>, marks: u32) {
@@ -120,55 +119,59 @@ impl Probing {
     pub(crate) fn hits(
         &mut self,
         raster: &mut Raster<'_>,
+        scratch: &mut Scratch,
         input: &ProbeInputs<'_>,
-        count: u32,
-        room: u32,
-        destination: u32,
+        [count, room, destination]: [u32; 3],
         reach: [u32; 2],
     ) {
-        self.first.ensure(raster.device, u64::from(count.max(1)) * 4);
-        self.counts.ensure(raster.device, u64::from(count.next_multiple_of(4).max(4)));
-        self.prefix.ensure(raster.device, u64::from((count + 1).next_multiple_of(4)));
-        self.packed.ensure(raster.device, u64::from(4 + room * HIT_WORDS));
+        let mut take = |words: u32| scratch.take(raster.device, u64::from(words));
+        let first = take(count.max(1) * 4);
+        let counts = take(count.next_multiple_of(4).max(4));
+        let prefix = take((count + 1).next_multiple_of(4));
+        let packed = take(4 + room * HIT_WORDS);
         geometry(
             raster,
             input,
             input.variant.entry("probe"),
             [&self.winner, &self.details],
-            &self.first,
+            &first,
             WordStep { other: 2, reach, ..WordStep::of(count) },
             count * 4,
         );
-        pack(raster, "counts", &self.first, &self.counts, WordStep::of(count), count.next_multiple_of(4));
-        self.scan.record(raster, At::new(&self.counts, 0), At::new(&self.prefix, 0), count);
+        pack(raster, "counts", &first, &counts, WordStep::of(count), count.next_multiple_of(4));
+        self.scan.record(raster, At::new(&counts, 0), At::new(&prefix, 0), count);
         geometry(
             raster,
             input,
             input.variant.entry("probe"),
-            [&self.prefix, &self.details],
-            &self.packed,
+            [&prefix, &self.details],
+            &packed,
             WordStep { other: 3, value: room, reach, ..WordStep::of(count) },
             4 + room * HIT_WORDS,
         );
-        self.packed.copy_to(raster.encoder, 0, input.output, destination, 4 + room * HIT_WORDS);
+        packed.copy_to(raster.encoder, 0, input.output, destination, 4 + room * HIT_WORDS);
+        for store in [first, counts, prefix, packed] {
+            scratch.give(store);
+        }
     }
 
     pub(crate) fn boxed(
         &mut self,
         raster: &mut Raster<'_>,
+        scratch: &mut Scratch,
         input: &ProbeInputs<'_>,
         count: u32,
         rows: u32,
         destination: u32,
     ) {
-        self.first.ensure(raster.device, u64::from(count.max(1)) * 4);
-        self.counts.ensure(raster.device, u64::from(rows.max(1)) * 4);
+        let first = scratch.take(raster.device, u64::from(count.max(1)) * 4);
+        let counts = scratch.take(raster.device, u64::from(rows.max(1)) * 4);
         geometry(
             raster,
             input,
             input.variant.entry("probe"),
             [&self.winner, &self.details],
-            &self.first,
+            &first,
             WordStep { other: 5, ..WordStep::of(count) },
             count * 4,
         );
@@ -180,20 +183,23 @@ impl Probing {
                 uniform: 19,
                 step: WordStep {
                     layer,
-                    size: [self.counts.texture().width(), self.counts.texture().height()],
+                    size: [counts.texture().width(), counts.texture().height()],
                     ..WordStep::of(count)
                 },
-                bindings: &[wgpu::BindGroupEntry { binding: 18, resource: self.first.binding() }],
-                target: &self.counts.attachment(layer),
+                bindings: &[wgpu::BindGroupEntry { binding: 18, resource: first.binding() }],
+                target: &counts.attachment(layer),
                 vertices: 1,
                 instances: count,
                 clear: true,
             });
         }
         let words = rows.div_ceil(32).next_multiple_of(4);
-        self.packed.ensure(raster.device, u64::from(words.max(4)));
-        pack(raster, "boxed", &self.counts, &self.packed, WordStep::of(rows), words);
-        self.packed.copy_to(raster.encoder, 0, input.output, destination, words);
+        let packed = scratch.take(raster.device, u64::from(words.max(4)));
+        pack(raster, "boxed", &counts, &packed, WordStep::of(rows), words);
+        packed.copy_to(raster.encoder, 0, input.output, destination, words);
+        for store in [first, counts, packed] {
+            scratch.give(store);
+        }
     }
 }
 

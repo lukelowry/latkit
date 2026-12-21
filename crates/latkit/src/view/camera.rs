@@ -3,7 +3,7 @@ use std::f64::consts::{PI, TAU};
 use glam::{DMat4, DVec3, DVec4};
 
 use crate::geo::mercator::{self, MAX_LATITUDE, latitude};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Reach, Space};
 
 /// Where a view looks.
@@ -460,7 +460,7 @@ fn wrap(lon: f64) -> f64 {
 /// World coordinates are what the shaders project. On a plane or plot they are position units
 /// relative to the camera's center. On the earth they are mercator radians (or the globe).
 /// Elevation is up, from the ground at 0.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Projected {
     pub(crate) clip_from_world: DMat4,
     pub(crate) world_from_clip: DMat4,

@@ -41,6 +41,8 @@ mod room;
 mod scene;
 mod schema;
 #[cfg(feature = "gpu")]
+mod shader;
+#[cfg(feature = "gpu")]
 mod shot;
 mod stamp;
 #[cfg(feature = "gpu")]
@@ -60,8 +62,9 @@ mod wire;
 pub use data::Source;
 pub use data::{
     Appended, Archive, BucketInfo, Columns, Data, DecodeLimits, Description, Envelope, EnvelopeRequest,
-    FieldDescription, FrameRun, Id, Ids, Kind, Name, Patch, Recording, RecordingHead, Row, Rows, Snapshot, Table,
-    TableDescription, Value, Values,
+    FieldDescription, FrameRun, Id, Ids, Kind, LiveCheckpoint, LiveCoverage, LiveField, LiveIndex, LiveTaker, Name,
+    Patch, Recording, RecordingAnswer, RecordingCommand, RecordingHead, RecordingReply, RecordingSession, Row, Rows,
+    Snapshot, Table, TableDescription, Value, Values,
 };
 pub use data::{Order, Patches, Query, QueryResult, Reading};
 pub use error::{Error, Path, Result, Step};

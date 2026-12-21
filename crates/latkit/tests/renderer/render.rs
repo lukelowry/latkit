@@ -974,6 +974,46 @@ fn lines_trace_their_samples_across_a_plot() {
 }
 
 #[test]
+fn a_tick_and_the_playhead_on_a_plot_cameras_edge_draw_wherever_its_columns_start() {
+    let gpu = gpu();
+    let data = Data::new("signals");
+    data.apply(Table::new("Signal", Ids::count(1))).expect("valid");
+    for t in 0..=10 {
+        data.apply(Patch::new().append("Signal", [f64::from(t)], [("v", vec![0.5])])).expect("frame");
+    }
+    let plain = plain_theme();
+    let theme = Theme {
+        grid: latkit::GridTheme { color: Color::rgb(0.0, 1.0, 0.0), width: 2.0, ..plain.grid },
+        plot: latkit::PlotTheme { playhead: Color::rgb(0.0, 0.0, 1.0) },
+        ..plain
+    };
+    let x = Axis { ticks: Some(vec![(0.0, None), (10.0, None)]), ..Axis::default() };
+    let y = Axis { grid: false, hidden: true, ..Axis::default() };
+    let scene = Scene::new(Plot { x, y, ..Plot::default() })
+        .theme(theme)
+        .draw(Lines::of("signals", "Signal").trace("v").color(Color::rgb(1.0, 0.0, 0.0)));
+    let mut view = View::new(&gpu, scene);
+    view.set_camera(Camera::Plot { x: [0.0, 10.0], y: Some([0.0, 1.0]), follow: None });
+    view.set_sources([&data]).expect("a source");
+    // A trace draws from a whole pixel column, so the range drawn starts up to half a pixel from
+    // the camera's: after it with the first left edge, and before it with the second.
+    for left in [10.3, 10.7] {
+        view.set_insets([0.0, 10.0, 0.0, left]);
+        for (shown, tick) in [(10.0, 0.0), (0.0, 10.0)] {
+            view.set_at(shown);
+            let pixels = frame(&gpu, &mut view).pixels();
+            let lit = |v: f64, channel: usize| {
+                let [x, y] = view.screen([v, 0.25, 0.0]).expect("in view");
+                let (column, row) = (x.round() as u32, y.round() as u32);
+                (column - 1..=column).any(|x| at(&pixels, x, row)[channel] > 128)
+            };
+            assert!(lit(tick, 1), "the grid line of the tick at {tick}, with the left edge at {left}");
+            assert!(lit(shown, 2), "the playhead at {shown}, with the left edge at {left}");
+        }
+    }
+}
+
+#[test]
 fn a_plot_that_draws_nothing_ahead_ends_at_the_shown_coordinate_and_its_range_follows_it() {
     let gpu = gpu();
     let data = Data::new("signals");

@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::sight::{Domain, Region, SPLIT_PX, Sight, meets};
 use crate::data::{UNWIRED, Version};
-use crate::gpu::shaders::PAGE_ROWS;
+use crate::shader::PAGE_ROWS;
 use crate::tiles::TileKey;
 
 /// Log2 of the cells across a tile's grid. A tile holds at most `4^GRID_BITS` rows of its level,
@@ -114,6 +114,40 @@ struct Anchored {
     anchors: Vec<[u32; 2]>,
     extents: Vec<u32>,
     floor: Vec<u8>,
+}
+
+/// The box (west, south, east, north) around every placed row of `places`. Inverted when no row
+/// is placed.
+fn bounds_of(places: &Places) -> [f64; 4] {
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    let mut take = |r: [f64; 4]| {
+        if r.iter().all(|v| v.is_finite()) {
+            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
+        }
+    };
+    match places {
+        Places::None => {}
+        Places::Points(points) => points.iter().for_each(|p| take([p[0], p[1], p[0], p[1]].map(f64::from))),
+        Places::Boxes(boxes) => boxes.iter().for_each(|r| take(r.map(f64::from))),
+    }
+    b
+}
+
+/// A pyramid as a job answered it: its table's index among those asked, the bounds of the table's
+/// rows in position units (west, south, east, north) if any is placed, and the pyramid.
+pub(crate) type Answered = (u32, Option<[f64; 4]>, Pyramid);
+
+/// A pyramid job's answer for `tables`, as [`encode`] writes it: the square they tile, the
+/// earth's if `earth`, else the plane square around every placed row, then each answered table's
+/// bounds and pyramid.
+pub(crate) fn answered(earth: bool, tables: Vec<Placing>) -> Vec<u8> {
+    let bounds: Vec<[f64; 4]> = tables.iter().map(|table| bounds_of(&table.places)).collect();
+    let mut all = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for b in bounds.iter().filter(|b| b[0] <= b[2]) {
+        all = [all[0].min(b[0]), all[1].min(b[1]), all[2].max(b[2]), all[3].max(b[3])];
+    }
+    let domain = if earth { Domain::Earth } else { Domain::plane(all) };
+    encode(&domain, &bounds, &answer(&Leveling { domain, tables }))
 }
 
 /// Computes the pyramid of each answered table, with the table's index in `leveling`.
@@ -762,11 +796,13 @@ impl Pyramid {
         (out, false)
     }
 
-    /// Decodes the pyramids a job answered, as [`encode`] wrote them, each with its table's index
-    /// among those asked. Stops at the first incomplete record. The worker ranked the rows, so
-    /// reading copies each array once and does no work per row.
-    pub(crate) fn read(bytes: &[u8]) -> Vec<(u32, Pyramid)> {
-        let mut rest = bytes;
+    /// Decodes what a job answered, as [`encode`] wrote it: the square the pyramids tile, and
+    /// each pyramid with its table's index among those asked and the bounds of the table's rows
+    /// in position units, if any is placed. Stops at the first incomplete record. The worker
+    /// ranked the rows, so reading copies each array once and does no work per row.
+    pub(crate) fn read(bytes: &[u8]) -> (Domain, Vec<Answered>) {
+        let Some((domain, mut rest)) = bytes.split_first_chunk::<32>() else { return (Domain::Earth, Vec::new()) };
+        let domain = Domain::from_words(bytemuck::pod_read_unaligned(domain));
         // The next `n` words, copied out of the answer.
         let mut take = |n: usize| -> Option<Vec<u32>> {
             let (head, tail) = rest.split_at_checked(n.checked_mul(4)?)?;
@@ -775,6 +811,8 @@ impl Pyramid {
         };
         let mut out = Vec::new();
         'tables: while let Some(&[table, n]) = take(2).as_deref() {
+            let Some(bounds) = take(8) else { break };
+            let bounds: [f64; 4] = bytemuck::pod_read_unaligned(bytemuck::cast_slice(&bounds));
             let (Some(order), Some(rank), Some(&[count])) = (take(n as usize), take(n as usize), take(1).as_deref())
             else {
                 break;
@@ -789,22 +827,25 @@ impl Pyramid {
                 tiles.push(Tile { key, rows: start..end, reach, cells });
                 start = end;
             }
-            out.push((table, Pyramid::ranked(order, rank, tiles)));
+            out.push((table, (bounds[0] <= bounds[2]).then_some(bounds), Pyramid::ranked(order, rank, tiles)));
         }
-        out
+        (domain, out)
     }
 }
 
-/// Encodes `pyramids` as a job's answer, in little-endian `u32` words. Per pyramid: its table's
-/// index among those asked, its row count, its order, each row's place in the order, and its tile
-/// count. Then per tile: its packed key (two words), the end of its rows, its reach, its sub-cell
-/// count, and where each sub-cell's rows end.
-pub(crate) fn encode(pyramids: &[(u32, Pyramid)]) -> Vec<u8> {
-    let words = |p: &Pyramid| 3 + 2 * p.order.len() + p.tiles.iter().map(|t| 5 + t.cells.len()).sum::<usize>();
-    let mut out: Vec<u8> = Vec::with_capacity(4 * pyramids.iter().map(|(_, p)| words(p)).sum::<usize>());
+/// Encodes `pyramids` as a job's answer: the words of `domain`, the square they tile, then
+/// little-endian `u32` words. Per pyramid: its table's index among those asked, its row count, its
+/// table's entry in `bounds` (four `f64`, inverted when no row is placed), its order, each row's
+/// place in the order, and its tile count. Then per tile: its packed key (two words), the end of
+/// its rows, its reach, its sub-cell count, and where each sub-cell's rows end.
+pub(crate) fn encode(domain: &Domain, bounds: &[[f64; 4]], pyramids: &[(u32, Pyramid)]) -> Vec<u8> {
+    let words = |p: &Pyramid| 11 + 2 * p.order.len() + p.tiles.iter().map(|t| 5 + t.cells.len()).sum::<usize>();
+    let mut out: Vec<u8> = Vec::with_capacity(32 + 4 * pyramids.iter().map(|(_, p)| words(p)).sum::<usize>());
+    out.extend_from_slice(bytemuck::cast_slice(&domain.words()));
     let mut put = |words: &[u32]| out.extend_from_slice(bytemuck::cast_slice(words));
     for (table, pyramid) in pyramids {
         put(&[*table, pyramid.rows()]);
+        put(bytemuck::cast_slice(&bounds[*table as usize]));
         put(&pyramid.order);
         put(&pyramid.rank);
         put(&[pyramid.tiles.len() as u32]);
@@ -935,10 +976,12 @@ mod tests {
             tables: vec![Placing { rows: 3, leveled: true, answered: true, places, ..Placing::default() }],
         };
         let answered = answer(&leveling);
-        let read = Pyramid::read(&encode(&answered));
+        let bounds = [bounds_of(&leveling.tables[0].places)];
+        let (square, read) = Pyramid::read(&encode(&domain, &bounds, &answered));
+        assert_eq!(square, domain);
         assert_eq!(read.len(), 1);
-        let (table, pyramid) = &read[0];
-        assert_eq!(*table, 0);
+        let (table, around, pyramid) = &read[0];
+        assert_eq!((*table, *around), (0, Some(bounds[0])));
         assert_eq!(pyramid.order, answered[0].1.order);
         assert_eq!(pyramid.tiles, answered[0].1.tiles);
         for (d, &r) in pyramid.order.iter().enumerate() {

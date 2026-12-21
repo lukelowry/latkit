@@ -10,9 +10,9 @@ Each trace is one machine’s rotor speed deviation from synchronous speed, expr
 Warm colors identify machines geographically close to the faulted bus. The color scale uses differences in longitude and latitude.
 
 ```sh
-node docs/gallery/render.ts frequency
+node lab/gallery/render.ts frequency
 ```
 
-```{literalinclude} ../gallery/frequency.ts
+```{literalinclude} ../../lab/gallery/frequency.ts
 :language: typescript
 ```

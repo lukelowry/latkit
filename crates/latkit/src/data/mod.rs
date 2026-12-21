@@ -33,7 +33,10 @@ pub(crate) use forms::LocalTable;
 pub(crate) use frames::Anchor;
 pub use ids::Ids;
 pub use json::{Patches, Reading};
-pub use live::{Appended, Archive, Recording, RecordingHead};
+pub use live::{
+    Appended, Archive, LiveCheckpoint, LiveCoverage, LiveField, LiveIndex, LiveTaker, Recording, RecordingAnswer,
+    RecordingCommand, RecordingHead, RecordingReply, RecordingSession,
+};
 pub use name::{Id, Name, Row, Rows};
 #[cfg(feature = "gpu")]
 pub(crate) use name::{Keyed, Named};
@@ -53,10 +56,13 @@ pub(crate) use {
     table::{Field, Reference},
 };
 
+#[cfg(all(test, feature = "gpu"))]
+pub(crate) use column::Writes;
 // Data internals the GPU side uses.
 #[cfg(feature = "gpu")]
 pub(crate) use {
-    bytes::{read_values, values_bytes},
+    buffer::Buffer,
+    bytes::{read_values, values_bytes, write_values},
     column::{Column, PAGE_ROWS, Page, Runs},
     frames::{FieldIndex, FrameSchema, Levels, Listed, Manifest},
     geometry::GeometryBuilder,
@@ -65,10 +71,11 @@ pub(crate) use {
     name::{PageId, Version},
     patch::Op,
     samples::{
-        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, TraceAxis, bucket_frames, detail, join, sides,
-        widen,
+        FRAME_PAGE_WORDS, FramePage, Log, MAX_LEVEL, NO_EXTENT, Run, TraceAxis, bucket_frames, coordinates, detail,
+        join, sides, widen,
     },
     table::{Inverse, UNWIRED},
+    values::Array,
 };
 
 #[cfg(test)]

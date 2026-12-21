@@ -18,7 +18,7 @@ For scene options and return types, see [Scene and result types](types.md).
 ### `load()`
 
 {.signature}
-`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker) } &` [`Wait`](#wait)`): Promise<void>`
+`function load(options?: { rendering?: boolean; wasm?: string | URL | WebAssembly.Module; jobs?: string | URL | WebAssembly.Module; worker?: string | URL | (() => Worker); workers?: boolean } &` [`Wait`](#wait)`): Promise<void>`
 
 Loads the rendering bindings once per page. While the WebAssembly loads, it makes the WebGL2
 context of the first GPU, which opens sooner for it. Concurrent calls share the load. Later calls can omit options or repeat the original values.
@@ -59,6 +59,13 @@ await load({ signal: AbortSignal.timeout(10_000) });
   a function that creates a worker running it. A browser starts workers only from the page's
   origin, so the page fetches a worker on another origin, such as a CDN or a webview's
   resources, and starts it from a blob. Defaults to the bundled worker.
+
+{#load-workers .member}
+**`workers`**`?: boolean` [¶](#load-workers){.headerlink}
+: Set to start the workers that run views' jobs now, so a view made soon after finds them
+  running. Defaults to starting each worker when a job first needs one. The call does not wait
+  for them. Workers stop 30 seconds after their last job, and each call with this set starts
+  the stopped ones again.
 
 (handle)=
 
@@ -1611,6 +1618,14 @@ its views and frame listeners. Other GPUs and datasets stay usable.
 `readonly` **`resident`**`: number` [¶](#gpu-resident){.headerlink}
 : Bytes of GPU memory the views draw from: data pages and each view's per-row data.
 
+{#gpu-held .member}
+`readonly` **`held`**`: number` [¶](#gpu-held){.headerlink}
+: Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed. That
+  is the page pool at the size it grew to, each view's tables and render targets, screen
+  records, scratch, and the text atlas. Scratch and screen records that frames stop using are
+  freed after about 120 frames, so it falls as well as rises. [`Gpu.resident`](#gpu-resident) is the part
+  of the pool in use.
+
 {#gpu-uploading .member}
 `readonly` **`uploading`**`: number` [¶](#gpu-uploading){.headerlink}
 : Bytes waiting to upload to the GPU, across all its views.
@@ -1827,6 +1842,9 @@ const view = await View.create(canvas, {
   A new scene draws once the pipelines its frames draw with have compiled. Until then the view
   goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
   plot, a trace that replaces another shows the traces before it until its own draw whole.
+
+  Assigning the scene the view already has changes nothing and costs one comparison of its
+  text, so a scene built again from the same options can be assigned as often as it is built.
 
 {#view-sources .member}
 **`sources`**`: readonly` [`Source`](#source)`[]` [¶](#view-sources){.headerlink}

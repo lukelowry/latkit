@@ -8,10 +8,10 @@
 | [`latkit-js`](crates/latkit-js)   | The WebAssembly bindings the npm package wraps                     |
 | [npm `latkit`](npm)               | The library in the browser, with types for every scene             |
 | [`latkit-cli`](crates/latkit-cli) | Pictures and video of scenes, from JSON or binary data             |
-| [Latkit Lab](npm/lab)             | Interactive scenes, checks, benchmarks and the local browser gate  |
-| [Benchmark](benchmark)            | Every scenario at a few sizes, checked against committed baselines |
+| [Latkit Lab](lab)                 | Interactive scenes, checks, benchmarks and the local browser gate  |
+| [Benchmark](lab/bench)            | Every scenario at a few sizes, checked against committed baselines |
 | [Docs](docs)                      | The site on [Read the Docs](https://latkit.readthedocs.io)         |
-| [Gallery](docs/gallery)           | The documentation's pictures, each drawn by latkit                 |
+| [Gallery](lab/gallery)            | The documentation's pictures, each drawn by latkit                 |
 | [`xtask`](xtask)                  | Repository tasks, run as `cargo xtask <task>`                      |
 
 The `@latkit/*` TypeScript packages, a lighter alternative without WebAssembly, are maintained on
@@ -49,14 +49,10 @@ The site builds with Python from checked-in files. Regenerate the reference afte
 
 ```sh
 uv run --project docs --group docs sphinx-build -W -b html docs target/docs   # the site
-LATKIT_BLESS=1 cargo test -p latkit-cli --bin latkit cli_reference_matches_help    # docs/reference/cli.json
-LATKIT_BLESS=1 cargo test --workspace --test contracts schema::  # schema, colormaps, and themes
-node npm/build.mjs schema                             # regenerate the npm types
-node npm/build.mjs compile npm                        # rebuild declarations, page modules, and worker
-node npm/docs.mjs                                    # regenerate the three reference pages
+cargo xtask generate                                 # the CLI's command tree, the schema, colormaps and themes, the npm types, and the three reference pages
 cargo build --locked -p latkit-cli --profile cli
-node docs/gallery/render.ts [name...]                # the pictures, drawn by the latkit CLI
-node benchmark/docs.ts                               # the performance table, from a baseline
+node lab/gallery/render.ts [name...]                 # the pictures, drawn by the latkit CLI
+node lab/bench/docs.ts                               # the performance table, from a baseline
 ```
 
 Edit JavaScript API comments in `npm/src`, scene and result descriptions in Rust, and CLI help
@@ -82,6 +78,6 @@ where available. Without the extension, checking link status can block. Built-in
 translated to GLSL by the Wasm build. Local `cargo xtask browser` and `cargo xtask check` also
 generate `shader-gate.json.gz` with complete reference programs for the browser checks. Native builds
 emit the WGSL declarations their pipelines use.
-See the [benchmark notes](benchmark/README.md) for workloads and thresholds.
+See the [benchmark notes](lab/bench/README.md) for workloads and thresholds.
 
 [Releasing](RELEASING.md) covers versions and publishing.

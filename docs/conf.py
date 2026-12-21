@@ -10,7 +10,7 @@ copyright = "2026, Luke Lowery"
 release = json.loads((HERE.parent / "npm/package.json").read_text())["version"]
 
 extensions = ["myst_parser", "sphinx_copybutton"]
-exclude_patterns = ["_build", ".venv", "gallery"]
+exclude_patterns = ["_build", ".venv"]
 myst_enable_extensions = ["attrs_block", "attrs_inline", "colon_fence", "deflist"]
 myst_heading_anchors = 3
 

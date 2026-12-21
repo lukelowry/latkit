@@ -136,8 +136,9 @@ fn secondary_clicks_request_a_menu() {
     let (hits, device) = after(&gpu, &mut view, &inputs, menu);
     assert_eq!(device, Device::Mouse);
     assert_eq!(hits.first().map(|h| h.row.clone()), Some(Row::new("graph", "Node", 1_u64)));
-    let (_, device) = after(&gpu, &mut view, &[key(Key::Menu)], menu);
-    assert_eq!(device, Device::Keyboard);
+    // The pointer still lies over the node, and the keys point at no row.
+    let (hits, device) = after(&gpu, &mut view, &[key(Key::Menu)], menu);
+    assert_eq!((hits, device), (Vec::new(), Device::Keyboard), "the keys' menu lists no row they did not step to");
 }
 
 #[test]
@@ -341,6 +342,13 @@ fn the_keys_step_open_and_select() {
         _ => None,
     });
     assert_eq!(opened, (link.clone(), Device::Keyboard));
+    let menu = after(&gpu, &mut view, &[key(Key::Menu)], |e| match e {
+        Event::Menu { hits, trigger } => {
+            Some((hits.iter().map(|hit| hit.row.clone()).collect::<Vec<_>>(), hits[0].point == trigger.point))
+        }
+        _ => None,
+    });
+    assert_eq!(menu, (vec![link.clone()], true), "the keys' menu is for the row they point at, where it lies");
     let selected = after(&gpu, &mut view, &[key(Key::Space)], |e| match e {
         Event::Selection { rows, .. } => Some(rows.clone()),
         _ => None,

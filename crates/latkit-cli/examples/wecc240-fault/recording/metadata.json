@@ -1,16 +1,6 @@
 {
-  "image": "ghcr.io/lukelowry/gridkit:develop-perf",
   "image_id": "sha256:befba9e16edce341888e73c05b9d2c35aedf1357fa18b54c56114dbe25ccd565",
-  "image_labels": {
-    "io.gridkit.images.revision": "2ca0766",
-    "io.gridkit.patches": "develop/perf/0001-ida-fused-vector-ops.patch@0941dd8582bb,develop/perf/0002-monitor-output-gating.patch@6774620acc20,develop/perf/0003-monitor-formatting.patch@a585d85c74bf,develop/perf/0004-klu-pivot-recovery.patch@c23d457fe0c2,develop/perf/0005-vector-slice-aliases.patch@b67c89b29482,develop/perf/0006-bus-terminal-cache.patch@b5cf9f18e47e,develop/perf/0007-shared-admittance-context.patch@c1204e559c45,develop/perf/0008-load-algebraic-elimination.patch@7bef3cd7a78c,develop/perf/0009-network-admittance.patch@3332aaa51e31,develop/perf/0010-constant-jacobian-cache.patch@b92378dc69ca,develop/perf/0011-genrou-algebraic-elimination.patch@b1d7f2743d15,develop/perf/0012-gensal-algebraic-elimination.patch@167b1fa6ea35,develop/perf/0013-ieeet1-algebraic-elimination.patch@ea4d7035cbab,develop/perf/0014-ieeest-algebraic-elimination.patch@60c41d1014a8,develop/perf/0015-simulation-tolerances.patch@45d484157c63",
-    "io.gridkit.ref": "develop",
-    "org.opencontainers.image.base.name": "ghcr.io/lukelowry/gridkit-sdk:1",
-    "org.opencontainers.image.revision": "a6f047a4408591b33d18b893644aa4f59b9d87ae",
-    "org.opencontainers.image.source": "https://github.com/ORNL/GridKit",
-    "org.opencontainers.image.version": "0.2.0"
-  },
-  "source": "ORNL/GridKit/cases/PhasorDynamics/WECC240/WECC240.case.json",
+  "source": "source.case.json",
   "source_sha256": "454bb47ae581b2c322e715bbc566a83b5235786b30f4b513c9cbf2f86b1b6344",
   "prepared_case_sha256": "2aa8a7e88e65887537b22c0f17bb2d1a89d5733eae52f055a3a6b384380aa169",
   "study": {

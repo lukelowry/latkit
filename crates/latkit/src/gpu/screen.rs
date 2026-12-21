@@ -5,8 +5,9 @@ use super::listing::Inputs;
 use super::pipelines::Variant;
 use super::raster::{Draw, Raster, Shared};
 use super::retired::Retired;
-use super::shaders::{self, WORD_HEIGHT, WORD_WIDTH, WordStep};
+use super::scratch::IDLE;
 use super::words::Words;
+use crate::shader::{self as shaders, WORD_HEIGHT, WORD_WIDTH, WordStep};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum StrokeRead {
@@ -41,6 +42,10 @@ pub(crate) struct Screen {
     size: [u32; 2],
     /// Incremented whenever the texture is replaced, so the pass groups binding it are rebuilt.
     pub(crate) generation: u64,
+    /// The most records a fit asked for this frame, and how many frames in a row that asked for
+    /// any asked for at most a quarter of the texture's capacity.
+    peak: u32,
+    spare: u32,
     retired: Retired,
     #[cfg(target_arch = "wasm32")]
     pub(crate) cache: super::gl::PlacementCache,
@@ -48,31 +53,46 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn new(device: &wgpu::Device, retired: &Retired) -> Self {
-        let (texture, size) = make(device, 1);
+        let (texture, size) = make(device, retired, 1);
         Self {
             view: view(&texture),
             layers: layers(&texture),
             texture,
             size,
             generation: 0,
+            peak: 0,
+            spare: 0,
             #[cfg(target_arch = "wasm32")]
             cache: super::gl::PlacementCache::default(),
             retired: retired.clone(),
         }
     }
 
-    /// Reserves four texels per paint record, two per query span and one per trace sample.
+    /// Reserves four texels per paint record, two per query span and one per trace sample. A
+    /// texture whose frames used at most a quarter of it for [`IDLE`] frames in a row is made
+    /// again at what this frame asks.
     pub(crate) fn fit(&mut self, device: &wgpu::Device, records: u32, spans: u32) {
         let records = records + (spans * 2).div_ceil(4);
-        if records <= self.capacity() {
+        self.peak = self.peak.max(records);
+        if records <= self.capacity() && self.spare <= IDLE {
             return;
         }
-        let (texture, size) = make(device, records);
+        let (texture, size) = make(device, &self.retired, self.peak);
         self.view = view(&texture);
         self.layers = layers(&texture);
         self.size = size;
         self.retired.retire(std::mem::replace(&mut self.texture, texture));
         self.generation += 1;
+        self.spare = 0;
+    }
+
+    /// Begins a frame, counting the last one if it recorded anything: a view that draws nothing
+    /// for a while keeps the records its next frame reads.
+    pub(crate) fn begin_frame(&mut self) {
+        if self.peak > 0 {
+            self.spare = if u64::from(self.peak) * 4 <= u64::from(self.capacity()) { self.spare + 1 } else { 0 };
+        }
+        self.peak = 0;
     }
 
     fn capacity(&self) -> u32 {
@@ -181,11 +201,13 @@ fn project_page(
     (points, base)
 }
 
-/// Packs records into power-of-two rows. Additional layers start once a layer reaches `WORD_HEIGHT`.
-fn make(device: &wgpu::Device, records: u32) -> (wgpu::Texture, [u32; 2]) {
+/// Packs records into a power of two of rows. Additional layers start once a layer reaches
+/// `WORD_HEIGHT`, and double from there as a word table's do, so records that grow a little each
+/// frame replace the texture a few times, not every frame.
+fn make(device: &wgpu::Device, retired: &Retired, records: u32) -> (wgpu::Texture, [u32; 2]) {
     let width = records.max(1).next_power_of_two().min(WORD_WIDTH / 4);
-    let rows = records.max(1).div_ceil(width);
-    let height = rows.next_power_of_two().min(WORD_HEIGHT);
+    let rows = records.max(1).div_ceil(width).next_power_of_two();
+    let height = rows.min(WORD_HEIGHT);
     let groups = rows.div_ceil(height);
     let desc = wgpu::TextureDescriptor {
         label: Some("latkit screen"),
@@ -197,11 +219,7 @@ fn make(device: &wgpu::Device, records: u32) -> (wgpu::Texture, [u32; 2]) {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     };
-    #[cfg(target_arch = "wasm32")]
-    let texture = super::gl::array_texture(device, &desc);
-    #[cfg(not(target_arch = "wasm32"))]
-    let texture = device.create_texture(&desc);
-    (texture, [width * 4, height])
+    (retired.array_texture(device, &desc), [width * 4, height])
 }
 
 fn view(texture: &wgpu::Texture) -> wgpu::TextureView {

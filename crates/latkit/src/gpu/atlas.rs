@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::gpu::pipelines::{Pipelines, Variant};
-use crate::gpu::shaders::{Shader, TEXT_BASE, TEXT_SPREAD};
 use crate::gpu::texture::Texture;
 use crate::gpu::words::Words;
 use crate::gpu::work::{Count, Counters, Queue};
 use crate::host::{Host, Raster, TextRun};
+use crate::shader::{Shader, TEXT_BASE, TEXT_SPREAD};
 
 /// The passes building distance fields: along columns, then along rows.
 pub(crate) const FIELDS: [Variant; 2] = [
@@ -112,23 +112,26 @@ pub(crate) struct Atlas {
 
 impl Atlas {
     pub(crate) fn new(device: &wgpu::Device, counters: Arc<Counters>, retired: &super::retired::Retired) -> Atlas {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("latkit text"),
-            size: wgpu::Extent3d {
-                width: SIZE.min(device.limits().max_texture_dimension_2d),
-                height: SIZE.min(device.limits().max_texture_dimension_2d),
-                depth_or_array_layers: 1,
+        let texture = retired.texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("latkit text"),
+                size: wgpu::Extent3d {
+                    width: SIZE.min(device.limits().max_texture_dimension_2d),
+                    height: SIZE.min(device.limits().max_texture_dimension_2d),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Atlas {
             errors: Vec::new(),
@@ -470,6 +473,7 @@ mod tests {
         let [l, t, r, b] = glyphs.rect;
         let (w, h) = (r - l, b - t);
         let row = w.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        #[expect(clippy::disallowed_methods, reason = "a test readback")]
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: u64::from(row * h),

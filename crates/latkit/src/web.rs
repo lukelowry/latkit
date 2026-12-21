@@ -24,6 +24,12 @@ use web_sys::{
 pub use crate::data::read_table;
 pub use crate::room::keep_room;
 
+/// The bytes of `value`, copied once: a `Uint8Array` as it is, an `ArrayBuffer` through a view of
+/// it.
+pub fn bytes(value: JsValue) -> Vec<u8> {
+    value.dyn_into::<js_sys::Uint8Array>().unwrap_or_else(|other| js_sys::Uint8Array::new(&other)).to_vec()
+}
+
 /// Attaches the browser's columns after validating all tables together.
 pub fn with_tables(scene: crate::Scene, tables: Vec<crate::Table>) -> Result<crate::Scene> {
     scene.with_columns(tables).map_err(|e| e.at("scene"))
@@ -104,6 +110,9 @@ fn frames_of(gpu: &Gpu) -> Rc<RefCell<Frames>> {
         if let Some(frames) = all.iter().find(|f| Arc::ptr_eq(&f.borrow().gpu.0, &gpu.0)) {
             return frames.clone();
         }
+        // Work that arrives outside a frame asks this loop for one.
+        gpu.0.wake.set(waker(gpu));
+        crate::host::wake_on_fonts(std::task::Waker::from(Arc::new(WakesAll)));
         let frames = Rc::new(RefCell::new(Frames {
             gpu: gpu.clone(),
             canvases: Vec::new(),
@@ -180,10 +189,14 @@ fn schedule(frames: &Rc<RefCell<Frames>>) {
 
 /// Requests a frame of every `Gpu`, as when fonts finish loading and every view sets its text
 /// again.
-pub(crate) fn wake_all() {
-    let all = FRAMES.with(|all| all.borrow().clone());
-    for frames in &all {
-        schedule(frames);
+struct WakesAll;
+
+impl std::task::Wake for WakesAll {
+    fn wake(self: Arc<Self>) {
+        let all = FRAMES.with(|all| all.borrow().clone());
+        for frames in &all {
+            schedule(frames);
+        }
     }
 }
 
@@ -307,7 +320,7 @@ struct Wakes {
 }
 
 /// A waker that, when work arrives, requests a frame of `gpu` and wakes its [`landed`] futures.
-pub(crate) fn waker(gpu: &Gpu) -> std::task::Waker {
+fn waker(gpu: &Gpu) -> std::task::Waker {
     std::task::Waker::from(Arc::new(Wakes { gpu: Arc::as_ptr(&gpu.0) as usize }))
 }
 
@@ -1283,7 +1296,7 @@ impl Painted {
             for (i, rect) in rects.iter().enumerate() {
                 let fresh = self.textures[i].as_ref().is_none_or(|(_, made)| *made != rect.size);
                 if fresh {
-                    let made = (panel_texture(self.surface.gpu.device(), format, rect.size), rect.size);
+                    let made = (panel_texture(&self.surface.gpu, format, rect.size), rect.size);
                     if let Some((old, _)) = self.textures[i].replace(made) {
                         retired.retire(old);
                     }
@@ -1450,17 +1463,20 @@ fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, color: 
 }
 
 /// A panel's texture. A view draws into it, and the canvas copies it into place.
-fn panel_texture(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("latkit panel"),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    })
+fn panel_texture(gpu: &Gpu, format: wgpu::TextureFormat, size: [u32; 2]) -> wgpu::Texture {
+    gpu.0.queue.retired().texture(
+        gpu.device(),
+        &wgpu::TextureDescriptor {
+            label: Some("latkit panel"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        },
+    )
 }
 
 /// A canvas's surface. It uses the views' standard format when the browser offers it, so canvases
@@ -1486,19 +1502,22 @@ impl Surface {
         if let Some(browser) = gpu.0.browser.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
             browser.reserve(size);
         }
-        gpu.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("latkit canvas"),
-            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
+        gpu.0.queue.retired().texture(
+            gpu.device(),
+            &wgpu::TextureDescriptor {
+                label: Some("latkit canvas"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        )
     }
 
     fn size(&self) -> [u32; 2] {

@@ -37,6 +37,9 @@ const OUTPUTS = [
   'Failure',
 ];
 
+/** Root types of the recording protocol, which the package's own modules read and write. */
+const RECORDING = { inputs: ['RecordingCommand'], outputs: ['RecordingReply', 'LiveIndex'] };
+
 /** Hand-written types that a `tsType` names, keyed by the module that declares them. */
 const IMPORTS = {
   './data.js': ['TableInput'],
@@ -46,14 +49,23 @@ const IMPORTS = {
 const OUTPUT_IMPORTS = { './patch.js': ['Patch'] };
 
 /**
- * Returns the sources of `inputs.ts` and `outputs.ts` for the schema at `file`, and of `catalog.ts`
- * for the colormap catalog beside it, formatted with the repository's Prettier config.
+ * Returns the sources of `inputs.ts`, `outputs.ts` and `recording.ts` for the schema at `file`, and
+ * of `catalog.ts` for the colormap catalog beside it, formatted with the repository's Prettier
+ * config.
  */
 export async function typescript(file) {
   const schema = JSON.parse(fs.readFileSync(file, 'utf8'));
   const catalog = fs.readFileSync(path.join(path.dirname(file), 'colormaps.json'), 'utf8');
   const inputs = declare(schema.$defs, '#/$defs/', INPUTS, new Set());
   const outputs = declare(schema.outputs, '#/outputs/', OUTPUTS, new Set(inputs.names));
+  const commands = declare(schema.$defs, '#/$defs/', RECORDING.inputs, new Set(inputs.names));
+  const replies = declare(
+    schema.outputs,
+    '#/outputs/',
+    RECORDING.outputs,
+    new Set([...inputs.names, ...outputs.names, ...commands.names]),
+  );
+  const borrowed = [...new Set([...commands.borrowed, ...replies.borrowed])];
   const config = await prettier.resolveConfig(path.join(path.dirname(file), 'src/inputs.ts'));
   const format = (source) => prettier.format(source, { ...config, parser: 'typescript' });
   const header = (types) =>
@@ -73,6 +85,21 @@ export async function typescript(file) {
         ...imports({ './inputs.js': outputs.borrowed, ...OUTPUT_IMPORTS }),
         '',
         outputs.source,
+        '',
+      ].join('\n'),
+    ),
+    recording: await format(
+      [
+        header('The types of the recording protocol'),
+        '',
+        ...imports({
+          './inputs.js': borrowed.filter((name) => inputs.names.includes(name)),
+          './outputs.js': borrowed.filter((name) => outputs.names.includes(name)),
+        }),
+        '',
+        commands.source,
+        '',
+        replies.source,
         '',
       ].join('\n'),
     ),

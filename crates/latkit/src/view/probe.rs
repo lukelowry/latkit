@@ -10,11 +10,11 @@ use super::Projected;
 use super::event::{Hit, Sample};
 use super::gestures::Gesture;
 use super::marks::{Holding, Shown};
-use super::sync::Plan;
+use super::trace::Plan;
 use super::{Device, View};
 use crate::derive::Working;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Camera, Name, Row, wire};
 
 /// A hit, with its depth (for dragging) and, for an edge, the nearer endpoint: 0 for the first,
@@ -97,15 +97,16 @@ impl Drew {
         let crate::data::Field::Sampled(samples, _) = table.field_named(field)? else { return None };
         // The segment runs from its first point to the next.
         let first = point.checked_sub(u32::from(t > 0.5))?;
-        let at = |point| plan.coordinate(point, |level, entry| samples.drawn_at(level, entry));
+        let at =
+            |point| plan.coordinate(point, |level, entry, which| samples.coordinate(level, entry, u32::from(which)));
         let at = match (at(first), at(first + 1)) {
             (Some(a), Some(b)) => a + (b - a) * f64::from(t),
             (a, b) => a.or(b)?,
         };
-        // A bucket stands for its middle frame.
-        let span = crate::data::bucket_frames(level);
+        // A bucket stands for all its frames: its first, and how many.
+        let frames = crate::data::bucket_frames(level);
         let across = across.is_finite().then_some(f64::from(across));
-        Some(Sample { frame: index * span + span / 2, at, value: f64::from(value), across })
+        Some(Sample { frame: index * frames, frames, at, value: f64::from(value), across })
     }
 }
 
@@ -293,7 +294,8 @@ impl View {
         let [left, _, right, _] = self.edges();
         let axis = |px: f64| x[0] + (px - left) / (right - left).max(1e-9) * (x[1] - x[0]);
         let [a, b] = [-margin, margin].map(|offset| axis(f64::from(point[0]) + offset));
-        let reach = plan.reach(|level, entry| samples.drawn_at(level, entry), [a.min(b), a.max(b)]);
+        let reach =
+            plan.reach(|level, entry, which| samples.coordinate(level, entry, u32::from(which)), [a.min(b), a.max(b)]);
         // Past the last point, the last segment, which lies out of reach.
         let first = reach.start.min(segments - 1);
         let count = reach.end.min(segments).saturating_sub(first).max(1);

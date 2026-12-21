@@ -6,8 +6,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use super::layers::Layers;
-use super::shaders::{ICON_SIZE, SYMBOL_MARGIN, SYMBOL_SPREAD};
+use crate::gpu::retired::Retired;
 use crate::gpu::work::Queue;
+use crate::shader::{ICON_SIZE, SYMBOL_MARGIN, SYMBOL_SPREAD};
 use crate::{Error, Result};
 
 /// Texels across a layer.
@@ -41,8 +42,8 @@ pub(crate) enum Picture {
 pub(crate) type Icons = Layers<Picture>;
 
 impl Icons {
-    pub(crate) fn icons(device: &wgpu::Device) -> Icons {
-        Layers::new(device, "icons", [SIZE, SIZE], 1)
+    pub(crate) fn icons(device: &wgpu::Device, retired: &Retired) -> Icons {
+        Layers::new(device, retired, "icons", [SIZE, SIZE], 1)
     }
 
     /// The layer of each of `images`, uploading the ones not yet on the GPU.

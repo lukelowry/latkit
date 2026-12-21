@@ -26,8 +26,8 @@ use crate::gpu::listing::Background;
 use crate::gpu::order::PASSES;
 use crate::gpu::pipelines::Projection;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::scene::mark::MarkKind;
+use crate::shader::{self as wgsl, HEIGHT_BITS, RADIX_BITS};
 use crate::stamp::stamp_of;
 use crate::{Mark, Space};
 
@@ -267,6 +267,12 @@ impl View {
         [segments, lengths]: [&[usize]; 2],
         (ordered, sorting): (&[usize], Option<SortStep>),
     ) {
+        // A sort that ended without landing gives its scratch back.
+        if self.sort.is_none()
+            && let Some(ended) = self.background.take()
+        {
+            ended.end(&mut inner.scratch);
+        }
         if expanded.is_empty() && segments.is_empty() && lengths.is_empty() && ordered.is_empty() && sorting.is_none() {
             return;
         }
@@ -295,6 +301,7 @@ impl View {
             let shown = &self.marks[i];
             inner.listing.expand(
                 &mut raster,
+                &mut inner.scratch,
                 &input(i),
                 shown.rows + shown.exits,
                 shown.drawn_rows.at.expect("drawn rows")[0],
@@ -305,6 +312,7 @@ impl View {
             let list = shown.segments.list.expect("segment list");
             inner.listing.segments(
                 &mut raster,
+                &mut inner.scratch,
                 &input(i),
                 crate::gpu::listing::Segments {
                     items: list.items,
@@ -317,22 +325,37 @@ impl View {
         }
         for &i in lengths {
             let list = self.marks[i].segments.list.expect("segment list");
-            inner.listing.measure(&mut raster, &input(i), list.kept, list.entries);
+            inner.listing.measure(&mut raster, &mut inner.scratch, &input(i), list.kept, list.entries);
         }
         for &i in ordered {
             let order = &self.marks[i].height_order;
             let list = order.list.expect("height order");
-            inner.listing.order(&mut raster, &input(i), (order.count, list.kept), list.entries);
+            let counts = (order.count, list.kept);
+            inner.listing.order(&mut raster, &mut inner.scratch, &input(i), counts, list.entries);
         }
         // The background sort keys its instances, runs its digits' passes, then writes its order.
         if let (Some(step), Some(sort)) = (sorting, self.sort.as_mut()) {
             let list = self.marks[step.mark].height_order.list.expect("height order");
-            let background = self.background.get_or_insert_with(|| Background::new(device, queue.retired()));
+            let (scratch, listing) = (&mut inner.scratch, &mut inner.listing);
             for _ in 0..step.passes {
-                match SORT_PASSES - sort.left {
-                    0 => background.begin(&mut raster, &input(step.mark), (sort.count, list.kept)),
-                    done if done < SORT_PASSES - 1 => background.advance(&mut raster, 1),
-                    _ => background.land(&mut raster, &input(step.mark), sort.count, list.entries),
+                match (SORT_PASSES - sort.left, self.background.take()) {
+                    // A sort that replaced another in one frame begins in that one's scratch.
+                    (0, before) => {
+                        if let Some(before) = before {
+                            before.end(scratch);
+                        }
+                        let counts = (sort.count, list.kept);
+                        let begun = Background::begin(&mut raster, scratch, listing, &input(step.mark), counts);
+                        self.background = Some(begun);
+                    }
+                    (done, Some(mut background)) if done < SORT_PASSES - 1 => {
+                        background.advance(&mut raster, listing, 1);
+                        self.background = Some(background);
+                    }
+                    (_, Some(background)) => {
+                        background.land(&mut raster, scratch, &input(step.mark), sort.count, list.entries);
+                    }
+                    (_, None) => unreachable!("a sort past its first pass holds its scratch"),
                 }
                 sort.left -= 1;
             }
@@ -748,6 +771,7 @@ mod tests {
     /// it settles with no work late.
     fn settle(gpu: &crate::Gpu, view: &mut View, time: &mut f64) {
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("list test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
@@ -905,6 +929,7 @@ mod tests {
         view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 50.0, bearing: 0.0 });
         view.set_sources([data]).unwrap();
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("height order test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
@@ -975,6 +1000,7 @@ mod tests {
         view.set_camera(Camera::Map { center: [0.0; 2], zoom: 0.0, pitch: 0.0, bearing: 0.0 });
         view.set_sources([&data]).unwrap();
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("list invalidation test"),
             size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },

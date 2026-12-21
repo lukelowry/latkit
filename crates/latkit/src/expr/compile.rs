@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::linear::{Read, Terms, linear};
 use super::{Binary, Colormap, ColormapKind, Curve, Domain, Expr, FieldRef, Mapping, Node, State, Unary};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Error, Kind, Name, Result};
 
 /// The kinds of input a channel reads, so the view knows when to re-evaluate it.

@@ -99,6 +99,8 @@ export class View extends Handle {
   #scene: Scene;
   /** The datasets of the tables the scene names. */
   #tables: readonly Source[];
+  /** The scene last given to the bindings, as they took it, unless it holds tables of its own. */
+  #sent: string | undefined;
   #sources: readonly Source[] = [];
   #playhead: Playhead | null = null;
 
@@ -116,6 +118,7 @@ export class View extends Handle {
     this.#region = region;
     this.#scene = scene;
     this.#tables = tables;
+    this.#sent = scene.tables === undefined ? json : undefined;
   }
 
   /**
@@ -200,6 +203,9 @@ export class View extends Handle {
    * A new scene draws once the pipelines its frames draw with have compiled. Until then the view
    * goes on drawing, and answering for, the scene before, and fits wait for the new one. On a
    * plot, a trace that replaces another shows the traces before it until its own draw whole.
+   *
+   * Assigning the scene the view already has changes nothing and costs one comparison of its
+   * text, so a scene built again from the same options can be assigned as often as it is built.
    */
   get scene(): Scene {
     return this.#scene;
@@ -209,10 +215,16 @@ export class View extends Handle {
     const { json, tables } = encoded(scene);
     const changed =
       tables.length !== this.#tables.length || tables.some((t, i) => t !== this.#tables[i]);
+    // The scene the view has: there is nothing for the bindings to read, check, or compare.
+    if (!changed && json === this.#sent) {
+      this.#scene = scene;
+      return;
+    }
     const drawn = changed ? this.#drawn(tables, this.#sources) : undefined;
     view(this).setScene(json, localTables(scene));
     this.#scene = scene;
     this.#tables = tables;
+    this.#sent = scene.tables === undefined ? json : undefined;
     if (drawn) view(this).setSources(drawn);
   }
 

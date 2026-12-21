@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable as _;
 
-use super::pipelines::Variant;
+use super::pipelines::{Reads, Variant};
 use super::raster::Raster;
 use super::retired::Retired;
-use super::shaders::{PAGE_ROWS, STATE_WORDS, Shader, StateStep};
 use super::words::{WIDTH, Words};
+use crate::shader::{PAGE_ROWS, STATE_WORDS, Shader, StateStep};
 
 /// Sixteen pages keep evaluation scratch independent of the number of rows in a scene.
 pub(crate) const BATCH: u32 = 16 * PAGE_ROWS;
@@ -23,7 +23,58 @@ pub(crate) struct Inputs<'a> {
     pub(crate) view: &'a wgpu::BindGroup,
     pub(crate) mark: &'a wgpu::BindGroup,
     pub(crate) offset: u32,
-    pub(crate) reads: super::pipelines::Reads,
+    pub(crate) reads: Reads,
+}
+
+/// A pass of the row evaluator over a mark's words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Step {
+    /// Writes how far comets have traveled into their rows.
+    Travel,
+    /// Freezes the words a transition eases from.
+    Freeze,
+    /// Carries comets' travel over to the rows a transition moved.
+    Carry,
+    /// Evaluates a mark's changed channels.
+    Evaluate,
+    /// Resolves the vertex rows that edges end at.
+    Ends,
+    /// Eases a mark in transition from its frozen words toward its settled ones.
+    Ease,
+    /// Reduces a mark's rows to one of its fitted domains.
+    Reduce,
+}
+
+impl Step {
+    /// The steps a frame runs over its marks, in order. Comets catch up first, while their rows
+    /// still hold the flows they traveled at.
+    pub(crate) const FRAME: [Step; 6] =
+        [Step::Travel, Step::Freeze, Step::Carry, Step::Evaluate, Step::Ends, Step::Ease];
+
+    /// Its entry point in the state shader.
+    pub(crate) const fn entry(self) -> &'static str {
+        match self {
+            Step::Travel => "travel",
+            Step::Freeze => "freeze",
+            Step::Carry => "carry",
+            Step::Evaluate => "evaluate",
+            Step::Ends => "ends",
+            Step::Ease => "ease",
+            Step::Reduce => "reduce",
+        }
+    }
+
+    /// Whether it runs a mark's compiled kernel.
+    pub(crate) const fn kernel(self) -> bool {
+        matches!(self, Step::Evaluate | Step::Reduce)
+    }
+
+    /// The pipeline it runs with. A kernel is built for the `reads` of its mark's channels. Every
+    /// other step reads everything.
+    pub(crate) const fn variant(self, reads: Reads) -> Variant {
+        let reads = if self.kernel() { reads } else { Reads::ALL };
+        Variant::state(Shader::State, self.entry(), reads)
+    }
 }
 
 pub(crate) struct State {
@@ -47,7 +98,7 @@ impl State {
         self.rows.ensure(device, u64::from(words));
     }
 
-    /// Evaluates a batch using `entry` in one pass, returning its rows' words, `width` per row.
+    /// Runs `step` over a batch in one pass, returning its rows' words, `width` per row.
     /// With a kernel, a fragment writing texel `i` of a row evaluates the channels `texels[i]`
     /// names, or every channel past the list's end. This only records commands. Values stay on the
     /// GPU, and the caller owns submission and sparse destination copies.
@@ -55,28 +106,27 @@ impl State {
         &'s mut self,
         raster: &mut Raster<'_>,
         input: &Inputs<'_>,
-        entry: &'static str,
+        step: Step,
         kernel: Option<(&Arc<str>, &[u32])>,
-        mut step: StateStep,
+        mut over: StateStep,
         width: u32,
     ) -> &'s Words {
-        assert!(step.rows > 0 && step.rows <= BATCH && width.is_multiple_of(4) && width <= STATE_WORDS);
+        assert!(over.rows > 0 && over.rows <= BATCH && width.is_multiple_of(4) && width <= STATE_WORDS);
         let shader = Shader::State;
-        let reads = if matches!(entry, "evaluate" | "reduce") { input.reads } else { super::pipelines::Reads::ALL };
-        let variant = Variant::state(shader, entry, reads);
+        let variant = step.variant(input.reads);
         let (pipeline, channels) = if let Some((kernel, channels)) = kernel {
             (raster.pipelines.kernel(raster.device, kernel, variant), channels)
         } else {
             (raster.pipelines.render(raster.device, variant), &[][..])
         };
-        for (texel, mask) in step.texels.as_flattened_mut().iter_mut().enumerate() {
+        for (texel, mask) in over.texels.as_flattened_mut().iter_mut().enumerate() {
             *mask = channels.get(texel).copied().unwrap_or(u32::MAX);
         }
         // The widest row over a whole batch fills one layer.
-        let texels = step.rows * (width / 4);
+        let texels = over.rows * (width / 4);
         self.reserve(raster.device, texels * 4);
         let layout = raster.pipelines.pass_layout(raster.device, shader);
-        let uniform = raster.queue.uniform(raster.device, bytemuck::bytes_of(&step));
+        let uniform = raster.queue.uniform(raster.device, bytemuck::bytes_of(&over));
         let entries: Vec<_> = shader
             .source()
             .pass
@@ -100,7 +150,7 @@ impl State {
         });
         let view = self.rows.attachment(0);
         let mut pass = raster.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(entry),
+            label: Some(step.entry()),
             color_attachments: &[Some(target(&view))],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -140,12 +190,12 @@ impl State {
                 self.record(
                     raster,
                     input,
-                    "reduce",
+                    Step::Reduce,
                     Some((kernel, &[])),
                     StateStep {
                         first,
                         rows: (rows - first).min(BATCH),
-                        block: super::shaders::NONE,
+                        block: crate::shader::NONE,
                         word: domain * 2,
                         ..StateStep::zeroed()
                     },
@@ -179,9 +229,10 @@ fn target(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{kernel, readback::Readback, shaders as w};
+    use super::super::readback::Readback;
     use super::*;
     use crate::expr::compile::{Channel, Program, Reads};
+    use crate::shader::{self as w, kernel};
 
     #[test]
     fn generated_channels_preserve_bits_sparse_rows_and_wide_extras() {
@@ -252,6 +303,7 @@ mod tests {
         let mark_buffer = queue.uniform(device, bytemuck::bytes_of(&mark));
         let frame = queue.uniform(device, bytemuck::bytes_of(&w::Frame::zeroed()));
         let eye = queue.uniform(device, bytemuck::bytes_of(&w::Eye::zeroed()));
+        #[expect(clippy::disallowed_methods, reason = "a test texture")]
         let colors = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test colormap"),
             size: wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 2 },
@@ -300,7 +352,7 @@ mod tests {
         let output = state.record(
             &mut raster,
             &input,
-            "evaluate",
+            Step::Evaluate,
             Some((&kernel, &texels)),
             StateStep { first: 0, rows, block: 0, ..StateStep::zeroed() },
             width,

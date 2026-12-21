@@ -176,9 +176,17 @@ pub(crate) fn encode(patch: &Patch) -> Vec<u8> {
 /// from the host.
 #[cfg(feature = "gpu")]
 pub(crate) fn values_bytes(values: &Values) -> Vec<u8> {
-    let mut w = Writer(Out::default());
+    let mut out = Out::default();
+    write_values(&mut out, values);
+    out.0
+}
+
+/// Encodes `values` as [`values_bytes`] does, after what `out` holds.
+#[cfg(feature = "gpu")]
+pub(crate) fn write_values(out: &mut Out, values: &Values) {
+    let mut w = Writer(std::mem::take(out));
     w.values(values);
-    w.0.0
+    *out = w.0;
 }
 
 /// Decodes values written by [`values_bytes`]. Errors if `bytes` are malformed or extend past
@@ -441,12 +449,18 @@ impl Writer {
                 self.0.len(len);
                 self.0.u8(geometry.depth());
                 let (levels, coords) = geometry.compact();
-                for level in &levels {
-                    self.0.len(level.len());
-                    self.0.pod(level);
+                // Room for all of it and the validity after it, so the bytes are written once.
+                let offsets: usize = levels.iter().map(|(offsets, _)| 4 + 4 * offsets.len()).sum();
+                self.0.0.reserve(offsets + 4 + 16 * coords.len() + 5 + len / 8);
+                for (offsets, first) in levels {
+                    self.0.len(offsets.len());
+                    match first {
+                        0 => self.0.pod(offsets),
+                        _ => offsets.iter().for_each(|offset| self.0.u32(offset - first)),
+                    }
                 }
                 self.0.len(coords.len());
-                self.0.pod(&coords);
+                self.0.pod(coords);
             }
         }
         match &values.valid {

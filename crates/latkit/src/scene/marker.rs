@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::form::{Presets, preset_schema, presets};
 use super::mark::Markers;
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Color, Expr, Image, Length, Size};
 
 /// How a vertex is drawn: a shape's name, `"block"`, `"none"`, or

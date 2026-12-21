@@ -14,10 +14,10 @@ use std::num::NonZeroU64;
 
 use crate::gpu::grown::{self, Grown};
 use crate::gpu::retired::Retired;
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::gpu::words::Words;
 use crate::gpu::work::Queue;
 use crate::gpu::{Inner, Shared};
+use crate::shader::{self as wgsl, Shader};
 
 /// One uniform per mark, shared by every pass at the supported dynamic-offset alignment.
 pub(crate) const MARK_STRIDE: u64 = 768;
@@ -107,8 +107,8 @@ impl Resources {
         let uniform = wgpu::BufferUsages::UNIFORM;
         let grown = |label, usage| Grown::new(device, retired, label, usage);
         Resources {
-            frame: grown::buffer(device, "latkit frame", uniform, size_of::<wgsl::Frame>() as u64),
-            eye: grown::buffer(device, "latkit eye", uniform, size_of::<wgsl::Eye>() as u64),
+            frame: grown::buffer(device, retired, "latkit frame", uniform, size_of::<wgsl::Frame>() as u64),
+            eye: grown::buffer(device, retired, "latkit eye", uniform, size_of::<wgsl::Eye>() as u64),
             marks: grown("latkit marks", uniform),
             marks_written: Vec::new(),
             program: Words::new(device, retired, "latkit program"),
@@ -205,16 +205,19 @@ impl Resources {
     /// passes.
     pub(crate) fn slate_depth(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
         if self.slate_depth.as_ref().is_none_or(|(made, ..)| *made != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit slate depth"),
-                size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
+            let texture = self.retired.texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("latkit slate depth"),
+                    size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: DEPTH,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                },
+            );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             if let Some((_, old, _)) = self.slate_depth.replace((size, texture, view)) {
                 self.retired.retire(old);
@@ -244,8 +247,8 @@ impl Resources {
         let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         while self.pages.len() <= slot {
             self.pages.push((
-                grown::buffer(device, "latkit page frame", uniform, size_of::<wgsl::Frame>() as u64),
-                grown::buffer(device, "latkit page eye", uniform, size_of::<wgsl::Eye>() as u64),
+                grown::buffer(device, &self.retired, "latkit page frame", uniform, size_of::<wgsl::Frame>() as u64),
+                grown::buffer(device, &self.retired, "latkit page eye", uniform, size_of::<wgsl::Eye>() as u64),
                 None,
             ));
         }
@@ -523,17 +526,25 @@ impl Resources {
         samples: u32,
     ) -> (Option<wgpu::TextureView>, wgpu::TextureView) {
         if self.targets.as_ref().is_none_or(|t| t.size != size || t.format != format || t.samples != samples) {
+            let retired = self.retired.clone();
             let texture = |label, format, usage| {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                });
+                let texture = retired.texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: size[0].max(1),
+                            height: size[1].max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    },
+                );
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 (texture, view)
             };
@@ -568,17 +579,25 @@ impl Resources {
         let current = self.targets.as_ref().expect("a draw target");
         let (size, format) = (current.size, current.format);
         if self.pick_targets.as_ref().is_none_or(|p| p.size != size || p.format != format) {
+            let retired = self.retired.clone();
             let make = |label, format, usage| {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                });
+                let texture = retired.texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: size[0].max(1),
+                            height: size[1].max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    },
+                );
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 (texture, view)
             };
@@ -629,20 +648,23 @@ impl Resources {
         targets.unused = 0;
         let fresh = targets.still.is_none();
         if fresh {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit still"),
-                size: wgpu::Extent3d {
-                    width: targets.size[0].max(1),
-                    height: targets.size[1].max(1),
-                    depth_or_array_layers: 1,
+            let texture = self.retired.texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("latkit still"),
+                    size: wgpu::Extent3d {
+                        width: targets.size[0].max(1),
+                        height: targets.size[1].max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: targets.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: targets.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             targets.still = Some((texture, view));
             self.generation += 1;

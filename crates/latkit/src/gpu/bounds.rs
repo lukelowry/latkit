@@ -5,9 +5,9 @@ use super::{
     raster::{At, Raster, Render, Shared},
     reduce::Maximum,
     retired::Retired,
-    shaders::{SCAN_BLOCK, WordStep},
     words::Words,
 };
+use crate::shader::{SCAN_BLOCK, WordStep};
 
 pub(crate) struct Bounds {
     first: Words,

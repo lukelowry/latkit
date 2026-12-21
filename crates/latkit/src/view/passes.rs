@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 
+use super::pending::{Blocks, Pending};
 use super::resources::MARK_STRIDE;
 use super::still::Cut;
 use super::sync::Source;
@@ -20,8 +21,9 @@ use crate::gpu::Inner;
 use crate::gpu::pipelines::{Projection, Variant};
 use crate::gpu::readback::Readback;
 use crate::gpu::screen::StrokeRead;
-use crate::gpu::shaders::{self as wgsl, Shader};
+use crate::gpu::state::Step;
 use crate::scene::mark::{MarkKind, Primitive};
+use crate::shader::{self as wgsl, Shader};
 use crate::stamp::stamp_of;
 
 #[derive(Clone, Copy)]
@@ -530,7 +532,7 @@ impl Work {
     /// as [`redraws`](Work::redraws), but for an evaluation of channels that only color rows it
     /// already holds.
     pub(super) fn reshapes(&self, i: usize, shown: &super::marks::Shown) -> bool {
-        let shapes = shown.dirty & shown.shaping_channels() != 0 || !shown.fresh.is_empty();
+        let shapes = shown.pending.dirty & shown.shaping_channels() != 0 || !shown.pending.fresh.is_empty();
         (self.evaluated.contains(&i) && shapes) || self.rewrites(i)
     }
 
@@ -547,10 +549,10 @@ impl Work {
 /// start over, flagged with `FRESH`.
 fn listed(shown: &super::marks::Shown) -> Vec<u32> {
     let count = shown.live().div_ceil(wgsl::PAGE_ROWS);
-    let mut fresh: Vec<u32> = shown.fresh.iter().copied().filter(|&b| b < count).collect();
+    let mut fresh: Vec<u32> = shown.pending.fresh.iter().copied().filter(|&b| b < count).collect();
     fresh.sort_unstable();
     fresh.dedup();
-    let mut blocks = if shown.dirty != 0 || shown.reduce { shown.blocks.of(shown.live()) } else { Vec::new() };
+    let mut blocks = if shown.pending.evaluates() { shown.pending.blocks.of(shown.live()) } else { Vec::new() };
     blocks.extend(&fresh);
     blocks.sort_unstable();
     blocks.dedup();
@@ -734,7 +736,7 @@ impl View {
             let largest = self
                 .marks
                 .iter()
-                .filter(|m| m.compiled.is_some() && m.drawing().is_none() && m.blocks.listed().is_none())
+                .filter(|m| m.compiled.is_some() && m.drawing().is_none() && m.pending.blocks.listed().is_none())
                 .map(|m| m.live().min(crate::gpu::state::BATCH) * m.width())
                 .max();
             if let Some(words) = largest {
@@ -743,13 +745,9 @@ impl View {
         }
         self.start_domains(&work);
         inner.arena.written();
-        // Comets catch up first, while their rows still hold the flows they traveled at.
-        self.state_rows(encoder, inner, "travel", &travelled);
-        self.state_rows(encoder, inner, "freeze", &frozen);
-        self.state_rows(encoder, inner, "carry", &carried);
-        self.state_rows(encoder, inner, "evaluate", &work);
-        self.state_rows(encoder, inner, "ends", &resolved);
-        self.state_rows(encoder, inner, "ease", &eased);
+        for (step, marks) in Step::FRAME.into_iter().zip([&travelled, &frozen, &carried, &work, &resolved, &eased]) {
+            self.state_rows(encoder, inner, step, marks);
+        }
         self.record_lists(encoder, inner, &expanded, [&segments, &lengths], (&ordered, sorting));
         let resources = self.resources.as_mut().expect("frame resources");
         let extent_words = self.marks.len() as u32 * wgsl::EXTENT_WORDS;
@@ -791,14 +789,14 @@ impl View {
     fn start_domains(&mut self, work: &[usize]) {
         let mut fitted: Vec<(usize, Vec<u32>)> = Vec::new();
         for &i in work {
-            if self.marks[i].reduce && self.marks[i].fits_data() {
+            if self.marks[i].pending.reduce && self.marks[i].fits_data() {
                 fitted.push((i, self.data_domains(i)));
             }
         }
         let resources = self.resources.as_mut().expect("created before passes");
         for &i in work {
             let shown = &self.marks[i];
-            if !shown.reduce {
+            if !shown.pending.reduce {
                 continue;
             }
             if let Some((_, words)) = fitted.iter().find(|(m, _)| *m == i) {
@@ -812,14 +810,11 @@ impl View {
     /// expansion, height order sorting, and writing the elapsed travel of marks whose comets are due.
     /// Only a frame taking `input` sorts heights in the background (see `View::height_orders_due`).
     pub(super) fn work(&mut self, measure: bool, input: bool) -> Work {
-        let frozen = (0..self.marks.len()).filter(|&i| self.marks[i].remap != wgsl::NONE).collect();
+        let frozen = (0..self.marks.len()).filter(|&i| self.marks[i].freeze.remap != wgsl::NONE).collect();
         for shown in &mut self.marks {
             // A mark without rows has nothing to evaluate and no endpoints to resolve.
             if shown.held() == 0 && shown.tables.synced() {
-                shown.dirty = 0;
-                shown.reduce = false;
-                shown.unresolved = super::marks::Blocks::default();
-                shown.fresh.clear();
+                shown.pending = Pending::default();
             }
         }
         let work: Vec<usize> = (0..self.marks.len()).filter(|&i| self.marks[i].block_count > 0).collect();
@@ -827,7 +822,7 @@ impl View {
         for &i in &work {
             let shown = &mut self.marks[i];
             shown.version += 1;
-            if shown.dirty & shown.placing_channels() != 0 {
+            if shown.pending.dirty & shown.placing_channels() != 0 {
                 shown.place_version += 1;
             }
         }
@@ -850,7 +845,7 @@ impl View {
             .filter(|&i| measure && self.marks[i].drawable() && self.marks[i].measured())
             .collect();
         let flowing = |i: &usize| self.marks[*i].drawable() && self.marks[*i].mark.flows();
-        let carried = (0..self.marks.len()).filter(|i| self.marks[*i].carry && flowing(i)).collect();
+        let carried = (0..self.marks.len()).filter(|i| self.marks[*i].freeze.carry && flowing(i)).collect();
         let travelled = (0..self.marks.len()).filter(|&i| self.marks[i].flow_step > 0.0).collect();
         let expanded = self.drawn_rows_due();
         // After the versions above move and the segment lists are stamped.
@@ -878,24 +873,24 @@ impl View {
     pub(super) fn lay_out_blocks(&mut self) {
         let mut words = Vec::new();
         for shown in &mut self.marks {
-            let evaluates = shown.drawable() && (shown.dirty != 0 || shown.reduce || !shown.fresh.is_empty());
+            let evaluates = shown.drawable() && (shown.pending.evaluates() || !shown.pending.fresh.is_empty());
             let blocks = if evaluates { listed(shown) } else { Vec::new() };
             shown.block = words.len() as u32;
             shown.block_count = blocks.len() as u32;
             // Rows that evaluate while a transition runs write its settled words, so it eases them.
-            let every = (shown.dirty != 0 || shown.reduce) && shown.blocks == super::marks::Blocks::All;
+            let every = shown.pending.evaluates() && shown.pending.blocks == Blocks::All;
             if let Some(transition) = shown.transition.as_mut().filter(|_| !blocks.is_empty()) {
                 let evaluated: Vec<u32> = blocks.iter().map(|block| block & !wgsl::FRESH).collect();
-                let evaluated = if every { super::marks::Blocks::All } else { super::marks::Blocks::Listed(evaluated) };
+                let evaluated = if every { Blocks::All } else { Blocks::Listed(evaluated) };
                 transition.blocks.merge(&evaluated);
             }
             words.extend(blocks);
-            let ends = if shown.drawable() { shown.unresolved.of(shown.live()) } else { Vec::new() };
+            let ends = if shown.drawable() { shown.pending.unresolved.of(shown.live()) } else { Vec::new() };
             shown.end_block = words.len() as u32;
             shown.end_block_count = ends.len() as u32;
             words.extend(ends);
             let held = shown.held();
-            let mut list = |blocks: Option<&super::marks::Blocks>| match blocks.and_then(|b| b.listed().map(|_| b)) {
+            let mut list = |blocks: Option<&Blocks>| match blocks.and_then(|b| b.listed().map(|_| b)) {
                 Some(blocks) => {
                     let at = words.len() as u32;
                     words.extend(blocks.of(held));
@@ -904,7 +899,7 @@ impl View {
                 None => wgsl::NONE,
             };
             shown.ease_block = list(shown.transition.as_ref().map(|transition| &transition.blocks));
-            shown.freeze_block = list(Some(&shown.frozen));
+            shown.freeze_block = list(Some(&shown.freeze.blocks));
         }
         let gpu = self.gpu.clone();
         let resources = self.resources.as_mut().expect("created before passes");
@@ -1031,8 +1026,10 @@ impl View {
         let before = crate::gpu::gl::PlacementCache::begin(encoder);
         let resources = self.resources.as_mut().expect("created before passes");
         let groups = resources.groups(&gpu.0, inner);
-        let Inner { screen, pipelines, arena, listing, .. } = inner;
+        let Inner { screen, pipelines, arena, scratch, .. } = inner;
         let mut raster = crate::gpu::raster::Raster { device, queue: &gpu.0.queue, pipelines, encoder };
+        // Projected points, a page of them at a time.
+        let mut projected = scratch.take(device, u64::from(page_bytes / 4).max(512));
         let paint = [wgsl::PLACE_ROWS, wgsl::PLACE_LIT].into_iter().zip(&placed).flat_map(|(mode, list)| {
             list.iter().enumerate().filter_map(move |(i, p)| {
                 p.map(|(first, count, variant)| Placement { mark: i, range: [0, count, first], mode, variant })
@@ -1052,8 +1049,9 @@ impl View {
                 projection: Projection::of(&self.scene.space),
                 measured: self.marks[i].measures_paths(),
             };
-            screen.place(&mut raster, &input, variant, range, mode, (listing.scratch(), page_bytes));
+            screen.place(&mut raster, &input, variant, range, mode, (&mut projected, page_bytes));
         }
+        scratch.give(projected);
         #[cfg(target_arch = "wasm32")]
         screen.cache.end(encoder, before, key);
         let firsts = placed.map(|list| list.iter().map(|p| p.map(|(first, ..)| first)).collect::<Vec<_>>());
@@ -1134,7 +1132,7 @@ impl View {
             resources.lists().write(&gpu.0.queue, list.header, &list.header_words());
         }
         let groups = resources.groups(&gpu.0, inner);
-        let Inner { screen, pipelines, arena, listing, .. } = &mut *inner;
+        let Inner { screen, pipelines, arena, listing, scratch, .. } = &mut *inner;
         let mut raster = crate::gpu::raster::Raster { device, queue: &gpu.0.queue, pipelines, encoder };
         for &(i, first, _) in &due {
             let shown = &self.marks[i];
@@ -1151,7 +1149,7 @@ impl View {
                 measured: shown.measures_paths(),
             };
             let regions = [list.counts, list.entries];
-            listing.comet_slots(&mut raster, &input, screen, first, [list.items, list.kept], regions);
+            listing.comet_slots(&mut raster, scratch, &input, (screen, first), [list.items, list.kept], regions);
         }
         let read: Vec<usize> = due.iter().filter(|&&(.., read)| read).map(|&(i, ..)| i).collect();
         self.comet_slots_found(encoder, inner, &read);
@@ -1339,7 +1337,7 @@ impl View {
         inner.probing.begin(&mut raster, self.marks.len() as u32);
         for (i, _) in self.marks.iter().enumerate().filter(|(_, m)| m.probed()) {
             let (reach, count) = reached[i];
-            inner.probing.nearest(&mut raster, &input(i), count, i as u32, reach);
+            inner.probing.nearest(&mut raster, &mut inner.scratch, &input(i), count, i as u32, reach);
         }
         if let Some(i) = self.marks.iter().position(super::marks::Shown::drawable) {
             inner.probing.finish(&mut raster, &input(i), self.marks.len() as u32);
@@ -1393,9 +1391,11 @@ impl View {
             };
             let instances = shown.counted_instances(shown.live_instances());
             match kind {
-                super::query::Kind::Hits => inner.probing.hits(&mut raster, &input, reached, room, at, reach),
+                super::query::Kind::Hits => {
+                    inner.probing.hits(&mut raster, &mut inner.scratch, &input, [reached, room, at], reach);
+                }
                 super::query::Kind::Boxed => {
-                    inner.probing.boxed(&mut raster, &input, instances, shown.live(), at);
+                    inner.probing.boxed(&mut raster, &mut inner.scratch, &input, instances, shown.live(), at);
                 }
                 super::query::Kind::Locate => inner.probing.locate(&mut raster, &input),
             }

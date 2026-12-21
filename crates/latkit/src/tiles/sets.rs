@@ -360,6 +360,11 @@ impl TileSets {
             || self.changed.iter().any(|data| **data.name() == *name)
     }
 
+    /// Whether the view was given no tile source.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sets.is_empty() && self.incoming.is_empty()
+    }
+
     /// Whether changed datasets are waiting for the view to take them.
     pub(crate) fn pending(&self) -> bool {
         !self.changed.is_empty()

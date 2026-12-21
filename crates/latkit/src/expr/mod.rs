@@ -34,7 +34,9 @@ use crate::Name;
 /// let high_voltage = field("kv").ge(230.0) & field("kind").is("substation");
 /// ```
 ///
-/// Expressions compile to bytecode, so changing one never recompiles a shader. In JSON, a string
+/// An expression compiles to a shader for its operations, with its constants and fields held
+/// beside it, so changing a value compiles nothing and only a new shape of operations compiles a
+/// shader. In JSON, a string
 /// starting with `$` reads the field it names, and any other string is a CSS color.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Expr(pub(crate) Arc<Node>);

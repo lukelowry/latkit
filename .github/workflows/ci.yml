@@ -7,7 +7,8 @@ name: CI
 #
 # CI checks pull requests. Branch protection requires `CI passed` on a branch up to date with main,
 # so every commit on main is a tree that passed. The release installs the npm tarball and tests its
-# consumer before publishing. A push to main that changes dependencies or the toolchain runs
+# consumer before publishing, and so does the version pull request, where a failure blocks the
+# merge that would publish. A push to main that changes dependencies or the toolchain runs
 # everything once more, to save the caches pull requests restore. The version commit changes only
 # versions, which changes no cache, so it checks formatting alone. If the caches are ever evicted,
 # dispatch this workflow on main to save them again.
@@ -35,9 +36,9 @@ env:
 
 jobs:
   # What a pull request touched; a push to main checks everything. The version pull request, and
-  # its commit on main, change only versions and the changelog, so they check formatting alone: the
-  # release packages and tests what it publishes. macOS, whose runners queue for minutes, runs when
-  # native code changes, which holds all of its platform code.
+  # its commit on main, change only versions and the changelog, so they skip the jobs below
+  # `format`. The pull request runs `package` instead, as the release will. macOS, whose runners
+  # queue for minutes, runs when native code changes, which holds all of its platform code.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -68,7 +69,7 @@ jobs:
             rust:
               - *shared
               - 'crates/**'
-              - 'npm/lab/gate/driver/**'
+              - 'lab/gate/driver/**'
               - 'docs/reference/**'
               - 'docs/_static/theme.json'
               - 'npm/colormaps.json'
@@ -83,11 +84,10 @@ jobs:
               - 'crates/latkit-{js,jobs}/**'
               - 'crates/latkit-cli/examples/wecc240-fault/recording/**'
               - 'crates/latkit-cli/examples/branch-opening/states.geojson'
-              - 'docs/gallery/**'
               - 'docs/_static/**/*.{js,mjs,ts}'
               - 'docs/reference/**'
               - 'npm/**'
-              - 'benchmark/**'
+              - 'lab/**'
               - 'package.json'
               - 'pnpm-*.yaml'
               - '*.config.*'
@@ -95,7 +95,8 @@ jobs:
             docs:
               - 'docs/**'
               - '.readthedocs.yaml'
-              - 'npm/lab/src/gallery/**'
+              - 'lab/gallery/**'
+              - 'lab/src/gallery/**'
               - '.github/workflows/ci.yml'
             native:
               - 'crates/latkit/src/host/**'
@@ -209,11 +210,47 @@ jobs:
       - run: uv sync --locked --project docs --group docs
       - run: uv run --locked --project docs sphinx-build -W --keep-going -b html docs target/docs
 
+  # The tarball a release publishes, installed offline and tested in a consumer, as the release
+  # does. It runs on the version pull request, whose merge publishes.
+  package:
+    if: github.head_ref == 'changeset-release/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.30.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: pnpm install --frozen-lockfile
+      - name: Read the WASM bindings generator's version
+        id: bindgen
+        run: |
+          version=$(cargo xtask bindgen-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: bindgen-cache
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}
+      - name: Install the matching WASM bindings generator
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}" --locked
+      - run: cargo xtask package
+      - run: cargo xtask package-test
+
   # The one check branch protection requires: every job above passed, or was not needed.
   passed:
     name: CI passed
     if: always()
-    needs: [changes, format, rust, native-cli, npm, docs]
+    needs: [changes, format, rust, native-cli, npm, docs, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

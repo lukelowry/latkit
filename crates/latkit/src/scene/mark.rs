@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::{Areas, Edges, Flow, Label, Lines, Marker, StrokeMarker, Vertices};
 use crate::expr::Node;
 use crate::expr::compile::{Compiler, Store};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Error, Expr, Format, Length, Name, Place, Result, Size, Space};
 
 /// One table a scene draws. In JSON, the mark's kind is the key that holds its dataset and table,

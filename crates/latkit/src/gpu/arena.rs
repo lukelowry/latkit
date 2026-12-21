@@ -48,10 +48,10 @@ use std::task::{Context, Poll, Waker};
 
 use rustc_hash::{FxBuildHasher, FxHasher};
 
-use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Value, Values};
+use crate::data::{FRAME_PAGE_WORDS, FramePage, PageId, Values};
 use crate::expr::compile::Words;
-use crate::gpu::shaders::{MISSING, NONE, POINT_BITS};
-use crate::gpu::work::Queue;
+use crate::gpu::work::{Count, Counters, Queue};
+use crate::shader::{MISSING, NONE, POINT_BITS};
 
 /// A pending answer from an error scope, resolving to its error if any. It is `Send` natively, and
 /// stays on the page's single thread in browsers.
@@ -152,9 +152,25 @@ pub(crate) enum Content {
     Values { values: Values, words: Words, low: bool },
     /// A page of samples. A page that an append opened grows, and only its new tail uploads.
     Frames(FramePage),
-    /// Words computed on the CPU: text codes, join rows, a geometry's pieces.
+    /// Words computed ahead of the upload: a geometry's pieces, a join's rows.
     Computed(Vec<u32>),
+    /// `len` words that `pack` computes as they upload, a range at a time: a column's rows in a
+    /// drawing's order, text codes, reference targets, join rows. A frame packs the pages it
+    /// uploads, so its upload budget bounds what it packs: each byte takes `cost` bytes of it.
+    Packed { len: u32, cost: u64, pack: Pack },
 }
+
+/// Appends a range of a page's words, computed as they upload.
+pub(crate) type Pack = Box<dyn Fn(Range<usize>, &mut Vec<u32>) + Send + Sync>;
+
+/// What a byte of a page of values read by row takes from a frame's upload budget, in bytes copied
+/// to the GPU. A mebibyte copies in about 1.2 ms. A value read out of the order the data stores it
+/// in takes about 63 ns, most of it waiting on memory.
+pub(crate) const GATHERED: u64 = 14;
+
+/// What a byte of a page of text codes takes from a frame's upload budget. A text takes about
+/// 410 ns to code where each one is new.
+pub(crate) const CODED: u64 = 90;
 
 impl Content {
     /// Words in the page.
@@ -163,6 +179,7 @@ impl Content {
             Content::Values { values, .. } => values.len(),
             Content::Frames(page) => page.read(<[f32]>::len),
             Content::Computed(words) => words.len(),
+            Content::Packed { len, .. } => *len as usize,
         };
         debug_assert!(len <= CHUNK_WORDS as usize, "no page is larger than a chunk");
         len as u32
@@ -175,14 +192,49 @@ impl Content {
             Content::Values { values, words, low } => append_words(&values.slice(range), *words, *low, out),
             Content::Frames(page) => page.read(|values| out.extend_from_slice(bytemuck::cast_slice(&values[range]))),
             Content::Computed(words) => out.extend_from_slice(&words[range]),
+            Content::Packed { pack, .. } => pack(range, out),
         }
+    }
+
+    /// The same page, counting each of its first `rows` rows as packed when it is: as it uploads
+    /// for a page packed then, and now for any other.
+    pub(crate) fn counted(self, rows: usize, counters: Arc<Counters>) -> Content {
+        match self {
+            Content::Packed { len, cost, pack } => {
+                let pack = move |range: Range<usize>, out: &mut Vec<u32>| {
+                    counters.add(Count::Packed, (range.end.min(rows) - range.start.min(rows)) as u64);
+                    pack(range, out);
+                };
+                Content::Packed { len, cost, pack: Box::new(pack) }
+            }
+            content => {
+                counters.add(Count::Packed, rows as u64);
+                content
+            }
+        }
+    }
+
+    /// What each byte of the page takes from a frame's upload budget.
+    fn cost(&self) -> u64 {
+        match self {
+            Content::Packed { cost, .. } => *cost,
+            _ => 1,
+        }
+    }
+
+    /// Every word of the page.
+    #[cfg(test)]
+    pub(crate) fn words(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.append(0..self.len() as usize, &mut out);
+        out
     }
 
     /// For a page of a dataset's frames, a handle that tells whether any version still holds it.
     fn kept(&self) -> Option<Held> {
         match self {
             Content::Frames(page) => Some(page.kept()),
-            Content::Values { .. } | Content::Computed(_) => None,
+            Content::Values { .. } | Content::Computed(_) | Content::Packed { .. } => None,
         }
     }
 
@@ -245,7 +297,35 @@ pub(crate) fn append_words(values: &Values, words: Words, low: bool, out: &mut V
     }
 }
 
+/// The word [`append_words`] writes for value `i` of `values`. A page packed from rows of many
+/// pages reads each one this way, with no copy of the values between.
+pub(crate) fn word_of(values: &Values, i: usize, words: Words, low: bool) -> u32 {
+    let word = |x: f64| {
+        let hi = x as f32;
+        if low { (x - f64::from(hi)) as f32 } else { hi }.to_bits()
+    };
+    match words {
+        Words::Values => match values.floats().filter(|_| !low) {
+            Some(floats) => floats[i].to_bits(),
+            None if values.is_valid(i) => word(values.number(i)),
+            None => MISSING,
+        },
+        Words::Bits | Words::Rows if values.is_valid(i) => values.number(i) as u32,
+        Words::Bits | Words::Rows => NONE,
+        Words::X | Words::Y => {
+            let component = usize::from(words == Words::Y);
+            match values.geometry().map(crate::data::Geometry::coords) {
+                Some(coords) if values.is_valid(i) && coords[i][component].is_finite() => word(coords[i][component]),
+                _ => MISSING,
+            }
+        }
+        Words::Path => unreachable!("a geometry uploads in pieces"),
+        Words::Codes => unreachable!("text codes upload as words"),
+    }
+}
+
 /// The words a page uploads for `values`, as [`append_words`] writes them.
+#[cfg(test)]
 pub(crate) fn page_words(values: &Values, words: Words, low: bool) -> Vec<u32> {
     let mut out = Vec::with_capacity(values.len());
     append_words(values, words, low, &mut out);
@@ -266,44 +346,64 @@ pub(crate) struct PathPage {
 /// row larger than a piece starts one and fills as many as it needs. A missing point separates a
 /// row's parts, or its polygons' rings.
 pub(crate) fn path_pieces(values: &Values) -> PathPage {
+    let geometry = values.geometry();
+    // A row's parts, read where its geometry stores them. A missing row has none.
+    let parts = |row: usize| geometry.filter(|_| values.is_valid(row)).into_iter().flat_map(move |g| g.row_parts(row));
+    // Where each row starts and the points each piece holds, so that each piece is made once at
+    // its size.
     let mut rows = Vec::with_capacity(2 * values.len());
-    let mut pieces: Vec<Vec<u32>> = Vec::new();
-    let bits = |p: &[f64; 2]| p.map(|v| (v as f32).to_bits());
+    let mut sizes: Vec<usize> = Vec::new();
     for row in 0..values.len() {
-        let parts: Vec<Vec<[f64; 2]>> = match values.get(row) {
-            Some(Value::Point(p)) => vec![vec![p]],
-            Some(Value::Path(path)) => vec![path],
-            Some(Value::Parts(parts)) => parts,
-            Some(Value::Polygons(polygons)) => polygons.into_iter().flatten().collect(),
-            _ => Vec::new(),
-        };
-        let count = parts.iter().map(Vec::len).sum::<usize>() + parts.len().saturating_sub(1);
-        let begins = pieces.last().is_none_or(|piece| {
-            let held = piece.len() / 2;
+        let (points, breaks) = parts(row).fold((0, 0_usize), |(points, parts), part| (points + part.len(), parts + 1));
+        let count = points + breaks.saturating_sub(1);
+        let begins = sizes.last().is_none_or(|&held| {
             held == PIECE_POINTS || (held > 0 && (row % GROUP_ROWS == 0 || count > PIECE_POINTS - held))
         });
         if begins {
-            pieces.push(Vec::new());
+            sizes.push(0);
         }
-        let slot = pieces.len() - 1;
-        rows.extend([(slot as u32) << POINT_BITS | (pieces[slot].len() / 2) as u32, count as u32]);
-        let mut push = |point: [u32; 2]| {
-            if pieces.last().is_some_and(|piece| piece.len() == 2 * PIECE_POINTS) {
-                pieces.push(Vec::new());
+        rows.extend([((sizes.len() - 1) as u32) << POINT_BITS | sizes[sizes.len() - 1] as u32, count as u32]);
+        let mut left = count;
+        while left > 0 {
+            if sizes[sizes.len() - 1] == PIECE_POINTS {
+                sizes.push(0);
             }
-            pieces.last_mut().expect("a piece").extend(point);
-        };
-        for (k, part) in parts.iter().enumerate() {
-            if k > 0 {
-                push([MISSING, MISSING]);
-            }
-            for p in part {
-                push(bits(p));
-            }
+            let held = sizes.last_mut().expect("a piece");
+            let fits = left.min(PIECE_POINTS - *held);
+            *held += fits;
+            left -= fits;
         }
     }
-    if pieces.last().is_some_and(Vec::is_empty) {
-        pieces.pop();
+    if sizes.last() == Some(&0) {
+        sizes.pop();
+    }
+    let mut pieces: Vec<Vec<u32>> = sizes.iter().map(|&points| vec![0; 2 * points]).collect();
+    // The points go in order, each piece filled before the next, so every row lands where its
+    // entry says. `at` counts the words written to piece `slot`.
+    let (mut slot, mut at) = (0, 0);
+    for row in 0..values.len() {
+        for (k, mut part) in parts(row).enumerate() {
+            if k > 0 {
+                while at == pieces[slot].len() {
+                    (slot, at) = (slot + 1, 0);
+                }
+                pieces[slot][at..at + 2].fill(MISSING);
+                at += 2;
+            }
+            while !part.is_empty() {
+                while at == pieces[slot].len() {
+                    (slot, at) = (slot + 1, 0);
+                }
+                let piece = &mut pieces[slot][at..];
+                let (fits, rest) = part.split_at(part.len().min(piece.len() / 2));
+                for (i, point) in fits.iter().enumerate() {
+                    piece[2 * i] = (point[0] as f32).to_bits();
+                    piece[2 * i + 1] = (point[1] as f32).to_bits();
+                }
+                at += 2 * fits.len();
+                part = rest;
+            }
+        }
     }
     PathPage { rows, pieces }
 }
@@ -371,6 +471,9 @@ pub(crate) struct Arena {
     chunks: Vec<Chunk>,
     /// Most chunks the pool may grow to.
     limit: u32,
+    /// Most chunks the pool grows to while it has cached pages to evict instead: what the budget
+    /// leaves beside everything else held on the GPU (see [`leave`](Arena::leave)).
+    soft: u32,
     /// Changes whenever the buffer is replaced, so views rebind it.
     pub(crate) generation: u64,
     /// Free chunks, and each class's chunks with a free block. The lowest is used first, so blocks
@@ -385,7 +488,7 @@ pub(crate) struct Arena {
     tick: u64,
     uploads: VecDeque<PageKey>,
     contents: HashMap<PageKey, Content, FxBuildHasher>,
-    /// Bytes of allocated blocks.
+    /// Bytes of the blocks in use: those allocated and not freed since.
     resident: u64,
     /// Per-row blocks handed out and not yet cleared. `freed` holds released ones, freed when the
     /// next frame begins.
@@ -415,6 +518,7 @@ impl Arena {
             zero: super::words::Words::allocated(device, retired, "latkit clear page", u64::from(CHUNK_WORDS)),
             chunks: vec![Chunk::FREE; chunks as usize],
             limit,
+            soft: limit,
             generation: 0,
             free: (0..chunks).collect(),
             partial: Default::default(),
@@ -440,7 +544,7 @@ impl Arena {
     /// writes the pages.
     pub(crate) fn begin_frame(&mut self, device: &wgpu::Device, queue: &Queue) {
         for (offset, class) in std::mem::take(&mut self.freed) {
-            self.release(offset, class);
+            self.vacate(offset, class);
         }
         self.sweep();
         self.writing = false;
@@ -464,7 +568,7 @@ impl Arena {
         }
         // Grow once for every missing page, instead of doubling chunk by chunk as each is placed,
         // so a large load copies the pool once.
-        if !self.writing {
+        if self.grows() {
             let mut counted: HashSet<PageKey, FxBuildHasher> = HashSet::default();
             let missing: u64 = asks
                 .iter()
@@ -575,7 +679,7 @@ impl Arena {
     /// counted as `pages` pages. Tails that lie side by side, such as the pages of a column, upload
     /// in one write, and each page's words are converted straight into it.
     fn upload(&self, queue: &Queue, mut tails: Vec<(u32, &Content, Range<usize>, u64)>) {
-        tails.sort_unstable_by_key(|&(at, ..)| at);
+        crate::order::by_key(&mut tails, |&(at, ..)| u64::from(at));
         for group in tails.chunk_by(|a, b| a.0 + a.2.len() as u32 == b.0) {
             let (start, content, range, count) = &group[0];
             if group.len() == 1 {
@@ -590,7 +694,7 @@ impl Arena {
                         self.words.upload(queue, *start, &words[range.clone()], *count);
                         continue;
                     }
-                    Content::Values { .. } => {}
+                    Content::Values { .. } | Content::Packed { .. } => {}
                 }
             }
             let mut words = Vec::with_capacity(group.iter().map(|(_, _, range, _)| range.len()).sum());
@@ -616,10 +720,12 @@ impl Arena {
         Some(offset)
     }
 
-    /// Releases block `offset` of `words` from [`block`](Arena::block). It is freed when the next
-    /// frame begins, once this frame is done with it.
+    /// Releases block `offset` of `words` from [`block`](Arena::block). It is resident no longer,
+    /// and its space is free when the next frame begins, once this frame is done with it.
     pub(crate) fn free(&mut self, offset: u32, words: u32) {
-        self.freed.push((offset, class_of(words)));
+        let class = class_of(words);
+        self.resident -= u64::from(class_words(class)) * 4;
+        self.freed.push((offset, class));
     }
 
     /// Clears the blocks handed out since the last clear, immediately, before anything this frame
@@ -662,7 +768,27 @@ impl Arena {
     /// Lets the pool grow to at most `bytes` from now on. It never shrinks.
     pub(crate) fn set_limit(&mut self, device: &wgpu::Device, bytes: u64) {
         self.limit = limit_of(device, bytes).max(self.chunks.len() as u32);
+        self.soft = self.limit;
         self.refused = None;
+    }
+
+    /// Leaves the pool `bytes`: what the budget has left beside everything else held on the GPU.
+    /// Past that the pool evicts cached pages before it grows, so tables, screen records, scratch,
+    /// and render targets take from the room for cached pages. Pages the views draw still grow
+    /// the pool up to its limit, so a view draws what its share covers whatever else is held.
+    pub(crate) fn leave(&mut self, device: &wgpu::Device, bytes: u64) {
+        self.soft = limit_of(device, bytes).min(self.limit);
+    }
+
+    /// Whether the pool grows for a page it lacks: not once this frame wrote the pages, and not
+    /// past what the budget leaves it while a cached page can make room instead.
+    fn grows(&self) -> bool {
+        !self.writing && (self.unpinned.is_empty() || (self.chunks.len() as u32) < self.soft)
+    }
+
+    /// Bytes of the pool's texture, resident or free.
+    pub(crate) fn allocated(&self) -> u64 {
+        self.words.capacity() * 4
     }
 
     /// Hears the device's answers to the buffers the pool moved into. Returns the pool's bytes when
@@ -774,8 +900,9 @@ impl Arena {
         self.resident
     }
 
-    /// Uploads queued pages into their reserved blocks until `budget` bytes are reached, always at
-    /// least one page unless `budget` is 0. Returns the bytes uploaded.
+    /// Uploads queued pages into their reserved blocks until `budget` bytes are spent, always at
+    /// least one page unless `budget` is 0. Returns the bytes spent: those uploaded, with the bytes
+    /// of a page packed as it uploads counted as many times as its cost.
     pub(crate) fn pump(&mut self, queue: &Queue, budget: u64) -> u64 {
         // Views drawn earlier in the frame spent the budget.
         if budget == 0 {
@@ -792,7 +919,7 @@ impl Arena {
             let (from, len) = (block.written / 4 * 4, content.len());
             block.written = len.max(from);
             if len > from {
-                bytes += u64::from(len - from) * 4;
+                bytes += u64::from(len - from) * 4 * content.cost();
                 tails.push((block.offset + from, content, from as usize..len as usize));
             }
         }
@@ -830,7 +957,14 @@ impl Arena {
         self.release(block.offset, block.class);
     }
 
+    /// Frees a resident block's space.
     fn release(&mut self, offset: u32, class: usize) {
+        self.resident -= u64::from(class_words(class)) * 4;
+        self.vacate(offset, class);
+    }
+
+    /// Frees the space of a block that is resident no longer.
+    fn vacate(&mut self, offset: u32, class: usize) {
         let k = offset / CHUNK_WORDS;
         let slot = (offset % CHUNK_WORDS) / class_words(class);
         let chunk = &mut self.chunks[k as usize];
@@ -843,7 +977,6 @@ impl Arena {
         } else {
             self.partial[class].insert(k);
         }
-        self.resident -= u64::from(class_words(class)) * 4;
     }
 
     /// Allocates a block of `class`. Tries, in order: a free block of that class, a newly carved
@@ -876,7 +1009,7 @@ impl Arena {
                 self.partial[class].insert(k);
                 continue;
             }
-            if self.free_gone() || (!self.writing && self.grow(device, queue, 2 * self.chunks.len() as u32)) {
+            if self.free_gone() || (self.grows() && self.grow(device, queue, 2 * self.chunks.len() as u32)) {
                 continue;
             }
             let Some((&tick, &key)) = self.unpinned.iter().next() else {
@@ -949,12 +1082,15 @@ mod tests {
     /// Reads `count` words of `arena` from word `at`. They lie in one row of its texture.
     fn read(gpu: &Gpu, arena: &Arena, at: u32, count: u32) -> Vec<u32> {
         let (device, queue) = (&gpu.0.device, &gpu.0.queue);
-        let output = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(count) * 4,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let output = queue.retired().buffer(
+            device,
+            &wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(count) * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            },
+        );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let texture = arena.words.texture().as_image_copy();
         encoder.copy_texture_to_buffer(
@@ -1008,6 +1144,7 @@ mod tests {
         assert!(zero(&arena));
         arena.words.write(queue, first, &[u32::MAX; 128]);
         arena.free(first, 128);
+        assert_eq!(arena.resident(), 0, "a freed block is resident no longer, before its space is free");
         arena.begin_frame(device, queue);
         // Recarving must retain the dirty extent, including when the new class is smaller.
         let blocks: Vec<u32> = (0..3).map(|_| arena.block(device, queue, 64, true).unwrap()).collect();

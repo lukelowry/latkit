@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 
 /// The fewest buckets a table has once it has any.
 const LEAST: usize = 64;

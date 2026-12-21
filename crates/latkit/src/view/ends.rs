@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use super::View;
 use super::kept::KeptTable;
-use super::marks::{Blocks, Shown};
+use super::marks::Shown;
+use super::pending::Blocks;
 use super::words::Kept;
 use crate::data::Version;
 use crate::expr::compile::EndUse;
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 
 /// Where the vertices that one end of a mark's rows references are held: the vertex mark drawing
 /// their table (`mark`), its state pages and words per row (`state`, `stride`). For a paged
@@ -141,8 +142,8 @@ impl View {
             };
             let shown = &mut self.marks[i];
             match blocks {
-                Some(blocks) => shown.unresolved.add(Some(&blocks)),
-                None => shown.unresolved = Blocks::All,
+                Some(blocks) => shown.pending.unresolved.add(Some(&blocks)),
+                None => shown.pending.unresolved = Blocks::All,
             }
             shown.ends = ends;
             shown.packed = false;

@@ -71,7 +71,7 @@ impl Page {
             rows.extend_from_slice(&written.rows);
             if written.from == before {
                 // One write's runs are joined already. Several writes' runs may meet.
-                return Some(if std::ptr::eq(written, self.written.as_deref()?) { rows } else { joined(rows) });
+                return Some(if std::ptr::eq(written, self.written.as_deref()?) { rows } else { joined(&rows) });
             }
             at = written.before.as_deref();
         }
@@ -95,10 +95,12 @@ fn runs(mut rows: Vec<u32>) -> Vec<Range<u32>> {
 }
 
 /// `runs` in ascending order, with those that overlap or touch made one.
-fn joined(mut runs: Vec<Range<u32>>) -> Vec<Range<u32>> {
-    runs.sort_unstable_by_key(|run| run.start);
-    let mut joined: Vec<Range<u32>> = Vec::with_capacity(runs.len());
-    for run in runs {
+fn joined(runs: &[Range<u32>]) -> Vec<Range<u32>> {
+    // A run sorts as one word, its start above its end.
+    let mut words: Vec<u64> = runs.iter().map(|run| crate::order::pair(run.start, run.end)).collect();
+    words.sort_unstable();
+    let mut joined: Vec<Range<u32>> = Vec::with_capacity(words.len());
+    for run in words.into_iter().map(|word| (word >> 32) as u32..word as u32) {
         match joined.last_mut() {
             Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
             _ => joined.push(run),
@@ -158,9 +160,19 @@ impl Runs {
     /// Adds the rows of `other`.
     pub(crate) fn extend(&mut self, other: &Runs) {
         if !other.is_empty() {
-            self.0 = joined(std::mem::take(&mut self.0).into_iter().chain(other.0.iter().cloned()).collect());
+            self.0.extend(other.0.iter().cloned());
+            self.0 = joined(&self.0);
         }
     }
+}
+
+/// Which rows a write lands on.
+#[derive(Clone, Copy)]
+pub(crate) enum Writes<'a> {
+    /// Every row of the source, each on the same row.
+    Whole,
+    /// `(row, source row)` pairs sorted by row, each row at most once.
+    Rows(&'a [(usize, usize)]),
 }
 
 /// A field's values in pages of [`PAGE_ROWS`] rows. Writes replace only the pages they touch. The
@@ -191,7 +203,7 @@ impl Column {
     /// A column of `len` missing values with the storage of `like`.
     pub(crate) fn missing(like: &Values, len: usize) -> Column {
         let empty = Column { len: 0, pages: Arc::new([]), like: like.slice(0..0), fixed: false };
-        empty.write(len, &[], &empty).expect("same storage")
+        empty.write(len, Writes::Rows(&[]), &empty).expect("same storage")
     }
 
     /// A column of existing `pages`, keeping their ids. Every page but the last must hold
@@ -253,16 +265,15 @@ impl Column {
 
     /// A copy with `len` rows (at least the current count) and `writes` applied.
     ///
-    /// `writes` are `(row, source row)` pairs sorted by row, each row at most once. Pages that no
-    /// write changes and that keep their length keep their ids, so rewriting the same values costs
-    /// nothing downstream. New rows not written are missing.
+    /// Pages that no write changes and that keep their length keep their ids, so rewriting the
+    /// same values costs nothing downstream. New rows not written are missing.
     /// Returns an error if both hold values, of different kinds. A column that holds no value takes
     /// the kind of `source`, and a `source` that holds none writes missing values of this kind.
     ///
     /// A write costs the values written and the pages they land in, not the column's rows. Writing
-    /// every row in order, in the column's storage, copies nothing: each page of `source` becomes
-    /// the column's (see [`replaced_by`](Column::replaced_by)).
-    pub(crate) fn write(&self, len: usize, writes: &[(usize, usize)], source: &Column) -> Result<Column> {
+    /// the [whole](Writes::Whole) column, in its storage, copies nothing and lists no row: each page
+    /// of `source` becomes the column's (see [`replaced_by`](Column::replaced_by)).
+    pub(crate) fn write(&self, len: usize, writes: Writes<'_>, source: &Column) -> Result<Column> {
         if self.kind() != source.kind() {
             if !self.fixed {
                 return Column::missing(&source.like, self.len).write(len, writes, source);
@@ -273,11 +284,19 @@ impl Column {
             return Err(Error::invalid(format!("{:?} values for a {:?} field", source.kind(), self.kind())));
         }
         debug_assert!(len >= self.len);
+        let every: Vec<(usize, usize)>;
+        let writes = match writes {
+            Writes::Whole if len == self.len && source.len == len && self.like.stored_like(&source.like) => {
+                return Ok(self.replaced_by(source));
+            }
+            // Another storage, or rows the column lacks: the pairs cost what converting them does.
+            Writes::Whole => {
+                every = (0..source.len).map(|row| (row, row)).collect();
+                &every[..]
+            }
+            Writes::Rows(writes) => writes,
+        };
         debug_assert!(writes.windows(2).all(|w| w[0].0 < w[1].0));
-        let whole = len == self.len && source.len == len && writes.len() == len;
-        if whole && self.like.stored_like(&source.like) && writes.iter().enumerate().all(|(row, w)| *w == (row, row)) {
-            return Ok(self.replaced_by(source));
-        }
         let count = len.div_ceil(PAGE_ROWS);
         let mut pages: Vec<Page> = Vec::with_capacity(count);
         let mut sources: Vec<&Values> = vec![&self.like];
@@ -447,7 +466,7 @@ mod tests {
     fn writes_touch_only_their_pages() {
         let column = Column::new(&numbers(PAGE_ROWS * 2 + 10));
         let source = Column::new(&Values::from(vec![-1.0_f64]));
-        let written = column.write(column.len(), &[(PAGE_ROWS + 3, 0)], &source).expect("numbers");
+        let written = column.write(column.len(), Writes::Rows(&[(PAGE_ROWS + 3, 0)]), &source).expect("numbers");
         assert_eq!(written.pages()[0].id, column.pages()[0].id);
         assert_ne!(written.pages()[1].id, column.pages()[1].id);
         assert_eq!(written.pages()[2].id, column.pages()[2].id);
@@ -458,7 +477,8 @@ mod tests {
     #[test]
     fn growth_pads_with_missing() {
         let column = Column::new(&numbers(3));
-        let grown = column.write(5, &[(4, 0)], &Column::new(&Values::from(vec![9.0_f64]))).expect("numbers");
+        let grown =
+            column.write(5, Writes::Rows(&[(4, 0)]), &Column::new(&Values::from(vec![9.0_f64]))).expect("numbers");
         assert_eq!(grown.len(), 5);
         assert_eq!(grown.get(3), None);
         assert_eq!(grown.get(4), Some(Value::Number(9.0)));
@@ -469,8 +489,8 @@ mod tests {
     fn written_pages_remember_the_rows_written_since() {
         let column = Column::new(&numbers(PAGE_ROWS + 10));
         let source = Column::new(&Values::from(vec![-1.0_f64, -2.0]));
-        let once = column.write(column.len(), &[(3, 0), (PAGE_ROWS + 4, 1)], &source).expect("numbers");
-        let twice = once.write(once.len(), &[(5, 0)], &source).expect("numbers");
+        let once = column.write(column.len(), Writes::Rows(&[(3, 0), (PAGE_ROWS + 4, 1)]), &source).expect("numbers");
+        let twice = once.write(once.len(), Writes::Rows(&[(5, 0)]), &source).expect("numbers");
         assert_eq!(rows_written(&twice, &column), vec![3, 5, PAGE_ROWS + 4], "every write since, in order");
         assert_eq!(rows_written(&twice, &once), vec![5]);
         assert!(twice.written_since(&twice).is_empty());
@@ -478,10 +498,10 @@ mod tests {
         let values = Column::new(&Values::from((0..=REMEMBERED).map(|k| -2.0 - f64::from(k)).collect::<Vec<_>>()));
         let mut near = once.clone();
         for k in 1..usize::from(REMEMBERED) {
-            near = near.write(near.len(), &[(7, k)], &values).expect("numbers");
+            near = near.write(near.len(), Writes::Rows(&[(7, k)]), &values).expect("numbers");
         }
         assert_eq!(rows_written(&near, &column), vec![3, 7, PAGE_ROWS + 4]);
-        let far = near.write(near.len(), &[(7, 0)], &values).expect("numbers");
+        let far = near.write(near.len(), Writes::Rows(&[(7, 0)]), &values).expect("numbers");
         assert_eq!(rows_written(&far, &column), (0..PAGE_ROWS).chain([PAGE_ROWS + 4]).collect::<Vec<_>>());
         assert_eq!(rows_written(&far, &near), vec![7]);
     }
@@ -499,7 +519,7 @@ mod tests {
     fn rows_written_or_added_since_are_found_page_by_page() {
         let column = Column::new(&numbers(PAGE_ROWS + 10));
         let source = Column::new(&Values::from(vec![-1.0_f64]));
-        let written = column.write(PAGE_ROWS + 12, &[(3, 0)], &source).expect("numbers");
+        let written = column.write(PAGE_ROWS + 12, Writes::Rows(&[(3, 0)]), &source).expect("numbers");
         assert_eq!(
             rows_written(&written, &column),
             [3, PAGE_ROWS + 10, PAGE_ROWS + 11],
@@ -515,9 +535,9 @@ mod tests {
     fn appends_leave_earlier_rows_unchanged() {
         let column = Column::new(&numbers(PAGE_ROWS + 10));
         let source = Column::new(&Values::from(vec![-1.0_f64]));
-        let appended = column.write(PAGE_ROWS + 12, &[(PAGE_ROWS + 11, 0)], &source).expect("numbers");
+        let appended = column.write(PAGE_ROWS + 12, Writes::Rows(&[(PAGE_ROWS + 11, 0)]), &source).expect("numbers");
         assert!(appended.kept_below(&column, PAGE_ROWS + 10), "rows appended after them leave them unchanged");
-        let written = appended.write(appended.len(), &[(PAGE_ROWS + 9, 0)], &source).expect("numbers");
+        let written = appended.write(appended.len(), Writes::Rows(&[(PAGE_ROWS + 9, 0)]), &source).expect("numbers");
         assert!(written.kept_below(&appended, PAGE_ROWS + 9), "a row written after the rows checked");
         assert!(!written.kept_below(&appended, PAGE_ROWS + 10), "a row written within them");
         assert!(!Column::new(&numbers(PAGE_ROWS + 10)).kept_below(&column, 1), "an unrelated column keeps no rows");
@@ -528,9 +548,10 @@ mod tests {
         let column = Column::new(&numbers(PAGE_ROWS + 10));
         // Row 4 holds 4.
         let source = Column::new(&Values::from(vec![-1.0_f64, 4.0]));
-        let written = column.write(column.len(), &[(3, 0), (4, 1), (PAGE_ROWS + 4, 0)], &source).expect("numbers");
+        let written =
+            column.write(column.len(), Writes::Rows(&[(3, 0), (4, 1), (PAGE_ROWS + 4, 0)]), &source).expect("numbers");
         assert_eq!(rows_written(&written, &column), vec![3, PAGE_ROWS + 4], "only the rows whose values changed");
-        let again = written.write(written.len(), &[(3, 0), (4, 1)], &source).expect("numbers");
+        let again = written.write(written.len(), Writes::Rows(&[(3, 0), (4, 1)]), &source).expect("numbers");
         assert!(again.shares(&written), "pages rewritten with their own values keep their ids");
     }
 
@@ -544,7 +565,7 @@ mod tests {
         assert_eq!(page.points.get(), Some(&8), "counted once, then cached");
         assert_eq!(column.clone().pages()[0].points.get(), Some(&8), "a copy of the column shares the count");
         let source = Column::new(&Values::from(vec![path(10)]));
-        let written = column.write(column.len(), &[(0, 0)], &source).expect("paths");
+        let written = column.write(column.len(), Writes::Rows(&[(0, 0)]), &source).expect("paths");
         assert_eq!(written.pages()[0].points(), 15, "the rewritten page counts its own points");
     }
 

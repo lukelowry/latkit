@@ -10,10 +10,13 @@
 
 use web_time::Instant;
 
+use super::columns::Rows;
 use super::drawing::Drawn;
 use super::marks::Holding;
 use super::resources::{MARK_STRIDE, Resources};
-use super::sync::{Frames, Inputs, Rebuilt, Rows, Source, Window};
+use super::staged::Rebuilt;
+use super::sync::{Inputs, Source};
+use super::trace::{Frames, Window};
 use super::transition::{bound, holds_alike, in_place, moved};
 use super::variants::{MarkVariants, Stage};
 use super::words::Kept;
@@ -23,8 +26,8 @@ use crate::derive::order::Order;
 use crate::expr::compile::{Deps, Extent, Reads, Sharing};
 use crate::expr::linear::{Terms, applied, union};
 use crate::gpu::Inner;
-use crate::gpu::shaders as wgsl;
 use crate::scene::mark::MarkKind;
+use crate::shader as wgsl;
 use crate::{Error, Name, derive};
 
 /// Whether a frame's pages fit in the arena. If some did not, the next frame makes space. `Short`
@@ -186,6 +189,9 @@ impl View {
             self.probing(probe, readback);
         }
         self.run_query(encoder, &mut inner, &prepared.reads);
+        if self.rests_unsighted() {
+            self.update_tiles(&mut inner);
+        }
         if let Some(timer) = &mut self.timer {
             timer.end(encoder, device);
         }
@@ -213,10 +219,7 @@ impl View {
         for shown in &mut self.marks {
             shown.before = shown.held();
             shown.words.settle();
-            shown.remap = wgsl::NONE;
-            shown.carry = false;
-            shown.frozen = super::marks::Blocks::default();
-            shown.settles = false;
+            shown.freeze = super::transition::Freeze::default();
             if let Some(slate) = &mut shown.slate {
                 (slate.version, slate.shaped) = (shown.version, shown.place_version);
             }
@@ -406,7 +409,7 @@ impl View {
         // An endpoint may have changed even if the edge table did not.
         let mut detached = false;
         for shown in &mut self.marks {
-            if shown.unresolved.listed() != Some(&[]) {
+            if shown.pending.unresolved.listed() != Some(&[]) {
                 detached |= shown.words.detach();
             }
         }
@@ -434,7 +437,7 @@ impl View {
         let (mut fresh, mut short, mut changed) = (false, false, false);
         let focus = self.focus.needs_pages();
         for shown in &mut self.marks {
-            if shown.dirty != 0 || shown.begin.is_some() || shown.transition.is_some() || shown.mark.flows() {
+            if shown.pending.dirty != 0 || shown.begin.is_some() || shown.transition.is_some() || shown.mark.flows() {
                 shown.words.detach();
             }
             let rows = shown.page_rows();
@@ -452,7 +455,7 @@ impl View {
                 // Rows in new state pages evaluate every channel, writing every word first.
                 if kept == Kept::State {
                     shown.slots_bound(&fitted.new);
-                    shown.fresh.extend(&fitted.new);
+                    shown.pending.fresh.extend(&fitted.new);
                 }
             }
         }
@@ -606,7 +609,7 @@ impl View {
         let projected = self.projected();
         let earth = matches!(self.scene.space, crate::Space::Earth(_));
         let sight = derive::sight::Sight { projected: &projected, size: self.size, earth };
-        self.trace_tiles_changed = false;
+        self.sighted = Some((self.camera, self.unplaced()));
         let reading = self.reading();
         let asked = crate::tiles::Asked { sight: (earth && !self.unplaced()).then_some(&sight), reading: &reading };
         let (waker, counters) = (self.waker.clone(), self.gpu.0.counters.clone());
@@ -615,6 +618,16 @@ impl View {
         let mut tiles = std::mem::take(&mut self.derived.tiles);
         tiles.update(&self.derive_input(), &asked, &mut inner.tiles, &jobs);
         self.derived.tiles = tiles;
+    }
+
+    /// Whether the camera rests where the tiles did not update for. A frame updates them before it
+    /// moves the camera, so a fit that places it, a flight that lands, and the last of the pending
+    /// motion leave them a frame behind with no frame to follow. The frame then updates them again
+    /// as it ends: the pieces the camera needs are fetched at once, and the view waits for them.
+    /// While the camera still moves, the next frame's update follows it.
+    fn rests_unsighted(&self) -> bool {
+        let moving = self.rig.easing() || (self.rig.orbit != 0.0 && self.moves());
+        !moving && !self.derived.tiles.is_empty() && self.sighted != Some((self.camera, self.unplaced()))
     }
 
     /// The input derivations read this frame.
@@ -652,7 +665,7 @@ impl View {
     /// arrived, including those that just did, and shares the domains the marks then map through.
     fn stream(&mut self, inner: &mut Inner, simplify: bool) {
         let gpu = self.gpu.clone();
-        self.lay_out_drawings();
+        self.lay_out_drawings(&mut inner.frame.upload);
         self.sync(inner, simplify);
         let uploaded = inner.arena.pump(&gpu.0.queue, inner.frame.upload);
         inner.frame.upload = inner.frame.upload.saturating_sub(uploaded);
@@ -735,13 +748,13 @@ impl View {
     ///
     /// Lines of `[x, y]` draw the frames there are, up to the coordinate shown on a plot that draws
     /// nothing ahead. No pixel column holds their frames: each line's own runs set how it draws
-    /// them (see [`quiet_runs`]).
+    /// them (see [`quiet_runs`]), as they do for a line along the axis over its budget.
     fn trace_window(&self) -> Window {
         let most = self.trace_entries;
         if self.scene.traces_x() {
             let ahead = matches!(&self.scene.space, crate::Space::Plot(plot) if plot.ahead) || !self.at.is_finite();
-            let frames = Frames::Until(if ahead { f64::INFINITY } else { self.at }, None);
-            return Window { frames, columns: u32::MAX, most, steps: 0 };
+            let frames = Frames::Until(if ahead { f64::INFINITY } else { self.at });
+            return Window { frames, columns: u32::MAX, most, steps: 0, quiet: None };
         }
         let area = self.edges();
         let room = (area[2] - area[0]).max(1.0);
@@ -754,7 +767,7 @@ impl View {
             Camera::Map { .. } => Frames::All,
         };
         let columns = ((room + 2.0 * reach) * f64::from(self.pixel_ratio)).max(1.0) as u32;
-        Window { frames, columns, most, steps: 0 }
+        Window { frames, columns, most, steps: 0, quiet: None }
     }
 
     /// A device pixel's size in plot units across and up, or nothing off a plot.
@@ -773,7 +786,7 @@ impl View {
     fn reading(&self) -> crate::tiles::Reading {
         let Window { frames, columns, most, .. } = self.trace_window();
         // Tiles load the frames over a plot's range, and otherwise every frame.
-        let until = if let Frames::Until(at, _) = frames { Some(at) } else { None };
+        let until = if let Frames::Until(at) = frames { Some(at) } else { None };
         let across = match frames {
             Frames::Across(across) => Some(across),
             Frames::All | Frames::Until(..) => None,
@@ -798,7 +811,7 @@ impl View {
                 if column.sampled && !column.trace {
                     lags.push((data.clone(), table.clone(), column.name.clone(), column.lag));
                 }
-                if reads.trace && until.is_some() && !shown.quiet.requests.is_empty() {
+                if reads.trace && !shown.quiet.requests.is_empty() {
                     requests.push((data.clone(), table.clone(), column.name.clone(), shown.quiet.requests.clone()));
                 }
                 fields.push((data, table, column.name.clone(), reads));
@@ -831,32 +844,31 @@ impl View {
             let drawing = self.drawings.get(&(style.data.clone(), style.table.clone())).and_then(Drawn::latest);
             let rows = drawing.map_or(Rows::Own, |drawing| Rows::Held(drawing));
             let steps = compiled.drawing.flags & (wgsl::STEP_BEFORE | wgsl::STEP_AFTER);
-            let frames = match &window.frames {
-                Frames::Until(until, _) => {
-                    shown.quiet.tiled =
-                        self.derived.tiles.owns(&style.data)
-                            || compiled.program.columns.iter().any(|c| {
-                                c.trace && c.from.as_ref().is_some_and(|(data, _)| self.derived.tiles.owns(data))
-                            });
-                    let prior = shown.quiet.requests.clone();
-                    let reduce = simplify
-                        && steps == 0
-                        && !shown.mark.dashes()
-                        && !shown.mark.flows()
-                        && shown.mark.stroke_markers().is_empty()
-                        && compiled.drawing.fill == wgsl::NONE
-                        && compiled.drawing.sampled.is_none_or(|color| color.coordinates);
-                    let quiet =
-                        quiet_runs(&mut shown.quiet, &shown.mark, source.table, *until, pixel, window.most, reduce);
-                    if !std::sync::Arc::ptr_eq(&prior, &shown.quiet.requests) {
-                        self.trace_tiles_changed = true;
-                        self.signal.ask();
-                    }
-                    Frames::Until(*until, quiet)
+            let quiet = if matches!(shown.mark, crate::Mark::Lines(_)) {
+                shown.quiet.tiled = self.derived.tiles.owns(&style.data)
+                    || compiled
+                        .program
+                        .columns
+                        .iter()
+                        .any(|c| c.trace && c.from.as_ref().is_some_and(|(data, _)| self.derived.tiles.owns(data)));
+                let prior = shown.quiet.requests.clone();
+                let reduce = simplify
+                    && steps == 0
+                    && !shown.mark.dashes()
+                    && !shown.mark.flows()
+                    && shown.mark.stroke_markers().is_empty()
+                    && compiled.drawing.fill == wgsl::NONE
+                    && compiled.drawing.sampled.is_none_or(|color| color.coordinates);
+                let quiet = quiet_runs(&mut shown.quiet, &shown.mark, source.table, &window, pixel, reduce);
+                if !std::sync::Arc::ptr_eq(&prior, &shown.quiet.requests) {
+                    self.trace_tiles_changed = true;
+                    self.signal.ask();
                 }
-                frames => frames.clone(),
+                quiet
+            } else {
+                None
             };
-            let window = Window { frames, steps, ..window.clone() };
+            let window = Window { steps, quiet, ..window.clone() };
             let orders = orders.get(&style.data).map_or(&[][..], Vec::as_slice);
             let inputs = Inputs {
                 all: &self.snapshots,
@@ -890,7 +902,7 @@ impl View {
         let gpu = self.gpu.clone();
         let mut datasets: Vec<Name> =
             self.marks.iter().filter(|m| m.compiled.is_some()).map(|m| m.mark.style().data.clone()).collect();
-        datasets.sort();
+        crate::order::by_name(&mut datasets, Name::as_str);
         datasets.dedup();
         let now = self.clock.now();
         let mut published = false;
@@ -907,7 +919,8 @@ impl View {
             if short {
                 self.found_no_room(inner);
             }
-            if !ready {
+            // Edges whose endpoints are still being placed would end at vertices not resident yet.
+            if !ready || self.drawings.iter().any(|(key, drawn)| key.0 == name && drawn.placing()) {
                 continue;
             }
             if !marks.iter().all(|&i| self.room_for(i, inner)) {
@@ -969,7 +982,7 @@ impl View {
                 && kept == Kept::State
                 && let Some(fit) = &fitted
             {
-                shown.fresh.extend(&fit.new);
+                shown.pending.fresh.extend(&fit.new);
             }
             shown.packed &= fitted.as_ref().is_some_and(|f| !f.changed);
             fitted.is_some()
@@ -1067,10 +1080,13 @@ impl View {
         shown.packed = false;
         if let Some(published) = &published {
             shown.columns_changed(published.data, published.blocks.as_deref());
+            // A text the scene names takes its code here if no row brought it yet. A row that
+            // holds it draws as that text whenever its page uploads.
             for text in &program.texts {
                 let column = &program.columns[text.column as usize];
                 let code = source.table_of(column, &self.snapshots).map_or(wgsl::NONE, |(d, t)| {
-                    inner.dictionaries.field(d, &t.name, &column.name).code_of(&text.text)
+                    let coding = inner.dictionaries.field(d, &t.name, &column.name);
+                    coding.with(|dictionary| dictionary.code(&text.text))
                 });
                 shown.constants[text.constant as usize] = code;
             }
@@ -1110,33 +1126,48 @@ impl View {
     }
 }
 
-/// The runs a line of `[x, y]` drawn by `mark` from `table` draws up to coordinate `at`: the
-/// buckets whose rows each lie within a device pixel, `pixel` in plot units across and up, and the
-/// coarsest `most` allows elsewhere (see `view/quiet.rs`). `None`, so it draws each frame, for any
-/// other mark. A row-dependent scale keeps raw frames until the budget applies. A pixel is rounded down to a power of
-/// two, so zooming within one keeps the runs.
+/// The runs the traces of `mark` draw from `table` in `window`, chosen by how far their rows
+/// spread (see `view/quiet.rs`), with `pixel` a device pixel in plot units across and up. A line
+/// of `[x, y]` always draws such runs. A line along the axis does once its budget holds fewer
+/// entries than the level that fits its pixel columns. Until then, and for any other mark, `None`:
+/// each trace covers its frames at one level. Rows at their own scales spread by their values
+/// alone. A pixel is rounded down to a power of two, so zooming within one keeps the runs.
 fn quiet_runs(
     quiet: &mut super::quiet::Quiet,
     mark: &crate::Mark,
     table: &crate::data::Table,
-    at: f64,
+    window: &Window,
     pixel: [f64; 2],
-    most: u64,
     simplify: bool,
 ) -> Option<super::quiet::Plan> {
+    use crate::scene::lines::Traced;
     let crate::Mark::Lines(lines) = mark else { return None };
     let trace = lines.trace.as_ref()?;
-    let sides = [trace.x.as_ref()?, &trace.y];
+    let sides = [trace.x.as_ref(), Some(&trace.y)];
     let sampled = |name: &str| match table.field_named(name)? {
         crate::data::Field::Sampled(samples, _) => Some(samples),
         _ => None,
     };
     // A side that draws the coordinate reads it from the other side's samples.
     let planned = sampled(trace.planned()?)?;
-    let side = |traced: &crate::scene::lines::Traced| traced.field().map_or(Some(planned), |name| sampled(name));
+    let side = |traced: Option<&Traced>| traced.and_then(Traced::field).map_or(Some(planned), |name| sampled(name));
     let fields = [side(sides[0])?, side(sides[1])?];
-    quiet.coordinate = sides.iter().position(|traced| traced.field().is_none());
-    let within = sides[0].scale().zip(sides[1].scale()).map(|(x, y)| {
+    let frames = match window.frames {
+        Frames::Until(at) => fields[1].start()..fields[1].through(at),
+        Frames::Across(across) => fields[1].across(across),
+        Frames::All => fields[1].start()..fields[1].end(),
+    };
+    let count = frames.end.saturating_sub(frames.start);
+    let floor = crate::data::detail(count, window.columns, window.most);
+    // A line along the axis that fits its budget draws one level, each pixel column exactly.
+    let fits = floor == crate::data::detail(count, window.columns, u64::MAX);
+    if trace.x.is_none() && (fits || matches!(window.frames, Frames::Until(_))) {
+        quiet.rest();
+        return None;
+    }
+    quiet.coordinate = sides.iter().position(|traced| traced.is_none_or(|t| t.field().is_none()));
+    let scale = |traced: Option<&Traced>| traced.map_or(Some([1.0, 0.0]), Traced::scale);
+    let within = scale(sides[0]).zip(scale(sides[1])).map(|(x, y)| {
         std::array::from_fn(|i| {
             let within = pixel[i] / [x[0], y[0]][i].abs();
             match within {
@@ -1146,9 +1177,7 @@ fn quiet_runs(
             }
         })
     });
-    let frames = fields[1].start()..fields[1].through(at);
-    let floor = crate::data::detail(frames.end.saturating_sub(frames.start), u32::MAX, most);
-    let runs = quiet.runs(fields, frames, within, floor);
+    let runs = quiet.runs(fields, frames, within, floor, window.most);
     let selected = match (&runs[..], within) {
         ([run], Some(tolerance))
             if simplify && !quiet.tiled && quiet.coordinate.is_none() && run.level == 0 && run.len() >= 128 =>
@@ -1157,7 +1186,7 @@ fn quiet_runs(
         }
         _ => None,
     };
-    Some(super::quiet::Plan { runs, floor, selected })
+    Some(super::quiet::Plan { runs, floor, ranges: quiet.coordinate.is_some(), selected })
 }
 
 impl super::marks::DomainSpan {

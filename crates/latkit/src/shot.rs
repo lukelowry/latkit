@@ -17,9 +17,9 @@ use web_time::Instant;
 
 use crate::gpu::pipelines::{Asked, Variant};
 use crate::gpu::readback::{ImagePlane, Readback};
-use crate::gpu::shaders::{self as wgsl, Shader};
 use crate::gpu::{FORMAT, Gpu};
 use crate::panels::Rect;
+use crate::shader::{self as wgsl, Shader};
 use crate::time::Notify;
 use crate::view::Signal;
 use crate::{Error, Frame, Image, Panels, Pixels, Result, View};
@@ -338,8 +338,7 @@ impl Drop for Picture {
             retired.retire(uniform);
         }
         // In a page, the next animation frame destroys them, even when no view draws then.
-        #[cfg(target_arch = "wasm32")]
-        crate::web::waker(&self.gpu).wake();
+        self.gpu.wake();
     }
 }
 
@@ -438,12 +437,15 @@ impl Picture {
         let layout = gpu.0.lock().pipelines.pass_layout(device, Shader::Compose);
         let uniform = |origin: [u32; 2]| {
             let compose = wgsl::Compose { origin, alpha: u32::from(shot.transparent), padding: 0, background };
-            let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("latkit compose"),
-                size: size_of::<wgsl::Compose>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let uniform = gpu.0.queue.retired().buffer(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("latkit compose"),
+                    size: size_of::<wgsl::Compose>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
             gpu.0.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&compose));
             uniform
         };
@@ -459,18 +461,21 @@ impl Picture {
         };
         let (mut panels, mut textures, mut uniforms) = (Vec::new(), Vec::new(), Vec::new());
         for &Rect { origin, size } in &rects {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("latkit panel"),
-                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
+            let texture = gpu.0.queue.retired().texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("latkit panel"),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                },
+            );
             let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let composing = uniform(origin);
             panels.push(Panel { group: group(&target, &composing), target, origin, size });
@@ -684,16 +689,19 @@ impl Picture {
         self.output = sizes
             .into_iter()
             .map(|[width, height]| {
-                self.gpu.device().create_texture(&wgpu::TextureDescriptor {
-                    label: Some("latkit shot bytes"),
-                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                })
+                self.gpu.0.queue.retired().texture(
+                    self.gpu.device(),
+                    &wgpu::TextureDescriptor {
+                        label: Some("latkit shot bytes"),
+                        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    },
+                )
             })
             .collect();
     }

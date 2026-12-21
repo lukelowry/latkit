@@ -10,9 +10,9 @@ The command changes at 3 s and 14 s. The output follows with a two-second time c
 [Start the lab](index.md#try-the-browser-examples) and [open the scene](http://127.0.0.1:5370/#scenes/steps). To reproduce the image, run
 
 ```sh
-node docs/gallery/render.ts step-response
+node lab/gallery/render.ts step-response
 ```
 
-```{literalinclude} ../../npm/lab/src/gallery/step-response.ts
+```{literalinclude} ../../lab/src/gallery/step-response.ts
 :language: typescript
 ```

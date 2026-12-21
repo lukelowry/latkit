@@ -104,6 +104,12 @@ impl Gpu {
         self.0.resident() as f64
     }
 
+    /// Bytes latkit holds on the GPU: every buffer and texture it made and has not destroyed.
+    #[wasm_bindgen(getter)]
+    pub fn held(&self) -> f64 {
+        self.0.held() as f64
+    }
+
     /// Bytes waiting to upload, across all its views.
     #[wasm_bindgen(getter)]
     pub fn uploading(&self) -> f64 {

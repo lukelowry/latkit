@@ -5,9 +5,9 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=build");
     println!("cargo::rerun-if-changed=shaders");
-    println!("cargo::rerun-if-changed=src/gpu/specialize.rs");
-    println!("cargo::rerun-if-changed=src/gpu/prune.rs");
-    println!("cargo::rerun-if-changed=src/gpu/glsl.rs");
+    println!("cargo::rerun-if-changed=src/shader/specialize.rs");
+    println!("cargo::rerun-if-changed=src/shader/prune.rs");
+    println!("cargo::rerun-if-changed=src/shader/glsl.rs");
     println!("cargo::rerun-if-changed=src/expr/ramp.rs");
     // Translating shaders recurses deeply, deeper still when this script is built unoptimized, and
     // a main thread's stack can be as small as 1 MiB. Run it on a thread with room to spare.
@@ -26,15 +26,15 @@ fn main() {
 mod shaders;
 
 #[cfg(feature = "gpu")]
-#[path = "src/gpu/specialize.rs"]
+#[path = "src/shader/specialize.rs"]
 mod specialize;
 
 #[cfg(feature = "gpu")]
-#[path = "src/gpu/prune.rs"]
+#[path = "src/shader/prune.rs"]
 mod prune;
 
 #[cfg(feature = "gpu")]
-#[path = "src/gpu/glsl.rs"]
+#[path = "src/shader/glsl.rs"]
 mod glsl;
 
 #[path = "build/colormaps.rs"]

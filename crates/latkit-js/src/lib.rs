@@ -71,10 +71,10 @@ fn to_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("latkit values serialize to JSON")
 }
 /// Runs views' jobs with `run`, the page's workers, which hold the jobs module:
-/// `(bytes: Uint8Array) => Promise<Uint8Array>`.
+/// `(bytes: Uint8Array) => Promise<Uint8Array>`. At most `workers` jobs run at once.
 #[wasm_bindgen(js_name = setJobs)]
-pub fn set_jobs(run: js_sys::Function) {
-    latkit::host::Browser::set_jobs(run);
+pub fn set_jobs(run: js_sys::Function, workers: usize) {
+    latkit::host::Browser::set_jobs(run, workers);
 }
 
 /// A CSS `linear-gradient` toward `direction` through `map`, given as JSON (a catalog name or

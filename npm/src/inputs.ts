@@ -105,16 +105,19 @@ export interface Budget {
    * GPU memory in bytes for the data all views of the `Gpu` draw: its pages and each view's per-row
    * state. A table too large for a view's share draws as a paged table, with only the pages the
    * camera needs, so it always fits. Pages no view draws stay cached in the rest of the budget, and
-   * the least recently drawn are evicted first. Frames a dataset forgot are freed instead, so a
-   * recording that forgets its oldest frames keeps only what it holds. Defaults to half the device's
-   * addressable word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never
-   * shrinks, so set the budget before drawing data. A device without the memory to grow the pool
-   * further uses no more than it gave, and so does the device views move to after it.
+   * the least recently drawn are evicted first. Everything else held on the GPU (`held` counts it
+   * all) takes from that rest: the more tables, screen records, scratch, and render targets there
+   * are, the fewer pages stay cached. Frames a dataset forgot are freed instead, so a recording that
+   * forgets its oldest frames keeps only what it holds. Defaults to half the device's addressable
+   * word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never shrinks, so
+   * set the budget before drawing data. A device without the memory to grow the pool further uses no
+   * more than it gave, and so does the device views move to after it.
    */
   bytes?: number;
   /**
-   * The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
-   * MiB.
+   * The most bytes uploaded per frame. Larger data streams in over several frames. A page made as it
+   * uploads, such as rows gathered in a paged table's draw order, or text, counts for more than its
+   * bytes, by about the time making it takes. Defaults to 32 MiB.
    */
   uploadPerFrame?: number;
   /**

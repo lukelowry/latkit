@@ -287,10 +287,32 @@ async function run(custom: boolean, compiled: boolean) {
     const video = new Shot([64, 64], { views: [headless] }).video({ fps: 30, output });
     await video.record((time) => time < 0.1);
     check(video.frames === 3 && !output.locked, 'video retains counters and releases its output');
-    check(
-      chunks.some((bytes) => new TextDecoder().decode(bytes).includes('ftyp')),
-      'video writes an MP4 header',
+    // The shot's red vertex must stay centered even on a much larger GPU canvas.
+    const clip = document.createElement('video');
+    const url = URL.createObjectURL(
+      new Blob(
+        chunks.map((part) => part.slice()),
+        { type: 'video/mp4' },
+      ),
     );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        clip.onerror = () =>
+          reject(new Error(clip.error?.message ?? 'Cannot decode the exported video'));
+        clip.onloadedmetadata = () => {
+          clip.currentTime = 1 / 30;
+        };
+        clip.onseeked = () => resolve();
+        clip.src = url;
+      });
+      check(clip.videoWidth === 64 && clip.videoHeight === 64, 'video dimensions match the shot');
+      const sample = document.createElement('canvas').getContext('2d')!;
+      sample.drawImage(clip, 0, 0);
+      const [r, g, b] = sample.getImageData(32, 32, 1, 1).data;
+      check(r! > 160 && g! < 90 && b! < 90, 'the vertex stays at the center of the video');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
     const cancelledOutput = new WritableStream<Uint8Array>();
     const cancelled = new Shot([64, 64], { views: [headless] }).video({
       fps: 30,

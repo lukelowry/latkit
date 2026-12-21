@@ -691,16 +691,19 @@ it for the tiles they fetched. Each option left out takes its default.
 : GPU memory in bytes for the data all views of the [`Gpu`](#gpu) draw: its pages and each view's per-row
   state. A table too large for a view's share draws as a paged table, with only the pages the
   camera needs, so it always fits. Pages no view draws stay cached in the rest of the budget, and
-  the least recently drawn are evicted first. Frames a dataset forgot are freed instead, so a
-  recording that forgets its oldest frames keeps only what it holds. Defaults to half the device's
-  addressable word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never
-  shrinks, so set the budget before drawing data. A device without the memory to grow the pool
-  further uses no more than it gave, and so does the device views move to after it.
+  the least recently drawn are evicted first. Everything else held on the GPU (`held` counts it
+  all) takes from that rest: the more tables, screen records, scratch, and render targets there
+  are, the fewer pages stay cached. Frames a dataset forgot are freed instead, so a recording that
+  forgets its oldest frames keeps only what it holds. Defaults to half the device's addressable
+  word-texture capacity, at most 1 GiB. The page pool grows as data needs it and never shrinks, so
+  set the budget before drawing data. A device without the memory to grow the pool further uses no
+  more than it gave, and so does the device views move to after it.
 
 {#budget-uploadperframe .member}
 **`uploadPerFrame`**`?: number` [¶](#budget-uploadperframe){.headerlink}
-: The most bytes uploaded per frame. Larger data streams in over several frames. Defaults to 32
-  MiB.
+: The most bytes uploaded per frame. Larger data streams in over several frames. A page made as it
+  uploads, such as rows gathered in a paged table's draw order, or text, counts for more than its
+  bytes, by about the time making it takes. Defaults to 32 MiB.
 
 {#budget-tiles .member}
 **`tiles`**`?: number` [¶](#budget-tiles){.headerlink}
@@ -2556,12 +2559,13 @@ Something that happened in a view, as [`view.on`](#view-on) reports it.
 {#viewevent-menu .member}
 **`'menu'`** [¶](#viewevent-menu){.headerlink}
 : A context menu was requested: by a secondary click (or a Control-click on Apple platforms), the
-  menu key or Shift+F10, or a touch or pen held still. Lists the rows under the trigger's point,
-  for a menu of actions on them.
+  menu key or Shift+F10, or a touch or pen held still. Lists the rows under the pointer, for a
+  menu of actions on them. The keys list the row they point at, or no row, when the menu is for
+  the selection or the view.
 
   {#viewevent-menu-hits .member}
   **`hits`**`:` [`Hit`](#hit)`[]` [¶](#viewevent-menu-hits){.headerlink}
-  : The rows under the point, nearest first.
+  : The rows under the pointer, nearest first, or the row the keys point at.
 
   {#viewevent-menu-trigger .member}
   **`trigger`**`:` [`Trigger`](#trigger) [¶](#viewevent-menu-trigger){.headerlink}
@@ -2796,8 +2800,8 @@ The phase of a `Drag`.
 {.signature}
 `interface Trigger`
 
-Where the user acted, with which modifier keys and device. For keyboard input, the point is the
-row the keys point at, or else the pointer, or else the view's middle.
+Where the user acted, with which modifier keys and device. For keyboard input, the point is
+where the row the keys point at lies, or else the view's middle.
 
 {#trigger-point .member}
 **`point`**`: [number, number]` [¶](#trigger-point){.headerlink}
@@ -3047,13 +3051,18 @@ nested `[x, y]` points; a reference as the id of the row it names.
 {.signature}
 `interface Sample`
 
-Where a hit lies on a line tracing a sampled field: the frame nearest it, and the axis
+Where a hit lies on a line tracing a sampled field: the frames it stands for, and the axis
 coordinate and values the line draws at the hit itself.
 
 {#sample-frame .member}
 **`frame`**`:` [`Id`](#id) [¶](#sample-frame){.headerlink}
-: The frame nearest the hit, numbered from the first ever recorded, or where the line draws
-  buckets of frames, the middle one of the nearest. JSON uses a decimal string above 2^53 - 1.
+: The frame hit, numbered from the first ever recorded, or the first of the frames hit where the
+  line draws a bucket of them. JSON uses a decimal string above 2^53 - 1.
+
+{#sample-frames .member}
+**`frames`**`:` [`Id`](#id) [¶](#sample-frames){.headerlink}
+: How many frames the hit stands for: 1 on a frame. On more, `value` is the least or the greatest
+  among them. JSON uses a decimal string above 2^53 - 1.
 
 {#sample-at .member}
 **`at`**`: number` [¶](#sample-at){.headerlink}

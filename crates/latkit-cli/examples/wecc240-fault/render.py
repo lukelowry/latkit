@@ -159,7 +159,7 @@ def prepare(work, frames):
     return {
         "bus_count": len(ids), "branch_count": len(branches), "machine_count": len(ordered_machines),
         "traced_machines": rotor_names, "traced_bus_ids": voltage_ids,
-        "events": meta["study"]["events"], "gridkit_image_id": meta["image_id"],
+        "events": meta["study"]["events"], "simulator_image_id": meta["image_id"],
         "recording_hashes": meta["files"], "frames": len(frames), "fps": FPS,
         "resolution": [W, H], "seconds": len(frames) / FPS,
         "simulation_start_s": frames[0], "simulation_end_s": frames[-1],
@@ -200,8 +200,9 @@ def main():
     inputs += ["--deadline", "120", "--insets", "20,12,12,8"]
     if os.name == "nt":
         inputs += ["--font", "C:/Windows/Fonts/segoeui.ttf"]
-    command = [args.cli, "render", *inputs, "--size", f"{W}x{H}", "--fps", str(FPS),
-               "--bitrate", "14000000", "--output", str(result)]
+    # The CLI refuses an option that changes nothing, as a bitrate does for a still.
+    encoding = [] if args.preview else ["--fps", str(FPS), "--bitrate", "14000000"]
+    command = [args.cli, "render", *inputs, "--size", f"{W}x{H}", *encoding, "--output", str(result)]
     print(subprocess.list2cmdline(command), flush=True)
     if args.prepare_only:
         return

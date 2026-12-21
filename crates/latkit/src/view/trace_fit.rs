@@ -10,8 +10,8 @@ use super::marks::Holding;
 use super::sync::Tables;
 use crate::data::{Column, Field, FramePage, NO_EXTENT, PAGE_ROWS, PageId, Version, widen};
 use crate::expr::{Binary, Node, Unary};
-use crate::gpu::shaders as wgsl;
 use crate::scene::mark::Drawing;
+use crate::shader as wgsl;
 use crate::{Expr, Kind, Mark, Name, Snapshot, Table};
 
 type Extent = [f32; 2];

@@ -1,26 +1,38 @@
-//! Which buckets of frames a line of `[x, y]` draws whole. No pixel column holds its frames, which
-//! lie wherever their values do, so a line that sits still would draw a segment for every frame on
-//! the same pixel. A bucket whose frames, in every row, lie within a pixel each way draws instead as
-//! its box's diagonal, from both fields' least to their greatest (see `Shape::Boxes`), which is
-//! within a pixel of each of its frames. A side that draws the samples' coordinate spreads as far as
-//! the bucket's frames do. Elsewhere it draws as its eight entries below, down to
-//! frames. The budget may draw wider buckets. A bucket with a gap descends to finer entries,
-//! or leaves a gap in each interrupted row when the budget requires that level.
+//! Which buckets of frames a line draws whole.
+//!
+//! No pixel column holds the frames of a line of `[x, y]`, which lie wherever their values do, so a
+//! line that sits still would draw a segment for every frame on the same pixel. A bucket whose
+//! frames, in every row, lie within a pixel each way draws instead as its box's diagonal, from both
+//! fields' least to their greatest (see `Shape::Boxes`), which is within a pixel of each of its
+//! frames. Against the samples' coordinate a bucket draws as its range over the coordinates it
+//! spans (see `Shape::Ranges`), which is exact once the bucket is within a pixel either way.
+//! Elsewhere a bucket draws as its eight entries below, down to frames.
+//!
+//! The budget may draw wider buckets: every bucket of one level, the floor. What it has left then
+//! goes to the buckets that move most, widest first, each drawn as its eight entries below, so a
+//! jump keeps its frames while the still stretches around it stay wide. A bucket with a gap goes
+//! first, and leaves a gap in each interrupted row where the budget does not reach it.
+//!
+//! A line along the axis plans the same way once its budget holds fewer entries than the level
+//! that fits its pixel columns.
 //!
 //! An unchanged window shares its run list. Appends reuse the prefix before the first newly
-//! completed bucket. Replacing or evicting pages invalidates the cached choices.
+//! completed bucket, while the budget reaches every bucket. Replacing or evicting pages invalidates
+//! the cached choices.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::BinaryHeap, ops::Range, sync::Arc};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::data::{FramePage, PAGE_ROWS, Run, Samples, bucket_frames, join};
 
-/// The shared XY runs and the budget floor that chose them for both coordinates.
+/// The runs a mark's traces draw, the level the budget alone draws every bucket at, and whether a
+/// side draws the coordinate, so a bucket draws as a range and never as a box.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Plan {
     pub(crate) runs: Arc<[Run]>,
     pub(crate) floor: u32,
+    pub(crate) ranges: bool,
     pub(crate) selected: Option<Arc<[u32]>>,
 }
 
@@ -35,6 +47,14 @@ pub(crate) struct Quiet {
     pub(super) coordinate: Option<usize>,
     pub(super) requests: Arc<[Run]>,
     needed: Vec<Run>,
+    /// Buckets the budget drew whole though their rows move within them: how far (the bits of a
+    /// non-negative `f32` order as it does), level, and entry.
+    wide: Vec<(u32, u32, u64)>,
+    /// The buckets of `wide` that the budget's remainder draws as their entries below.
+    split: FxHashSet<(u32, u64)>,
+    /// Whether the last plan left a bucket in `wide`. Such a plan weighs every bucket against the
+    /// rest, so an append plans all of them again.
+    rationed: bool,
 }
 
 struct Selection {
@@ -49,32 +69,39 @@ struct PlanKey {
     history: [u64; 2],
     frames: Range<u64>,
     choice: Choice,
+    most: u64,
     tiled: bool,
 }
 
 #[derive(Default)]
 struct Bucket {
-    spread: Option<[f32; 2]>,
+    /// How far its frames spread on each side, read once asked: a side's values take every row.
+    spread: [Option<f32>; 2],
     continuous: Option<bool>,
 }
 
 impl Quiet {
-    /// The runs a line of fields `[x, y]` draws over `frames`, left to right: each bucket whose
-    /// frames spread at most `within` across and up in every row, as its box, where the bucket is
-    /// whole within `frames`; else its entries below, down to frames. Buckets of level `floor`,
-    /// the finest the budget allows, draw continuous rows at any spread.
+    /// The runs a line of fields `[x, y]` draws over `frames`, left to right. A bucket whole
+    /// within `frames` draws whole where that is within a pixel of each of its frames: they
+    /// spread at most `within` across and up in every row, or either way where a side draws the
+    /// coordinate. Above level `floor` any other bucket draws as its entries below, down to
+    /// frames. At `floor`, the finest level at which every bucket fits the budget, and under it,
+    /// the budget draws it whole, and what is left of `most` entries goes to the buckets that
+    /// move most, widest first.
     pub(crate) fn runs(
         &mut self,
         fields: [&Samples; 2],
         frames: Range<u64>,
         within: impl Into<Option<[f32; 2]>>,
         floor: u32,
+        most: u64,
     ) -> Arc<[Run]> {
         let frames = fields.iter().fold(frames, |r, f| r.start.max(f.start())..r.end.min(f.end()));
         let key = PlanKey {
             history: fields.map(Samples::append_history),
             frames,
             choice: Choice { within: within.into(), floor, coordinate: self.coordinate },
+            most,
             tiled: self.tiled,
         };
         if let Some((old, runs)) = &self.last
@@ -88,13 +115,14 @@ impl Quiet {
         } else {
             floor
         };
-        let span = bucket_frames(top);
         let mut runs = Vec::new();
         let mut start = key.frames.start;
         if let Some((old, prior)) = &self.last {
             if old.history != key.history || old.choice.coordinate != key.choice.coordinate {
                 self.buckets.clear();
-            } else if old.tiled == key.tiled
+            } else if !self.rationed
+                && old.most == key.most
+                && old.tiled == key.tiled
                 && old.frames.start == start
                 && old.frames.end <= key.frames.end
                 && old.choice == key.choice
@@ -129,21 +157,19 @@ impl Quiet {
                 join(&mut self.needed, Run { level: 0, entries });
             }
         }
-        // Visit only occupied ranges. Sparse archives can start billions of frames into a recording.
-        for occupied in fields[0].coverage(top, window.clone()) {
-            if top == 0 {
-                for run in fields[0].trace_axis().shared_frames(&fields[1].trace_axis(), occupied) {
-                    join(&mut runs, run);
-                }
-            } else {
-                for entry in occupied.start / span..occupied.end.div_ceil(span) {
-                    self.visit(fields, (top, entry), &occupied, key.choice, &mut runs);
-                }
-            }
+        let reused = runs.clone();
+        self.split.clear();
+        self.walk(fields, top, &window, key.choice, &mut runs);
+        self.rationed = !self.wide.is_empty();
+        let held: u64 = runs.iter().map(|r| r.len() as u64).sum();
+        if self.ration(fields, key.choice, most.saturating_sub(held)) {
+            runs = reused;
+            self.walk(fields, top, &window, key.choice, &mut runs);
         }
+        self.wide.clear();
         if self.tiled {
             self.needed.extend(runs.iter().cloned());
-            self.needed.sort_unstable_by_key(|r| (r.level, r.entries.start));
+            crate::order::by_wide_key(&mut self.needed, |r| crate::order::wide(u64::from(r.level), r.entries.start));
             let mut requests: Vec<Run> = Vec::new();
             for r in self.needed.drain(..) {
                 if let Some(last) = requests.last_mut()
@@ -162,6 +188,97 @@ impl Quiet {
         let runs: Arc<[Run]> = runs.into();
         self.last = Some((key, runs.clone()));
         runs
+    }
+
+    /// Forgets the plan and what it asked tiles for. The trace draws from one level again.
+    pub(super) fn rest(&mut self) {
+        if self.last.take().is_some() {
+            self.requests = Arc::default();
+            self.split.clear();
+            self.rationed = false;
+        }
+    }
+
+    /// Visits the occupied frames of `window` from level `top` down. Sparse archives can start
+    /// billions of frames into a recording.
+    fn walk(&mut self, fields: [&Samples; 2], top: u32, window: &Range<u64>, choice: Choice, runs: &mut Vec<Run>) {
+        let span = bucket_frames(top);
+        for occupied in fields[0].coverage(top, window.clone()) {
+            if top == 0 {
+                for run in fields[0].trace_axis().shared_frames(&fields[1].trace_axis(), occupied) {
+                    join(runs, run);
+                }
+            } else {
+                for entry in occupied.start / span..occupied.end.div_ceil(span) {
+                    self.visit(fields, (top, entry), &occupied, choice, runs);
+                }
+            }
+        }
+    }
+
+    /// Spends `left` entries on the buckets of `wide`, widest first: each draws as its eight
+    /// entries below, which may be chosen in turn, down to frames. Returns whether any does.
+    fn ration(&mut self, fields: [&Samples; 2], choice: Choice, mut left: u64) -> bool {
+        let mut wide = BinaryHeap::from(std::mem::take(&mut self.wide));
+        while let Some((_, level, entry)) = wide.pop() {
+            let below = Run { level: level - 1, entries: entry * 8..entry * 8 + 8 };
+            let loaded = fields.iter().all(|s| s.whole(below.frames(), below.level));
+            if !loaded && !self.tiled {
+                continue;
+            }
+            let cost = below.len() as u64 + lead(fields, &below);
+            if cost > left {
+                break;
+            }
+            left -= cost;
+            if !loaded {
+                // Its finer entries have not loaded. Ask for them, and keep their room.
+                self.needed.push(below);
+                continue;
+            }
+            self.split.insert((level, entry));
+            for child in below.entries.clone().filter(|_| below.level > 0) {
+                if fields.iter().all(|s| s.held(below.level, child))
+                    && let Some(excess) = self.excess(fields, (below.level, child), choice)
+                {
+                    wide.push((excess.to_bits(), below.level, child));
+                }
+            }
+        }
+        !self.split.is_empty()
+    }
+
+    /// How bucket `entry` of `level` draws whole: `None` when that is within a pixel of every
+    /// frame in it. Else how far its rows spread, in pixels, and infinitely where a row has a gap
+    /// among its values, which only finer entries show.
+    fn excess(&mut self, fields: [&Samples; 2], (level, entry): (u32, u64), choice: Choice) -> Option<f32> {
+        let Bucket { spread: spreads, continuous: unbroken } = self.buckets.entry((level, entry)).or_default();
+        let mut spread = |side: usize| {
+            *spreads[side].get_or_insert_with(|| {
+                if choice.coordinate == Some(side) {
+                    coordinate_spread(fields[side], level, entry)
+                } else {
+                    fields[side].widest(level, entry)
+                }
+            })
+        };
+        let fits = choice.within.is_some_and(|within| match choice.coordinate {
+            // Against the coordinate a bucket draws as a range, exact once within a pixel either
+            // way. The coordinate comes first: it costs nothing, and a side's values take every row.
+            Some(axis) => spread(axis) <= within[axis] || spread(1 - axis) <= within[1 - axis],
+            // A box's diagonal has to be within a pixel both ways.
+            None => spread(0) <= within[0] && spread(1) <= within[1],
+        });
+        let unbroken = *unbroken.get_or_insert_with(|| continuous(fields, level, entry));
+        if fits && unbroken {
+            return None;
+        }
+        if !unbroken {
+            return Some(f32::INFINITY);
+        }
+        let unit = |side: usize| choice.within.map(|w| w[side]).filter(|w| *w > 0.0).unwrap_or(1.0);
+        let moved = (0..2).filter(|&side| choice.coordinate != Some(side)).map(|side| spread(side) / unit(side));
+        Some(moved.fold(0.0, f32::max))
     }
 
     /// Replace three segments by their chord only when every row on both axes
@@ -183,7 +300,7 @@ impl Quiet {
         let start = previous.map_or(0, |s| (s.frames.end - frames.start - 1) as usize / STEP * STEP);
         let suffix = frames.start + start as u64..frames.end;
         let mut keep = vec![false; (n - start - 1) / STEP];
-        let times = fields[0].drawn(&Run { level: 0, entries: suffix.clone() });
+        let (times, _) = fields[0].read(&Run { level: 0, entries: suffix.clone() }, &[]);
         if !fields[0].trace_axis().same_timestamps(&fields[1].trace_axis(), suffix.clone()) {
             return None;
         }
@@ -265,31 +382,35 @@ impl Quiet {
             }
             return;
         }
-        let whole = covers.start >= frames.start && covers.end <= frames.end;
-        if whole && held(level, entry) {
-            let bucket = self.buckets.entry((level, entry)).or_default();
-            let fits = level <= choice.floor
-                || choice.within.is_some_and(|within| {
-                    let spread = bucket.spread.get_or_insert_with(|| {
-                        std::array::from_fn(|side| {
-                            if choice.coordinate == Some(side) {
-                                coordinate_spread(fields[side], level, entry)
-                            } else {
-                                fields[side].widest(level, entry)
-                            }
-                        })
-                    });
-                    spread[0] <= within[0] && spread[1] <= within[1]
-                });
-            if fits
-                && (level <= choice.floor || *bucket.continuous.get_or_insert_with(|| continuous(fields, level, entry)))
-            {
+        let first = entry * 8;
+        let inside = covers.start >= frames.start && covers.end <= frames.end;
+        if inside && held(level, entry) {
+            let draws = match self.excess(fields, (level, entry), choice) {
+                None => true,
+                // Above the floor the budget holds its entries below. A range stands in for them
+                // until they load. A box's diagonal would mislead, so a line of two fields waits.
+                Some(_) if level > choice.floor => {
+                    let waits =
+                        choice.coordinate.is_some() && !fields.iter().all(|s| s.whole(covers.clone(), level - 1));
+                    if waits && self.tiled {
+                        self.needed.push(Run { level: level - 1, entries: first..first + 8 });
+                    }
+                    waits
+                }
+                Some(_) if self.split.contains(&(level, entry)) => false,
+                // At the floor and under it the budget draws it whole, unless its remainder
+                // reaches it.
+                Some(excess) => {
+                    self.wide.push((excess.to_bits(), level, entry));
+                    true
+                }
+            };
+            if draws {
                 join(runs, Run { level, entries: entry..entry + 1 });
                 return;
             }
         }
-        let first = entry * 8;
-        if whole && !held(level, entry) {
+        if inside && !held(level, entry) {
             if self.tiled && fields.iter().any(|s| s.held(level, entry)) {
                 self.needed.push(Run { level, entries: entry..entry + 1 });
             }
@@ -316,6 +437,13 @@ struct Choice {
     within: Option<[f32; 2]>,
     floor: u32,
     coordinate: Option<usize>,
+}
+
+/// Entries the arena holds ahead of `run` to read it. A value page uploads from its first entry
+/// through the last one read, so a run that starts inside a page pays for those before it.
+fn lead(fields: [&Samples; 2], run: &Run) -> u64 {
+    let first = run.entries.start;
+    fields[1].pages(0, run.level, 0, first..first + 1).first().map_or(0, |(page, _)| first - page.first)
 }
 
 /// How far bucket `entry` of `level` spreads across the axis coordinate, from its first frame's to
@@ -394,10 +522,68 @@ pub(super) fn box_pages(samples: &Samples, block: usize, run: &Run) -> [Vec<(Fra
     sides
 }
 
+/// Ten seconds at 10 ms of two rows. Row 0 falls at 1.000 s and recovers at 1.150 s, each a second
+/// sample at the same time. Appended in batches split at each of `splits`.
+#[cfg(test)]
+pub(super) fn fault(splits: &[usize]) -> Samples {
+    let mut at: Vec<f64> = (0..=1000).map(|i| f64::from(i) / 100.0).collect();
+    at.insert(116, 1.15);
+    at.insert(101, 1.0);
+    let value = |f: usize| {
+        if f <= 100 {
+            1.0392
+        } else if f <= 116 {
+            0.0565
+        } else {
+            1.0342
+        }
+    };
+    let mut samples = Samples::default();
+    let mut from = 0;
+    for &to in splits.iter().chain([&at.len()]) {
+        let values: Vec<f64> = (from..to).flat_map(|f| [value(f), 1.0]).collect();
+        samples.append(&at[from..to], &crate::data::Values::from(values), 2).expect("appends");
+        from = to;
+    }
+    samples
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::Values;
+
+    #[test]
+    fn a_jump_keeps_its_frames_when_the_budget_draws_wider_buckets() {
+        // 2,000 columns over 10 s and 600 rows over 1.2: frames lie two columns apart.
+        let within = [2f32.powi(-8), 2f32.powi(-9)];
+        let plan = |volts: &Samples, most| {
+            let mut quiet = Quiet { coordinate: Some(0), ..Quiet::default() };
+            quiet.runs([volts, volts], 0..1003, within, 2, most)
+        };
+        let run = |level, entries| Run { level, entries };
+        let volts = fault(&[]);
+        // With nothing left of the budget, buckets of 64 frames.
+        assert_eq!(plan(&volts, 23).as_ref(), [run(2, 0..15), run(1, 120..125), run(0, 1000..1003)]);
+        // With some, the bucket holding the fault draws finer, down to the frames at each edge.
+        let fine = plan(&volts, u64::MAX);
+        assert_eq!(
+            fine.as_ref(),
+            [
+                run(2, 0..1),
+                run(1, 8..12),
+                run(0, 96..104),
+                run(1, 13..14),
+                run(0, 112..120),
+                run(1, 15..16),
+                run(2, 2..15),
+                run(1, 120..125),
+                run(0, 1000..1003),
+            ]
+        );
+        // Appends that split either pair of samples plan the same.
+        assert_eq!(plan(&fault(&[101, 117]), u64::MAX), fine);
+    }
 
     /// A field of `rows` rows over frames at 0, 1, 2, ..., each row's value at frame `f` given
     /// by `value(row, f)`.
@@ -434,12 +620,12 @@ mod tests {
         let frames = 4096;
         let still = field(2, frames, |_, _| 1.0);
         let mut quiet = Quiet::default();
-        let runs = quiet.runs([&still, &still], 0..frames as u64, [0.5, 0.5], 0);
+        let runs = quiet.runs([&still, &still], 0..frames as u64, [0.5, 0.5], 0, u64::MAX);
         assert!(runs.iter().all(|r| r.level >= 3), "still frames draw as buckets: {runs:?}");
         let covered: u64 = runs.iter().map(|r| r.frames().end - r.frames().start).sum();
         assert_eq!(covered, frames as u64, "the buckets cover every frame once");
         let moving = field(2, frames, |row, f| (f * (row + 1)) as f32);
-        let runs = Quiet::default().runs([&moving, &still], 0..frames as u64, [0.5, 0.5], 0);
+        let runs = Quiet::default().runs([&moving, &still], 0..frames as u64, [0.5, 0.5], 0, u64::MAX);
         assert_eq!(
             runs.as_ref(),
             [Run { level: 0, entries: 0..frames as u64 }],
@@ -450,11 +636,11 @@ mod tests {
     #[test]
     fn a_bucket_draws_whole_only_within_the_frames_shown_and_the_budget_draws_its_floor() {
         let still = field(1, 1024, |_, _| 0.0);
-        let runs = Quiet::default().runs([&still, &still], 0..100, [1.0, 1.0], 0);
+        let runs = Quiet::default().runs([&still, &still], 0..100, [1.0, 1.0], 0, u64::MAX);
         assert!(runs.iter().all(|r| r.frames().end <= 100), "nothing past the coordinate shown: {runs:?}");
         assert_eq!(runs.last().map(|r| r.frames().end), Some(100));
         let moving = field(1, 1024, |_, f| f as f32);
-        let runs = Quiet::default().runs([&moving, &moving], 0..1024, [0.5, 0.5], 2);
+        let runs = Quiet::default().runs([&moving, &moving], 0..1024, [0.5, 0.5], 2, 16);
         assert_eq!(
             runs.as_ref(),
             [Run { level: 2, entries: 0..16 }],
@@ -466,7 +652,7 @@ mod tests {
     fn one_row_that_moves_keeps_every_row_at_its_frames_there() {
         // Row 1 jumps at frame 500 and back at 501. Elsewhere both rows are still.
         let x = field(2, 1024, |row, f| if row == 1 && f == 500 { 10.0 } else { 0.0 });
-        let runs = Quiet::default().runs([&x, &x], 0..1024, [1.0, 1.0], 0);
+        let runs = Quiet::default().runs([&x, &x], 0..1024, [1.0, 1.0], 0, u64::MAX);
         let at = |frame: u64| runs.iter().find(|r| r.frames().contains(&frame)).map(|r| r.level);
         assert_eq!(at(500), Some(0), "the jump draws its frame: {runs:?}");
         assert!(at(0).is_some_and(|level| level > 0) && at(1000).is_some_and(|level| level > 0));
@@ -477,12 +663,12 @@ mod tests {
         let x = field(2, 24, |r, f| if r == 1 && (8..16).contains(&f) && f % 2 == 0 { f32::NAN } else { 1.0 });
         let y = field(2, 24, |r, f| if r == 1 && (8..16).contains(&f) && f % 2 == 1 { f32::NAN } else { 2.0 });
         let mut quiet = Quiet::default();
-        let runs = quiet.runs([&x, &y], 0..24, [1.0; 2], 0);
+        let runs = quiet.runs([&x, &y], 0..24, [1.0; 2], 0, u64::MAX);
         assert_eq!(
             runs.as_ref(),
             [Run { level: 1, entries: 0..1 }, Run { level: 0, entries: 8..16 }, Run { level: 1, entries: 2..3 },]
         );
-        let runs = quiet.runs([&x, &y], 0..24, [1.0; 2], 1);
+        let runs = quiet.runs([&x, &y], 0..24, [1.0; 2], 1, 3);
         assert_eq!(runs.as_ref(), [Run { level: 1, entries: 0..3 }]);
         for (field, value) in [(&x, 1.0), (&y, 2.0)] {
             for pages in box_pages(field, 0, &runs[0]) {
@@ -503,13 +689,13 @@ mod tests {
     fn repeated_draws_share_the_plan_and_appends_match_a_cold_plan() {
         let mut x = field(1, 61, |_, _| 1.0);
         let mut quiet = Quiet::default();
-        let first = quiet.runs([&x, &x], 0..61, [1.0; 2], 0);
-        assert!(Arc::ptr_eq(&first, &quiet.runs([&x, &x], 0..61, [1.0; 2], 0)));
+        let first = quiet.runs([&x, &x], 0..61, [1.0; 2], 0, u64::MAX);
+        assert!(Arc::ptr_eq(&first, &quiet.runs([&x, &x], 0..61, [1.0; 2], 0, u64::MAX)));
         for f in 61..134 {
             x.append(&[f as f64], &Values::from(vec![if f == 92 { 5.0 } else { 1.0 }]), 1).unwrap();
             let end = f + 1;
-            let updated = quiet.runs([&x, &x], 0..end, [1.0; 2], 0);
-            assert_eq!(updated, Quiet::default().runs([&x, &x], 0..end, [1.0; 2], 0), "frame {f}");
+            let updated = quiet.runs([&x, &x], 0..end, [1.0; 2], 0, u64::MAX);
+            assert_eq!(updated, Quiet::default().runs([&x, &x], 0..end, [1.0; 2], 0, u64::MAX), "frame {f}");
         }
     }
 
@@ -518,13 +704,13 @@ mod tests {
         let mut x = field(1, 64, |_, _| 1.0);
         let lineage = x.lineage();
         let mut quiet = Quiet::default();
-        assert!(!quiet.runs([&x, &x], 0..64, [1.0; 2], 0).is_empty());
+        assert!(!quiet.runs([&x, &x], 0..64, [1.0; 2], 0, u64::MAX).is_empty());
         x.clear_levels(1);
         assert_eq!(x.lineage(), lineage);
-        assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0).as_ref(), [Run { level: 2, entries: 0..1 }]);
+        assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0, u64::MAX).as_ref(), [Run { level: 2, entries: 0..1 }]);
         let at: Vec<_> = (0..64).map(f64::from).collect();
         x.insert(&Run { level: 0, entries: 0..64 }, &at, &[1.0; 64], 1, &[]).unwrap();
         assert_eq!(x.lineage(), lineage);
-        assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0).as_ref(), [Run { level: 2, entries: 0..1 }]);
+        assert_eq!(quiet.runs([&x, &x], 0..64, [1.0; 2], 0, u64::MAX).as_ref(), [Run { level: 2, entries: 0..1 }]);
     }
 }

@@ -20,16 +20,17 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::order::{Lifted, Order};
-use super::pyramid::{Leveling, Places, Placing, Pyramid};
+use super::pyramid::Pyramid;
 use super::sight::{Domain, Sight};
 use super::{Jobs, Working};
 use crate::data::{Column, Field, Keyed, Name, Named, Reference, Snapshot, Table, UNWIRED, Version};
 use crate::expr::Expr;
 use crate::expr::cpu::Rows;
-use crate::gpu::shaders::PAGE_ROWS;
-use crate::host::Job;
+use crate::host::{Job, Located, Numbers, PyramidTable};
+use crate::shader::PAGE_ROWS;
 use crate::stamp::stamp_of;
 use crate::tiles::TileSets;
+use crate::view::Projected;
 
 /// The most rows a table samples before its pyramid arrives: enough for a first look at all of it.
 const SAMPLE: u32 = 1 << 16;
@@ -174,12 +175,9 @@ impl Placed {
     }
 }
 
-/// What a dataset's pyramid job answers: the tables (each with its index among those asked, its
-/// order version when asked, and its bounds) and the square the pyramids tile.
-struct Pyramids {
-    tables: Vec<(u32, Name, Version, Option<[f64; 4]>)>,
-    domain: Domain,
-}
+/// The tables a dataset's pyramid job answers, each with its index among those asked and its
+/// order version when asked.
+type Pyramids = Vec<(u32, Name, Version)>;
 
 /// The inputs a table's pyramid was requested from, as last seen: its row count and order version,
 /// a stamp of how it is placed, and the columns placing it. Also whether any of those rows was
@@ -236,6 +234,8 @@ struct Set {
     lifted: Named<(u64, Lifted, u32)>,
     /// Whether any table draws its sample because no pyramid serves it yet.
     sampling: bool,
+    /// What each table's pyramid last gave the camera.
+    seen: Named<Seen>,
 }
 
 impl Set {
@@ -248,6 +248,7 @@ impl Set {
             read: Named::default(),
             lifted: Named::default(),
             sampling: false,
+            seen: Named::default(),
         }
     }
 
@@ -325,13 +326,10 @@ impl Set {
                         // The rows that matter most are last in the order. Appended rows draw too.
                         Draw::First { rows } => (std::iter::once(made - rows.min(made)..len).collect(), rows < made),
                         Draw::Tiles { rows } => {
-                            let (mut wanted, capped) =
-                                ask.sight.map(|s| pyramid.wanted(s, &placed.domain, rows)).unwrap_or_default();
-                            // Finest first, so more important rows draw last, on top.
-                            crate::order::by_key(&mut wanted, |(z, range)| {
-                                !crate::order::pair(u32::from(*z), !range.start)
-                            });
-                            let mut ranges: Vec<Range<u32>> = wanted.into_iter().map(|(_, range)| range).collect();
+                            let (mut ranges, capped) = ask
+                                .sight
+                                .map(|sight| wanted(&mut self.seen, &table.name, pyramid, &placed.domain, rows, sight))
+                                .unwrap_or_default();
                             if len > made {
                                 ranges.push(made..len);
                             }
@@ -369,10 +367,10 @@ impl Set {
     /// retried until its inputs change.
     fn land(&mut self) -> bool {
         let Some((_, asked, Ok(bytes))) = self.working.landed() else { return false };
-        for (index, pyramid) in Pyramid::read(&bytes) {
-            if let Some((_, name, order, bounds)) = asked.tables.iter().find(|t| t.0 == index) {
-                let placed =
-                    Placed { order: *order, domain: asked.domain, pyramid: Arc::new(pyramid), bounds: *bounds };
+        let (domain, pyramids) = Pyramid::read(&bytes);
+        for (index, bounds, pyramid) in pyramids {
+            if let Some((_, name, order)) = asked.iter().find(|t| t.0 == index) {
+                let placed = Placed { order: *order, domain, pyramid: Arc::new(pyramid), bounds };
                 self.placed.insert(name.clone(), placed);
             }
         }
@@ -386,17 +384,63 @@ impl Set {
         self.working.cancel();
         self.read =
             placing.iter().map(|(table, planned)| (table.name.clone(), Read::new(table, planned, ask.earth))).collect();
-        let (leveling, bounds) = leveling(ask, placing);
-        let tables: Vec<(u32, Name, Version, Option<[f64; 4]>)> = placing
+        let leveled = leveled(ask, placing);
+        let tables: Pyramids = placing
             .iter()
             .enumerate()
-            .filter(|(i, _)| leveling.tables[*i].answered)
-            .map(|(i, (table, _))| (i as u32, table.name.clone(), table.order, bounds.get(&table.name).copied()))
+            .filter(|(i, _)| leveled[*i].answered)
+            .map(|(i, (table, _))| (i as u32, table.name.clone(), table.order))
             .collect();
-        let domain = leveling.domain;
-        self.working.start(self.stamp, jobs.spawn(Job::pyramid(&leveling)), Pyramids { tables, domain });
+        self.working.start(self.stamp, jobs.spawn(Job::pyramid(ask.earth, &leveled)), tables);
         self.land();
     }
+}
+
+/// The ranges a table's pyramid last gave the camera, with what they were chosen from: the
+/// pyramid, the square it tiles, the row budget, and the camera's view.
+struct Seen {
+    pyramid: Version,
+    domain: Domain,
+    rows: u32,
+    projected: Projected,
+    size: [f64; 2],
+    earth: bool,
+    ranges: Vec<Range<u32>>,
+    capped: bool,
+}
+
+/// The ranges of `pyramid`'s order that `sight` needs of table `name`, at most `rows` rows, and whether
+/// that budget dropped any. Finest first, so more important rows draw last, on top. A frame that
+/// moves no camera, as when only the data changes, needs the ranges the last one did, so they are
+/// read from `seen` and the pyramid is not searched again.
+fn wanted(
+    seen: &mut Named<Seen>,
+    name: &Name,
+    pyramid: &Pyramid,
+    domain: &Domain,
+    rows: u32,
+    sight: &Sight<'_>,
+) -> (Vec<Range<u32>>, bool) {
+    let same = |s: &&Seen| {
+        s.pyramid == pyramid.made
+            && s.domain == *domain
+            && s.rows == rows
+            && s.size == sight.size
+            && s.earth == sight.earth
+            && s.projected == *sight.projected
+    };
+    if let Some(seen) = seen.get(name).filter(same) {
+        return (seen.ranges.clone(), seen.capped);
+    }
+    let (mut wanted, capped) = pyramid.wanted(sight, domain, rows);
+    crate::order::by_key(&mut wanted, |(z, range)| !crate::order::pair(u32::from(*z), !range.start));
+    let ranges: Vec<Range<u32>> = wanted.into_iter().map(|(_, range)| range).collect();
+    let projected = sight.projected.clone();
+    let (size, earth) = (sight.size, sight.earth);
+    let found =
+        Seen { pyramid: pyramid.made, domain: *domain, rows, projected, size, earth, ranges: ranges.clone(), capped };
+    seen.insert(name.clone(), found);
+    (ranges, capped)
 }
 
 /// Each table's sample size until its pyramid arrives (its plan's row budget, at most `SAMPLE`),
@@ -567,34 +611,17 @@ fn fields_of(expr: &Expr, out: &mut Vec<Name>) {
     });
 }
 
-/// The box (west, south, east, north) around every placed row of `places`. Inverted when no row
-/// is placed.
-fn bounds_of(places: &Places) -> [f64; 4] {
-    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-    let mut take = |r: [f64; 4]| {
-        if r.iter().all(|v| v.is_finite()) {
-            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])];
-        }
-    };
-    match places {
-        Places::None => {}
-        Places::Points(points) => points.iter().for_each(|p| take([p[0], p[1], p[0], p[1]].map(f64::from))),
-        Places::Boxes(boxes) => boxes.iter().for_each(|r| take(r.map(f64::from))),
-    }
-    b
-}
-
-/// Where `table`'s rows lie, per `place`: a point or a geometry's box per row.
-fn locate(table: &Table, place: &Place, all: &[Snapshot]) -> Places {
+/// Where `table`'s rows lie, per `place`, for a pyramid job to read: each row's x and y as the
+/// data stores them, or a geometry's box per row.
+fn locate(table: &Table, place: &Place, all: &[Snapshot]) -> Located {
     match place {
         Place::Points([x, y]) => {
             let rows = Rows::new(table, all);
-            let (xs, ys) = (rows.numbers(x, |v| v as f32), rows.numbers(y, |v| v as f32));
-            Places::Points(xs.into_iter().zip(ys).map(|(x, y)| [x, y]).collect())
+            Located::Points([Numbers::of(&rows, x), Numbers::of(&rows, y)])
         }
         Place::Geometry(field) => {
-            let Some(Field::Values(column, _)) = table.field_named(field) else { return Places::None };
-            let mut boxes = Vec::with_capacity(table.len());
+            let Some(Field::Values(column, _)) = table.field_named(field) else { return Located::Nowhere };
+            let mut boxes: Vec<f32> = Vec::with_capacity(4 * table.len());
             for page in column.pages() {
                 let geometry = page.values.geometry();
                 for i in 0..page.values.len() {
@@ -606,60 +633,51 @@ fn locate(table: &Table, place: &Place, all: &[Snapshot]) -> Places {
                             }
                         }
                     }
-                    boxes.push(b);
+                    boxes.extend(b.map(|v: f64| v as f32));
                 }
             }
-            Places::Boxes(boxes.into_iter().map(|b: [f64; 4]| b.map(|v| v as f32)).collect())
+            Located::Boxes(boxes.into())
         }
-        Place::Ends(_) | Place::Nowhere => Places::None,
+        Place::Ends(_) | Place::Nowhere => Located::Nowhere,
     }
 }
 
-/// The pyramid job input for `placed`, in the square they tile, and each table's bounds.
-fn leveling(ask: &Ask<'_>, placed: &[(&Table, &Planned)]) -> (Leveling, Named<[f64; 4]>) {
-    let names: Vec<Name> = placed.iter().map(|(t, _)| t.name.clone()).collect();
-    let mut tables: Vec<Placing> = placed
+/// The tables of `placed` as a pyramid job reads them: what places each one's rows, as the data
+/// stores it. The job finds each row's place, the square the rows tile, and their bounds, so
+/// asking computes nothing per row unless a place or priority is more than a field.
+fn leveled<'t>(ask: &Ask<'_>, placed: &[(&'t Table, &Planned)]) -> Vec<PyramidTable<'t>> {
+    placed
         .iter()
         .map(|(table, planned)| {
             // Tiled tables are placed, and so are tables drawn as is, which are here only to anchor
             // the tiled edges ending at them.
             let anchors = matches!(planned.draw, Draw::Tiles { .. }) || planned.as_is();
-            let places = if anchors { locate(table, &planned.place, ask.data) } else { Places::None };
-            Placing { rows: table.len() as u32, answered: !planned.as_is(), places, ..Placing::default() }
+            let located = if anchors { locate(table, &planned.place, ask.data) } else { Located::Nowhere };
+            let mut ends = None;
+            if let (Place::Ends(fields), Some(to)) = (&planned.place, ends_of(table, planned))
+                && let Some(target) = placed.iter().position(|(t, _)| t.name == *to)
+                && !placed[target].1.place.eq(&Place::Nowhere)
+            {
+                let references: Option<Vec<&Reference>> = fields
+                    .iter()
+                    .map(|f| match table.field_named(f) {
+                        Some(Field::Reference(r)) if r.to == *to => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                ends = references.map(|references| (target as u32, references));
+            }
+            PyramidTable {
+                rows: table.len() as u32,
+                leveled: matches!(planned.draw, Draw::Tiles { .. })
+                    && (!matches!(located, Located::Nowhere) || ends.is_some()),
+                answered: !planned.as_is(),
+                located,
+                priority: planned.priority.as_ref().map(|p| Numbers::of(&Rows::new(table, ask.data), p)),
+                ends,
+            }
         })
-        .collect();
-    let mut bounds: Named<[f64; 4]> = Named::default();
-    let mut all = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-    for (name, placing) in names.iter().zip(&tables) {
-        let b = bounds_of(&placing.places);
-        if b[0] <= b[2] {
-            all = [all[0].min(b[0]), all[1].min(b[1]), all[2].max(b[2]), all[3].max(b[3])];
-            bounds.insert(name.clone(), b);
-        }
-    }
-    let domain = if ask.earth { Domain::Earth } else { Domain::plane(all) };
-    for (i, (table, planned)) in placed.iter().enumerate() {
-        let placing = &mut tables[i];
-        if let (Place::Ends(fields), Some(to)) = (&planned.place, ends_of(table, planned))
-            && let Some(target) = names.iter().position(|n| n == to)
-            && !placed[target].1.place.eq(&Place::Nowhere)
-        {
-            let ends: Option<Vec<Vec<u32>>> = fields
-                .iter()
-                .map(|f| match table.field_named(f) {
-                    Some(Field::Reference(r)) if r.to == *to => Some(r.targets()),
-                    _ => None,
-                })
-                .collect();
-            placing.ends = ends.map(|ends| (target as u32, ends));
-        }
-        placing.leveled = matches!(planned.draw, Draw::Tiles { .. })
-            && (!matches!(placing.places, Places::None) || placing.ends.is_some());
-        if let Some(priority) = &planned.priority {
-            placing.priority = Rows::new(table, ask.data).numbers(priority, |p| p as f32).into();
-        }
-    }
-    (Leveling { domain, tables }, bounds)
+        .collect()
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ use super::probe::Drew;
 use crate::derive::Working;
 use crate::gpu::Inner;
 use crate::gpu::readback::Readback;
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Pending, Resolver, Row};
 
 /// Hits kept per mark on the first try. Hits past these are counted but not kept, and the query

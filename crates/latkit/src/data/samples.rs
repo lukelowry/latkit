@@ -172,7 +172,7 @@ pub(crate) fn join(runs: &mut Vec<Run>, run: Run) {
 
 /// The union of occupied frame ranges from different levels, in increasing order.
 pub(super) fn merged_ranges(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
-    ranges.sort_unstable_by_key(|r| r.start);
+    crate::order::by_key(&mut ranges, |r| r.start);
     merge_sorted(&mut ranges);
     ranges
 }
@@ -721,11 +721,6 @@ impl AxisPage {
         }
         let i = (index - self.first) as usize * self.per as usize + which.min(self.per - 1) as usize;
         self.read(|c| c.get(i).copied())
-    }
-
-    /// The coordinate at which entry `index` is drawn: a frame's own, or a bucket's midpoint.
-    fn drawn(&self, index: u64) -> Option<f64> {
-        Some(f64::midpoint(self.coordinate(index, 0)?, self.coordinate(index, 1)?))
     }
 }
 
@@ -1607,15 +1602,10 @@ impl Samples {
         self.axis_page(level, index)?.coordinate(index, which)
     }
 
-    /// The coordinate at which entry `index` of `level` is drawn: a frame's own, or a bucket's
-    /// midpoint.
-    pub(crate) fn drawn_at(&self, level: u32, index: u64) -> Option<f64> {
-        self.axis_page(level, index)?.drawn(index)
-    }
-
-    /// The coordinate each entry of `run` is drawn at: a frame's own, or a bucket's midpoint. NaN
+    /// The coordinate at the middle of each entry of `run`: a frame's own, or the midpoint of a
+    /// bucket's first and last. It places an entry narrower than a pixel column in its column. NaN
     /// for a missing entry.
-    pub(crate) fn drawn(&self, run: &Run) -> Vec<f64> {
+    pub(crate) fn middles(&self, run: &Run) -> Vec<f64> {
         let (at, _) = self.read(run, &[]);
         if run.level == 0 { at } else { at.chunks(2).map(|c| f64::midpoint(c[0], c[1])).collect() }
     }
@@ -2410,8 +2400,8 @@ impl Samples {
     /// The runs that draw frames `frames` at `level`, left to right. Uses that level's entries
     /// where present. Elsewhere it uses finer entries that hold all of a missing entry's frames,
     /// which draw them exactly. Failing that, it uses, as a placeholder, the entry of the nearest
-    /// coarser level that contains them, and failing that, what finer entries there are. Frames no
-    /// level has are not drawn.
+    /// coarser level that contains them, up to the next entry the level holds, and failing that,
+    /// what finer entries there are. Frames no level has are not drawn.
     pub(crate) fn cover(&self, frames: Range<u64>, level: u32) -> Vec<Run> {
         let mut runs = Vec::new();
         let frames = frames.start.max(self.start)..frames.end.min(self.end);
@@ -2428,7 +2418,7 @@ impl Samples {
                 .axes
                 .get(level as usize)
                 .and_then(|log| first_range(log, e.max(visible.start)..last.min(visible.end)));
-            if let Some(range) = here.filter(|r| r.start == e) {
+            if let Some(range) = here.clone().filter(|r| r.start == e) {
                 e = range.end;
                 join(runs, Run { level, entries: range });
                 continue;
@@ -2442,8 +2432,13 @@ impl Samples {
             }
             if let Some(k) = (level + 1..=self.levels()).find(|&k| self.held(k, frame / bucket_frames(k))) {
                 let bucket = frame / bucket_frames(k);
-                join(runs, Run { level: k, entries: bucket..bucket + 1 });
-                e = (bucket + 1).saturating_mul(bucket_frames(k)).div_ceil(span);
+                let placeholder = Run { level: k, entries: bucket..bucket + 1 };
+                if runs.last() != Some(&placeholder) {
+                    join(runs, placeholder);
+                }
+                // It stands in up to the next entry this level holds, which draws as itself.
+                let end = (bucket + 1).saturating_mul(bucket_frames(k)).div_ceil(span);
+                e = here.map_or(end, |held| held.start.min(end));
                 continue;
             }
             match self.next_held(frame) {
@@ -2458,7 +2453,7 @@ impl Samples {
     }
 
     /// Whether `level` and the levels below it hold every one of `frames` between them.
-    fn whole(&self, frames: Range<u64>, level: u32) -> bool {
+    pub(crate) fn whole(&self, frames: Range<u64>, level: u32) -> bool {
         let span = bucket_frames(level);
         let entries = frames.start / span..frames.end.div_ceil(span);
         self.missing(level, entries).into_iter().all(|gap| {
@@ -3081,7 +3076,6 @@ mod tests {
         assert_eq!(samples.entry(0, 2, 1, 1), Some(127.0));
         assert_eq!(samples.coordinate(2, 1, 0), Some(64.0), "a bucket holds its first frame's coordinate");
         assert_eq!(samples.coordinate(2, 1, 1), Some(127.0), "and its last's");
-        assert_eq!(samples.drawn_at(2, 1), Some(95.5), "and draws at their middle");
         // An extent over any frames is every frame's least and greatest, reading the whole buckets
         // inside them from above.
         for frames in [0..130, 3..127, 64..72, 70..71, 9..10] {

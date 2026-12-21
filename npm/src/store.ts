@@ -2,7 +2,7 @@
 import { bytesOf, due, thrown, waited, type ByteSource, type Due, type Wait } from './internal.js';
 import { JobWorker } from './jobs.js';
 import { recordingRuntime } from './load.js';
-import { directory, names } from './opfs.js';
+import { names, within, type FileWrite } from './opfs.js';
 
 /**
  * A recording's directory, which one writer owns. Paths are relative to it. Any object with these
@@ -44,10 +44,12 @@ class Opfs extends TileStore {
   }
 
   async read(path: string): Promise<ByteSource> {
-    const within = [...this.root, ...names(path)];
-    const name = within.pop() ?? '';
+    const parts = [...this.root, ...names(path)];
+    const name = parts.pop() ?? '';
     try {
-      return await (await (await directory(within)).getFileHandle(name)).getFile();
+      return await within(parts, false, async (directory) =>
+        (await directory.getFileHandle(name)).getFile(),
+      );
     } catch (cause) {
       throw thrown({ code: 'io', message: `could not read ${path} from the store`, cause });
     }
@@ -84,52 +86,106 @@ class Opfs extends TileStore {
           message: 'the origin private file system did not keep the bytes it was given',
         });
     } finally {
-      await directory(this.root)
-        .then((root) => root.removeEntry(probe))
-        .catch(() => {});
+      await within(this.root, false, (root) => root.removeEntry(probe)).catch(() => {});
     }
   }
 }
 
-/** A worker's answer to a write. */
+/** A write waiting for the worker, and how its promise settles. */
+interface Waiting {
+  file: FileWrite;
+  resolve(): void;
+  reject(error: unknown): void;
+}
+
+/** A worker's answer to a message of writes: why each failed, empty for a file written. */
 interface Written {
-  written?: true;
+  failures?: string[];
   error?: string;
 }
 
+/** The most bytes one message carries, so the worker's minute is for this much at most. */
+const MESSAGE_BYTES = 16 * 1024 * 1024;
+
 /** The worker that writes every store's files, started by the first write. */
 let worker: JobWorker<Written> | undefined;
-/** The last write asked for. Writes run one at a time, in order. */
-let last: Promise<unknown> = Promise.resolve();
+/** The writes not yet sent, in the order asked. */
+const waiting: Waiting[] = [];
+/** Whether writes are being sent. */
+let sending = false;
 /** Closes the worker 30 seconds after its last write. */
 let closing: ReturnType<typeof setTimeout> | undefined;
 
-/** Writes `bytes` as the file at `path` of the origin private file system, in the worker. */
+/**
+ * Writes `bytes` as the file at `path` of the origin private file system, in the worker. A
+ * message carries every write waiting when the worker is free, and the worker writes several at
+ * once, so a group of small files takes about half as long as one after another. Writes to one
+ * path keep their order.
+ */
 function written(path: string, bytes: Uint8Array, replace: boolean): Promise<void> {
-  const run = last.then(async () => {
-    clearTimeout(closing);
-    const runtime = recordingRuntime();
-    const create = await runtime.worker();
-    if (!create)
-      throw thrown({
-        code: 'unsupported',
-        message: 'a store in the origin private file system needs workers',
-      });
-    if (!worker || worker.lost) worker = new JobWorker<Written>(create, runtime.module, () => {});
-    const writing = worker;
+  return new Promise((resolve, reject) => {
     // The worker takes a copy of exactly these bytes, since a caller may write them again.
-    const copy = bytes.slice();
-    try {
-      const answer = await writing.request({ write: path, bytes: copy, replace }, [copy.buffer]);
-      if (!answer?.written)
-        throw thrown({
-          code: 'io',
-          message: `could not write ${path} to the store: ${answer?.error ?? 'no answer'}`,
-        });
-    } finally {
-      closing = setTimeout(() => writing.close(), 30_000);
-    }
+    waiting.push({ file: [path, bytes.slice(), replace], resolve, reject });
+    if (!sending) void send();
   });
-  last = run.catch(() => {});
-  return run;
+}
+
+/** Sends the waiting writes, one message after another, until none wait. */
+async function send() {
+  sending = true;
+  clearTimeout(closing);
+  // Writes asked for in the same turn go together.
+  await Promise.resolve();
+  while (waiting.length) {
+    // A message's files are written at once, so it never carries a path twice.
+    const paths = new Set<string>();
+    let size = 0;
+    let count = 0;
+    for (const { file } of waiting) {
+      if (paths.has(file[0]) || (count && size + file[1].length > MESSAGE_BYTES)) break;
+      paths.add(file[0]);
+      size += file[1].length;
+      count++;
+    }
+    const batch = waiting.splice(0, count);
+    try {
+      const failures = await sent(batch.map(({ file }) => file));
+      for (const [index, { file, resolve, reject }] of batch.entries()) {
+        if (failures[index])
+          reject(
+            thrown({
+              code: 'io',
+              message: `could not write ${file[0]} to the store: ${failures[index]}`,
+            }),
+          );
+        else resolve();
+      }
+    } catch (error) {
+      for (const { reject } of batch) reject(error);
+    }
+  }
+  sending = false;
+  closing = setTimeout(() => worker?.close(), 30_000);
+}
+
+/** Has the worker write `files`, and resolves with why each failed. */
+async function sent(files: FileWrite[]): Promise<string[]> {
+  const runtime = recordingRuntime();
+  const create = await runtime.worker();
+  if (!create)
+    throw thrown({
+      code: 'unsupported',
+      message: 'a store in the origin private file system needs workers',
+    });
+  if (!worker || worker.lost) worker = new JobWorker<Written>(create, runtime.module, () => {});
+  const answer = await worker.request(
+    { write: files },
+    files.map(([, bytes]) => bytes.buffer),
+  );
+  if (answer?.failures?.length !== files.length)
+    throw thrown({
+      code: 'io',
+      message: `could not write to the store: ${answer?.error ?? 'no answer'}`,
+    });
+  return answer.failures;
 }

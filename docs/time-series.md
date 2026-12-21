@@ -30,6 +30,11 @@ playhead.play(); // one axis unit per second
 A plot with more samples than pixels shows the minimum and maximum of each pixel column. The
 recording stores these extrema in buckets of `8^k` frames at level `k`.
 
+A trace that may hold fewer samples than its window shows spends them where rows move. A still
+stretch draws as wide buckets. The bucket with the widest spread draws as the eight below it,
+down to samples, until the budget is spent. A bucket wider than a pixel column draws as its range,
+from its first sample's time to its last, so a change never draws before the bucket that holds it.
+
 ## Follow the data in a plot
 
 Set `follow` on the plot camera to track the playhead. To follow a live feed, start playback at
@@ -136,8 +141,10 @@ For any other pair, all lines in the plot must use pairs. They connect samples w
 segments, without fill, a playhead line, or camera following. `ahead: false` still limits the
 path to the current coordinate.
 
-On a parametric line, `hit.sample` includes the nearest frame, the coordinate at the hit, and
-both plotted values (`across` and `value`). At a crossing, the result identifies the branch hit.
+On a line, `hit.sample` includes the frame hit, the coordinate at the hit, and the plotted
+`value`. Where the line draws a bucket, `frame` is the bucket's first frame, `frames` counts the
+frames it holds, and `value` is their minimum or maximum. A parametric line adds the value
+`across`. At a crossing, the result identifies the branch hit.
 
 When every row in a bucket fits within one pixel on both axes, the plot draws one diagonal
 per row from the two minima to the two maxima. A tight draw budget can also group wider buckets.
@@ -175,7 +182,7 @@ view.sources = [new Tiles('grid', 'history/frames.json')]; // in place of the da
 A time plot fetches tiles for its visible interval and resolution. A trace of `[x, y]` starts with
 coarse tiles of both fields and requests finer buckets where the line needs them. Each bucket
 records the order of its timestamps and which rows have gaps. Other marks fetch the frames around
-`view.at`. While a tile loads, the view draws the coarser tile that covers it. In Rust,
+`view.at`. While a tile loads, the view draws the range of the coarser tile that covers it. In Rust,
 `Snapshot::to_tiles` writes a dataset as time tiles. [Views](views.md) covers a custom `fetch` and
 `refresh()`.
 

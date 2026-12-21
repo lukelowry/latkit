@@ -86,6 +86,7 @@ pub(super) struct Target<'a> {
 impl<'a> Target<'a> {
     pub(super) fn new(gpu: &'a Gpu) -> Self {
         let device = gpu.device();
+        #[expect(clippy::disallowed_methods, reason = "a test target")]
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
             size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
@@ -125,6 +126,7 @@ impl<'a> Target<'a> {
     pub(super) fn pixels(&self) -> Vec<[u8; 4]> {
         let device = self.gpu.device();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        #[expect(clippy::disallowed_methods, reason = "a test readback")]
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: u64::from(SIZE * SIZE * 4),

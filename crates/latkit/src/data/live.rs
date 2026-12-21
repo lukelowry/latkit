@@ -14,6 +14,9 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+mod session;
+pub use session::{LiveTaker, RecordingAnswer, RecordingCommand, RecordingReply, RecordingSession};
+
 use super::column::PAGE_ROWS;
 use super::frames::{FieldIndex, Listed, Manifest, chunks};
 use super::patch::{Op, Patch};
@@ -32,28 +35,179 @@ const SPAN_BYTES: u64 = 1 << 20;
 /// Set in the file of a batch's section that holds a field's head.
 const HEAD: u32 = 1 << 31;
 
-/// A recorded field as `live.json` lists it.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Declared {
-    table: Name,
-    field: Name,
-    chunk: u32,
+/// A recorded field as `live.json` lists it. Its files hold spans of `chunk` entries.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct LiveField {
+    /// Its table.
+    pub table: Name,
+    /// Its name.
+    pub field: Name,
+    /// The entries a span holds: a multiple of 8 from 8 to 2^20.
+    pub chunk: u32,
 }
 
-/// The metadata [`Recording::open`] reads beside a checkpoint.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Bootstrap {
-    fields: Vec<Declared>,
-    chunk: u32,
-    max_pending_bytes: u64,
-    seq: String,
-    archived: Vec<Vec<String>>,
+/// A recording's head at one batch: what opens it again with the dataset in `data`. Counts are
+/// written in decimal, so JavaScript reads them without rounding.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct LiveCheckpoint {
+    /// The last batch the head took.
+    pub seq: String,
+    /// The fields the rows of `archived`, `last` and `indexes` are for, in file order.
+    pub fields: Vec<LiveField>,
+    /// Per field and level, the end of the entries archived.
+    pub archived: Vec<Vec<String>>,
+    /// Each field's last coordinate.
     #[serde(deserialize_with = "super::frames::coordinates::last_per_field")]
-    last: Vec<Option<f64>>,
+    pub last: Vec<Option<f64>>,
+    /// Each field's index of its coordinates, which only the recording reads.
+    #[schemars(with = "Vec<serde_json::Value>")]
     indexes: Vec<Arc<FieldIndex>>,
+    /// Whether the recording ended at this batch.
     #[serde(rename = "final")]
-    finished: bool,
+    pub finished: bool,
+    /// The file of the head's dataset. Empty for a head captured in memory.
+    pub data: String,
+}
+
+/// What a recording's store holds of it after one batch.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct LiveCoverage {
+    /// The batch the archive was written after.
+    pub seq: String,
+    /// Per field, in file order, and level, the end of the entries archived.
+    pub archived: Vec<Vec<String>>,
+    /// Whether every entry is archived and the recording has ended.
+    #[serde(rename = "final")]
+    pub finished: bool,
+}
+
+/// `live.json`: where a recording stands in its store. See `docs/formats.md`.
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveIndex {
+    /// The recording's name: 1 to 128 ASCII letters, digits, underscores, or hyphens.
+    pub recording: String,
+    /// Every field that has joined, in file order: at least the checkpoint's.
+    pub fields: Vec<LiveField>,
+    /// The entries per span every field takes, or 0 for each field's own.
+    pub chunk: u32,
+    /// The most bytes of entries not yet archived.
+    pub max_pending_bytes: u64,
+    /// The path of a span, with `{field}`, `{level}` and `{index}` in place of its numbers.
+    pub url: String,
+    /// Where readers and a resumed writer start.
+    pub checkpoint: LiveCheckpoint,
+    /// What the store holds.
+    pub published: LiveCoverage,
+    /// The last batch of a recording whose finish began, which takes none after it.
+    pub ending: Option<String>,
+}
+
+impl LiveCheckpoint {
+    /// Reads a checkpoint from its JSON.
+    #[inline]
+    pub fn from_json(json: &str) -> Result<Self> {
+        serde_json::from_str(json).map_err(|e| Error::invalid(e.to_string()))
+    }
+}
+
+/// The largest whole number JavaScript holds exactly.
+const SAFE: u64 = (1 << 53) - 1;
+
+impl LiveIndex {
+    /// The index of a new recording named `recording`, whose spans hold `chunk` entries, or each
+    /// field's own without one, with at most `limit` bytes of entries not yet archived.
+    #[inline]
+    pub fn new(recording: &str, chunk: Option<u32>, limit: u64) -> Result<Self> {
+        let index = Self {
+            recording: recording.into(),
+            fields: Vec::new(),
+            chunk: chunk.unwrap_or(0),
+            max_pending_bytes: limit,
+            url: format!("{recording}/{{field}}/{{level}}/{{index}}.latk"),
+            checkpoint: LiveCheckpoint {
+                seq: "0".into(),
+                fields: Vec::new(),
+                archived: Vec::new(),
+                last: Vec::new(),
+                indexes: Vec::new(),
+                finished: false,
+                data: format!("{recording}/base.latk"),
+            },
+            published: LiveCoverage { seq: "0".into(), archived: Vec::new(), finished: false },
+            ending: None,
+        };
+        if chunk == Some(0) {
+            return Err(Error::invalid("chunk must be a multiple of eight between 8 and 2^20"));
+        }
+        index.check()?;
+        Ok(index)
+    }
+
+    /// Reads `live.json`.
+    #[inline]
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        // Read as text, as a checkpoint is, so the two share one reader's code.
+        let invalid = |e: &dyn std::fmt::Display| Error::invalid(format!("invalid live index: {e}"));
+        let json = std::str::from_utf8(bytes).map_err(|e| invalid(&e))?;
+        let index: Self = serde_json::from_str(json).map_err(|e| invalid(&e))?;
+        index.check()?;
+        Ok(index)
+    }
+
+    /// `live.json` as the store holds it.
+    #[inline]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("a live index")
+    }
+
+    #[inline]
+    fn check(&self) -> Result<()> {
+        let named = !self.recording.is_empty()
+            && self.recording.len() <= 128
+            && self.recording.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !named {
+            return Err(Error::invalid("a recording name is 1 to 128 ASCII letters, digits, underscores, or hyphens"));
+        }
+        if self.chunk != 0 && !chunks(self.chunk) {
+            return Err(Error::invalid("chunk must be a multiple of eight between 8 and 2^20"));
+        }
+        if self.max_pending_bytes == 0 || self.max_pending_bytes > SAFE {
+            return Err(Error::invalid("maxPendingBytes must be a positive safe integer"));
+        }
+        let listed = |fields: &[LiveField]| fields.iter().all(|f| chunks(f.chunk));
+        if !listed(&self.fields)
+            || !listed(&self.checkpoint.fields)
+            || !["{field}", "{level}", "{index}"].iter().all(|key| self.url.contains(key))
+        {
+            return Err(Error::invalid("invalid live index"));
+        }
+        let (checkpoint, published) = (counter(&self.checkpoint.seq)?, counter(&self.published.seq)?);
+        match &self.ending {
+            Some(ending) => {
+                let ending = counter(ending)?;
+                if ending < checkpoint || ending < published || (self.published.finished && ending != published) {
+                    return Err(Error::invalid("invalid end of recording"));
+                }
+            }
+            None if self.published.finished => return Err(Error::invalid("final publication has no end")),
+            None => {}
+        }
+        Ok(())
+    }
+}
+
+/// Whether two lists of archived entry ends are equal, a field one leaves out having none.
+fn same(a: &[Vec<String>], b: &[Vec<String>]) -> bool {
+    fn at(rows: &[Vec<String>], i: usize, level: usize) -> &str {
+        rows.get(i).and_then(|row| row.get(level)).map_or("0", String::as_str)
+    }
+    (0..a.len().max(b.len())).all(|i| (0..STORED).all(|level| at(a, i, level) == at(b, i, level)))
+}
+
+/// `rows` with each count written in decimal.
+fn decimals<R: AsRef<[u64]>>(rows: impl Iterator<Item = R>) -> Vec<Vec<String>> {
+    rows.map(|row| row.as_ref().iter().map(u64::to_string).collect()).collect()
 }
 
 /// `s`, an unsigned 64-bit count written in decimal without leading zeros.
@@ -62,8 +216,8 @@ fn counter(s: &str) -> Result<u64> {
 }
 
 /// Each count of `rows` (see [`counter`]).
-fn counters(rows: Vec<Vec<String>>) -> Result<Vec<Vec<u64>>> {
-    rows.into_iter().map(|row| row.iter().map(|s| counter(s)).collect()).collect()
+fn counters(rows: &[Vec<String>]) -> Result<Vec<Vec<u64>>> {
+    rows.iter().map(|row| row.iter().map(|s| counter(s)).collect()).collect()
 }
 
 /// A recording of sampled fields that grows by batches of appends of every row, numbered from 1.
@@ -220,38 +374,18 @@ pub struct Appended<'a> {
 }
 
 impl Appended<'_> {
-    /// Encodes every field's entries added since the previous batch.
+    /// Encodes the batch for a reader that holds every field: each field's entries added since
+    /// the previous batch, and the head of a field the batch brings whole.
     pub fn encode(&self) -> Vec<u8> {
         self.encode_fields(None, &[])
-    }
-
-    /// Encodes the entries added since the previous batch to the fields `selection` names by file,
-    /// in ascending order, or to every field when omitted, and after each, the head of a field
-    /// `heads` names. A field the batch brings whole comes as its head in place of its entries, and
-    /// one that joined comes selected or not, so every reader learns its name. Every packet carries
-    /// the batch's number, including one in which none of its fields gained frames.
-    pub fn encode_fields(&self, selection: Option<&[u32]>, heads: &[u32]) -> Vec<u8> {
-        let mut out = Out::default();
-        out.bytes(b"LR05");
-        out.u64(self.head.seq);
-        for (i, (field, &since)) in self.head.fields.iter().zip(&self.since).enumerate() {
-            let named = |files: &[u32]| files.binary_search(&field.file).is_ok();
-            let taken = i >= self.known || selection.is_none_or(named);
-            if taken && since.is_some() {
-                self.head.write_section(&mut out, field, since);
-            }
-            if (taken && since.is_none()) || named(heads) {
-                self.head.write_section(&mut out, field, None);
-            }
-        }
-        out.0
     }
 }
 
 impl Recording {
-    /// Opens a writer at its checkpoint.
-    pub fn open(bytes: &[u8], metadata: &str) -> Result<Self> {
-        RecordingHead::open(bytes, metadata).map(Self::of)
+    /// Opens a writer of the recording `index` describes (see [`RecordingHead::open`]).
+    #[inline]
+    pub fn open(bytes: &[u8], index: &LiveIndex, at: Option<&LiveCheckpoint>) -> Result<Self> {
+        RecordingHead::open(bytes, index, at).map(Self::of)
     }
 
     /// Starts a recording of `base`, which holds the tables' rows, with at most `limit` bytes of
@@ -278,6 +412,7 @@ impl Recording {
         }))
     }
 
+    #[inline]
     fn of(head: RecordingHead) -> Self {
         let by_name = ordered(&head.fields).expect("an open head's fields are distinct");
         Self { head, by_name }
@@ -339,13 +474,15 @@ fn ordered(fields: &[Recorded]) -> Option<Vec<usize>> {
 }
 
 impl RecordingHead {
-    /// Opens checkpoint `bytes` with `metadata`, the JSON of its `fields` (each a `table`, `field`,
-    /// and `chunk`), `chunk`, `maxPendingBytes`, `seq`, `archived`, `last`, `indexes`, and `final`.
-    pub fn open(bytes: &[u8], metadata: &str) -> Result<Self> {
-        let index: Bootstrap = serde_json::from_str(metadata).map_err(|e| Error::invalid(e.to_string()))?;
+    /// Opens the head of the recording `index` describes from the dataset in `bytes`: the one
+    /// its checkpoint names, or the one `at` describes, a head captured since.
+    #[inline]
+    pub fn open(bytes: &[u8], index: &LiveIndex, at: Option<&LiveCheckpoint>) -> Result<Self> {
+        let limit = index.max_pending_bytes;
+        let chunk = (index.chunk != 0).then_some(index.chunk);
+        let index = at.unwrap_or(&index.checkpoint);
         let mut head = Snapshot::from_bytes(bytes)?;
         let count = index.fields.len();
-        let chunk = (index.chunk != 0).then_some(index.chunk);
         if index.archived.len() != count
             || index.last.len() != count
             || index.indexes.len() != count
@@ -355,7 +492,8 @@ impl RecordingHead {
         }
         let mut fields = Vec::with_capacity(count);
         let mut reserved = 0u64;
-        for (file, (Declared { table, field, chunk }, index)) in index.fields.into_iter().zip(index.indexes).enumerate()
+        for (file, (LiveField { table, field, chunk }, index)) in
+            index.fields.iter().cloned().zip(index.indexes.iter().cloned()).enumerate()
         {
             let rows = head.table(&table).ok_or_else(|| Error::invalid("unknown table").at(&table))?;
             if rows.field_named(&field).is_some_and(|f| !matches!(f, Field::Sampled(..))) {
@@ -377,7 +515,7 @@ impl RecordingHead {
         if ordered(&fields).is_none() {
             return Err(Error::invalid("duplicate recording field"));
         }
-        if reserved > index.max_pending_bytes {
+        if reserved > limit {
             return Err(Error::Limit("recording span size exceeds its pending byte limit".into()));
         }
         let mut recording = Self {
@@ -388,18 +526,18 @@ impl RecordingHead {
             chunk,
             seq: counter(&index.seq)?,
             published: 0,
-            limit: index.max_pending_bytes,
+            limit,
             views: None,
             over_budget: false,
             finished: false,
         };
-        let mut last = index.last;
+        let mut last = index.last.clone();
         if recording.seq == 0 {
             for (coordinate, field) in last.iter_mut().zip(&recording.fields) {
                 *coordinate = coordinate.or(field.last);
             }
         }
-        recording.publish(recording.seq, &counters(index.archived)?, index.finished)?;
+        recording.publish(recording.seq, &counters(&index.archived)?, index.finished)?;
         recording.check(&last)?;
         Ok(recording)
     }
@@ -409,15 +547,10 @@ impl RecordingHead {
         self.fields.len()
     }
 
-    /// The fields held, in file order, as `live.json` lists them: the JSON of each one's `table`,
-    /// `field`, and `chunk`.
-    pub fn fields_json(&self) -> String {
-        serde_json::to_string(&self.declared()).expect("names")
-    }
-
-    fn declared(&self) -> Vec<Declared> {
+    /// The fields held, in file order, as `live.json` lists them.
+    pub fn fields(&self) -> Vec<LiveField> {
         (self.fields.iter())
-            .map(|f| Declared { table: f.table.clone(), field: f.field.clone(), chunk: f.chunk })
+            .map(|f| LiveField { table: f.table.clone(), field: f.field.clone(), chunk: f.chunk })
             .collect()
     }
 
@@ -458,15 +591,8 @@ impl RecordingHead {
 
     /// Decodes each field's archived entry ends, per level, written as decimal strings.
     pub fn published_ends(json: &str) -> Result<Vec<Vec<u64>>> {
-        counters(serde_json::from_str(json).map_err(|e| Error::invalid(e.to_string()))?)
-    }
-
-    /// The JSON of [`publishable`](RecordingHead::publishable), counts written as decimal strings so
-    /// JavaScript reads them without rounding.
-    pub fn ends_json(&self, terminal: bool) -> String {
-        let ends: Vec<Vec<String>> =
-            self.publishable(terminal).iter().map(|r| r.iter().map(ToString::to_string).collect()).collect();
-        serde_json::to_string(&ends).expect("counts")
+        let rows: Vec<Vec<String>> = serde_json::from_str(json).map_err(|e| Error::invalid(e.to_string()))?;
+        counters(&rows)
     }
 
     /// The samples of field `field` of `table` in `data`, if it is a sampled field.
@@ -947,28 +1073,20 @@ impl Recording {
 }
 
 impl RecordingHead {
-    /// Cursor, fields, last coordinates, and durable coverage to reopen the current checkpoint.
-    pub fn frontier(&self) -> String {
-        #[derive(serde::Serialize)]
-        struct Frontier<'a> {
-            seq: String,
-            fields: Vec<Declared>,
-            archived: Vec<Vec<String>>,
-            last: Vec<Option<f64>>,
-            indexes: Vec<&'a Arc<FieldIndex>>,
-            #[serde(rename = "final")]
-            finished: bool,
-        }
+    /// What opens the head again with its [`snapshot`](RecordingHead::snapshot) in file `data`:
+    /// its cursor, fields, last coordinates, and what is archived.
+    #[inline]
+    pub fn checkpoint(&self, data: impl Into<String>) -> LiveCheckpoint {
         let fields = &self.fields;
-        serde_json::to_string(&Frontier {
+        LiveCheckpoint {
             seq: self.seq.to_string(),
-            fields: self.declared(),
-            archived: fields.iter().map(|f| f.archived.iter().map(u64::to_string).collect()).collect(),
+            fields: self.fields(),
+            archived: decimals(fields.iter().map(|f| f.archived)),
             last: fields.iter().map(|f| f.last).collect(),
-            indexes: fields.iter().map(|f| &f.index).collect(),
+            indexes: fields.iter().map(|f| f.index.clone()).collect(),
             finished: self.finished,
-        })
-        .expect("frontier")
+            data: data.into(),
+        }
     }
 
     /// Whether an unpublished complete span is ready for storage.
@@ -1226,6 +1344,7 @@ impl RecordingHead {
     }
 
     /// The `frames.json` of the archive, naming base `base` and span template `template`.
+    #[inline]
     pub fn manifest(&self, base: &str, template: &str) -> String {
         serde_json::to_string_pretty(&self.listing(base, template)).expect("manifest")
     }
@@ -1316,18 +1435,14 @@ mod tests {
             renderer.publish(seq, &ends, false).unwrap();
             if matches!(end, 7 | 70) {
                 let bytes = renderer.snapshot().to_bytes();
-                let mut metadata: serde_json::Value = serde_json::from_str(&renderer.frontier()).unwrap();
-                metadata["chunk"] = 8.into();
-                metadata["maxPendingBytes"] = (32 << 20).into();
-                worker = Recording::open(&bytes, &metadata.to_string()).unwrap();
+                let index = LiveIndex::new("run", Some(8), 32 << 20).unwrap();
+                let mut at = renderer.checkpoint("");
+                worker = Recording::open(&bytes, &index, Some(&at)).unwrap();
                 if end == 7 {
                     continue;
                 }
-                metadata["archived"] = serde_json::json!([vec!["0"; STORED]]);
-                assert!(
-                    Recording::open(&bytes, &metadata.to_string()).is_err(),
-                    "released frames must be accounted for"
-                );
+                at.archived = vec![vec!["0".into(); STORED]];
+                assert!(Recording::open(&bytes, &index, Some(&at)).is_err(), "released frames must be accounted for");
             }
         }
         for (path, bytes) in worker.archive(true) {
@@ -1361,7 +1476,8 @@ mod tests {
             let patch = Patch::new().append("Bus", at.clone(), [(field, at)]);
             let batch = worker.append(seq, patch).unwrap();
             let delta = batch.encode();
-            let narrow = batch.encode_fields(Some(&[0]), if seq == 4 { &[1] } else { &[] });
+            let narrow =
+                if seq == 4 { batch.encode_fields(Some(&[0, 1]), &[1]) } else { batch.encode_fields(Some(&[0]), &[]) };
             let ends = worker.publishable(false);
             let before = renderer.snapshot().to_bytes();
             let impossible = vec![vec![u64::MAX; STORED]; 2];
@@ -1373,8 +1489,8 @@ mod tests {
             renderer.install(seq, &delta, None).unwrap();
             assert_eq!(worker.snapshot().to_bytes(), renderer.snapshot().to_bytes());
             power.install(seq, &narrow, None).unwrap();
-            // A field joins every reader with its first batch, and leaves one whose next omits it.
-            assert_eq!(power.last().len(), if seq == 3 { 1 } else { (seq as usize).min(2) });
+            // A reader holds the fields its last batch carried.
+            assert_eq!(power.last().len(), if seq == 4 { 2 } else { 1 });
             worker.publish(seq, &ends, false).unwrap();
             for reader in [&mut renderer, &mut power] {
                 assert!(reader.publish(seq, &ends, false).unwrap());
@@ -1399,10 +1515,10 @@ mod tests {
             let batch = worker.append(seq, patch).unwrap().encode();
             reader.install(seq, &batch, None).unwrap_or_else(|error| panic!("a field ending at {t}: {error}"));
         }
-        let frontier = reader.frontier();
-        let fields = frontier.strip_prefix('{').unwrap();
-        let metadata = format!(r#"{{"chunk":8,"maxPendingBytes":{LIMIT},{fields}"#);
-        let opened = RecordingHead::open(&reader.snapshot().to_bytes(), &metadata).unwrap();
+        let at = serde_json::to_string(&reader.checkpoint("")).unwrap();
+        let at: LiveCheckpoint = serde_json::from_str(&at).unwrap();
+        let index = LiveIndex::new("run", Some(8), LIMIT).unwrap();
+        let opened = RecordingHead::open(&reader.snapshot().to_bytes(), &index, Some(&at)).unwrap();
         assert_eq!(opened.last(), worker.last());
     }
 
@@ -1412,7 +1528,7 @@ mod tests {
         let mut reader = (*writer).clone();
         let first = Patch::new().frames("Bus", "v", crate::FrameRun::raw(0, [0., 2.], [1.; 4]));
         reader.install(1, &writer.append(1, first).unwrap().encode(), None).unwrap();
-        let before = writer.frontier();
+        let before = writer.checkpoint("");
         let snapshot = writer.snapshot().to_bytes();
         let partial = Patch::new().frames("Bus", "v", crate::FrameRun::raw(2, [3.], [1.]));
         let decreasing = Patch::new().frames("Bus", "v", crate::FrameRun::raw(2, [1., 3.], [1.; 4]));
@@ -1423,7 +1539,7 @@ mod tests {
         );
         for invalid in [partial, decreasing, bucket] {
             assert!(writer.append(2, invalid).is_err());
-            assert_eq!(writer.frontier(), before);
+            assert_eq!(writer.checkpoint(""), before);
             assert_eq!(writer.snapshot().to_bytes(), snapshot);
         }
         // A retry may give the runs out of entry order, and adjacent coordinates may be equal.
@@ -1540,7 +1656,7 @@ mod tests {
         short.append(1, Patch::new().frames("Bus", "v", crate::FrameRun::raw(0, at, values))).unwrap();
         same.append(1, appended(0..20)).unwrap();
         assert_eq!(short.snapshot().to_bytes(), same.snapshot().to_bytes());
-        assert_eq!(short.frontier(), same.frontier());
+        assert_eq!(short.checkpoint(""), same.checkpoint(""));
     }
 
     #[test]

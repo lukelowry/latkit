@@ -1,7 +1,7 @@
 use super::mark::{Context, Drawing, GEOMETRY, MarkKind, Style, mark, range, style_methods};
 use super::marker::Marker;
 use crate::expr::compile::{Compiler, Store};
-use crate::gpu::shaders as wgsl;
+use crate::shader as wgsl;
 use crate::{Expr, Kind, Name, Result, Size};
 
 mark!(

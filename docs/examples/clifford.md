@@ -8,9 +8,9 @@
 Opacity reveals where the Clifford attractor's 260,000 points cluster. A cyclic colormap shows the direction of each step.
 
 ```sh
-node docs/gallery/render.ts clifford
+node lab/gallery/render.ts clifford
 ```
 
-```{literalinclude} ../../npm/lab/src/gallery/clifford.ts
+```{literalinclude} ../../lab/src/gallery/clifford.ts
 :language: typescript
 ```
